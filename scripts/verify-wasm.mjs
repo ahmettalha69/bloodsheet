@@ -304,7 +304,30 @@ try {
   }
   assert(pdfStr.startsWith('%PDF-1.4\n') && pdfStr.endsWith('%%EOF\n'), 'invalid PDF 1.4 structure')
 
-  // 15. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
+  // 15. Phase 10: Pure Blood SQLite 3 binary export -> header check -> re-import round-trip
+  assert(p8Text.includes('SQLite'), 'Phase 10 SQLite toolbar button missing')
+  const sqLen = e.sheet_export_sqlite_len(handle) >>> 0
+  assert(sqLen >= 8192 && (sqLen % 4096) === 0, `expected valid sqlite 4096-aligned size, got ${sqLen}`)
+  const sqPtr = alloc(sqLen)
+  let sqBytes
+  try {
+    const got = e.sheet_export_sqlite_copy(handle, sqPtr, sqLen) >>> 0
+    assert.equal(got, sqLen, 'sqlite copy length mismatch')
+    sqBytes = new Uint8Array(e.memory.buffer, sqPtr, got).slice()
+  } finally {
+    e.blood_free(sqPtr, sqLen)
+  }
+  assert.equal(decoder.decode(sqBytes.subarray(0, 15)), 'SQLite format 3', 'sqlite header magic mismatch')
+  const sqImpPtr = alloc(sqBytes.length)
+  try {
+    new Uint8Array(e.memory.buffer, sqImpPtr, sqBytes.length).set(sqBytes)
+    const sqRows = e.sheet_import_sqlite(handle, sqImpPtr, sqBytes.length) >>> 0
+    assert(sqRows > 0 && sqRows !== 0xffffffff, `sqlite re-import failed: ${sqRows}`)
+  } finally {
+    e.blood_free(sqImpPtr, sqBytes.length)
+  }
+
+  // 16. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
   for (let i = 0; i < 600; i++) {
     step(EV.key, 0, 63277, 0) // HOST_KEY_PAGE_DOWN (~20 rows per press => row 12,000+)
   }

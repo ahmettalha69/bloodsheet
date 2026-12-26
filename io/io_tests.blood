@@ -158,3 +158,29 @@ test "pure blood pdf export produces valid pdf 1.4 document with turkish text" {
     assert pdf_str.contains("xref\n")
     assert pdf_str.ends_with("%%EOF\n")
 }
+
+test "pure blood sqlite 3 multisheet binary roundtrip with turkish utf8 and numbers" {
+    let wb = core.Workbook.with_sample_data()
+    let db = export_sqlite_bytes(wb)?
+    assert is_sqlite_magic(db.view_of())
+    assert db.len() == 3u64 * SQLITE_PAGE_SIZE
+
+    let wb2 = core.Workbook.new()
+    let stats = import_sqlite_bytes(mut wb2, db.view_of())?
+    assert stats.sheets == 2u32
+    assert wb2.sheets[0u64].name == "Satışlar"
+    assert wb2.sheets[1u64].name == "Özet"
+    assert wb2.get_display(0u64, core.CellCoord.new(0u32, 0u32)) == "Ürün"
+    assert wb2.get_display(0u64, core.CellCoord.new(1u32, 0u32)) == "Mekanik Klavye"
+    assert wb2.get_display(0u64, core.CellCoord.new(1u32, 1u32)) == "İstanbul"
+    assert wb2.get_display(0u64, core.CellCoord.new(1u32, 4u32)) == "34300"
+    assert wb2.get_display(1u64, core.CellCoord.new(3u32, 1u32)) == "226836"
+}
+
+test "parquet magic detection and invalid byte rejection" {
+    let bad = std.bytes.of_str("NOT_PARQUET_BYTES")
+    assert !is_parquet_magic(bad.view_of())
+    let wb = core.Workbook.new()
+    let res = try import_parquet_bytes(mut wb, bad.view_of())
+    assert res.is_err()
+}

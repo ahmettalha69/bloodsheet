@@ -337,6 +337,19 @@ async function openWindow(bytes, width, height, reduced) {
     exportPdf() {
       return copyOut('sheet_export_pdf_len', 'sheet_export_pdf_copy')
     },
+    importParquet(bytes) {
+      const fn = e.sheet_import_parquet
+      if (typeof fn !== 'function') return null
+      return withBytes(bytes, (ptr, len) => fn(handle, ptr, len) >>> 0)
+    },
+    importSqlite(bytes) {
+      const fn = e.sheet_import_sqlite
+      if (typeof fn !== 'function') return null
+      return withBytes(bytes, (ptr, len) => fn(handle, ptr, len) >>> 0)
+    },
+    exportSqlite() {
+      return copyOut('sheet_export_sqlite_len', 'sheet_export_sqlite_copy')
+    },
     takePendingAction() {
       const fn = e.sheet_take_pending_action
       if (typeof fn !== 'function') return 0
@@ -1414,8 +1427,32 @@ export async function start(opts = {}) {
     }
   }
 
+  function saveSqlite() {
+    if (tornDown || ui.dead) return
+    try {
+      saveBinary(ui.exportSqlite(), '.sqlite', 'application/x-sqlite3')
+    } catch (err) {
+      handleOpError(err)
+    }
+  }
+
   function isZipMagic(bytes) {
     return bytes && bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
+  }
+
+  function isParquetMagic(bytes) {
+    return bytes && bytes.length >= 12
+      && bytes[0] === 0x50 && bytes[1] === 0x41 && bytes[2] === 0x52 && bytes[3] === 0x31
+      && bytes[bytes.length - 4] === 0x50 && bytes[bytes.length - 3] === 0x41 && bytes[bytes.length - 2] === 0x52 && bytes[bytes.length - 1] === 0x31
+  }
+
+  function isSqliteMagic(bytes) {
+    if (!bytes || bytes.length < 16) return false
+    const hdr = 'SQLite format 3\0'
+    for (let i = 0; i < 16; i++) {
+      if (bytes[i] !== hdr.charCodeAt(i)) return false
+    }
+    return true
   }
 
   async function importFile(file) {
@@ -1428,10 +1465,25 @@ export async function start(opts = {}) {
       return
     }
     if (tornDown || ui.dead) return
-    const wantsOds = /\.ods$/i.test(file.name || '')
-    const wantsXlsx = !wantsOds && (/\.xlsx$/i.test(file.name || '') || isZipMagic(bytes))
+    const fname = file.name || ''
+    const wantsParquet = /\.parquet$/i.test(fname) || isParquetMagic(bytes)
+    const wantsSqlite = !wantsParquet && (/\.(sqlite|sqlite3|db)$/i.test(fname) || isSqliteMagic(bytes))
+    const wantsOds = !wantsParquet && !wantsSqlite && /\.ods$/i.test(fname)
+    const wantsXlsx = !wantsParquet && !wantsSqlite && !wantsOds && (/\.xlsx$/i.test(fname) || isZipMagic(bytes))
     try {
-      if (wantsOds) {
+      if (wantsParquet) {
+        if (!ui.hasExport('sheet_import_parquet')) {
+          showError('Bu derleme Parquet içe aktarmayı desteklemiyor.')
+          return
+        }
+        ui.importParquet(bytes)
+      } else if (wantsSqlite) {
+        if (!ui.hasExport('sheet_import_sqlite')) {
+          showError('Bu derleme SQLite içe aktarmayı desteklemiyor.')
+          return
+        }
+        ui.importSqlite(bytes)
+      } else if (wantsOds) {
         if (!ui.hasExport('sheet_import_ods')) {
           showError('Bu derleme ODS içe aktarmayı desteklemiyor.')
           return
@@ -1573,6 +1625,7 @@ export async function start(opts = {}) {
         else if (action === 5) saveXlsx()
         else if (action === 6) saveOds()
         else if (action === 7) savePdf()
+        else if (action === 8) saveSqlite()
       }
     } finally {
       draining = false

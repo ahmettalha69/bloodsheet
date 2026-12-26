@@ -8,6 +8,7 @@ pub const ACTION_PASTE_TSV: u32 = 4u32
 pub const ACTION_SAVE_XLSX: u32 = 5u32
 pub const ACTION_SAVE_ODS: u32 = 6u32
 pub const ACTION_SAVE_PDF: u32 = 7u32
+pub const ACTION_SAVE_SQLITE: u32 = 8u32
 
 pub const DEFAULT_VIS_ROWS: u32 = 24u32
 pub const DEFAULT_VIS_COLS: u32 = 12u32
@@ -136,6 +137,7 @@ pub enum Msg {
     RequestSaveXlsx,
     RequestSaveOds,
     RequestSavePdf,
+    RequestSaveSqlite,
     RequestCopyTsv,
     RequestPasteTsv,
     ToggleChart,
@@ -192,6 +194,7 @@ pub struct AppModel {
     pub xlsx_cache: Vec<u8> = []
     pub ods_cache: Vec<u8> = []
     pub pdf_cache: Vec<u8> = []
+    pub sqlite_cache: Vec<u8> = []
     pub tsv_cache: std.bytes.Bytes = std.bytes.Bytes.new()
     pub name_cache: std.bytes.Bytes = std.bytes.Bytes.new()
 }

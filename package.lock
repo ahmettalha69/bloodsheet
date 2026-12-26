@@ -18,6 +18,16 @@ Lock {
       path: "pkg/csv"
     }
     LockedDep {
+      name: "parquet"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.23"
+      commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+      hash: "blake3:3aba2a513d56b2e0e853b6cfbecdcfe4fa54595b250a61b5cd0792ed2554e423"
+      path: "pkg/parquet"
+      deps: ["snappy"]
+    }
+    LockedDep {
       name: "regex"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -25,6 +35,14 @@ Lock {
       commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
       hash: "blake3:694abf513f0defd8bd3113ea156bf25a4aebecebce52cfe3962bcba4ca3a3578"
       path: "pkg/regex"
+    }
+    LockedDep {
+      name: "snappy"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+      hash: "blake3:dc34ef63acbe639691ee253e8ab28ddb0d52be1833796b30b188c6a64d938262"
+      path: "pkg/snappy"
     }
     LockedDep {
       name: "ui"

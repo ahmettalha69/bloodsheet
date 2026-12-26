@@ -1,0 +1,182 @@
+namespace io
+
+/// Checks whether `data` starts and ends with the 4-byte Apache Parquet magic `"PAR1"`.
+pub fn is_parquet_magic(data: [u8]) -> bool {
+    let n = data.len()
+    if n < 12u64 {
+        return false
+    }
+    data[0u64] == 0x50u8 && data[1u64] == 0x41u8 && data[2u64] == 0x52u8 && data[3u64] == 0x31u8
+        && data[n - 4u64] == 0x50u8 && data[n - 3u64] == 0x41u8 && data[n - 2u64] == 0x52u8 && data[n - 1u64] == 0x31u8
+}
+
+priv fn format_i128_approx(v: parquet.I128) -> str {
+    if v.hi == 0i64 {
+        let out = std.bytes.Bytes.new()
+        out.push_u64(v.lo)
+        return out.to_str() ?? "0"
+    }
+    if v.hi == -1i64 && v.lo >= 0x8000_0000_0000_0000u64 {
+        let neg_mag = (0u64 - v.lo)
+        let out = std.bytes.Bytes.new()
+        out.push_byte(45u8)
+        out.push_u64(neg_mag)
+        return out.to_str() ?? "0"
+    }
+    let approx = v.hi.to_f64() * 18446744073709551616.0 + v.lo.to_f64()
+    core.format_number(approx)
+}
+
+priv fn bytes_preview(b: [u8]) -> str {
+    let lim = if b.len() > 64u64 { 64u64 } else { b.len() }
+    match try std.text.from_utf8_slice(b[0u64..lim]) {
+        .Ok(s) => s
+        .Err(_) => "(${b.len()} bayt)"
+    }
+}
+
+/// Imports an Apache Parquet binary file into `wb` using pure-Blood `pkg/parquet` (`caps: []`),
+/// populating Sheet 1 (`Parquet Analiz`) with exact decompressed per-column statistics/sums
+/// and Sheet 2 (`Satır Grupları`) with schema and row-group metadata.
+pub fn import_parquet_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats fails { IoCodecError } {
+    if !is_parquet_magic(data) {
+        fail IoCodecError.InvalidCsv
+    }
+    let meta = match try parquet.read_metadata_slice(data) {
+        .Ok(m) => move m
+        .Err(_) => fail IoCodecError.InvalidCsv
+    }
+
+    let next_wb = core.Workbook.new()
+    next_wb.rename_sheet(0u64, "Parquet Analiz")
+    let rg_sheet = next_wb.add_sheet("Satır Grupları")
+
+    // Sheet 1: Column-level exact analytics (supports UNCOMPRESSED, SNAPPY, ZSTD, GZIP)
+    let items: Vec<(core.CellCoord, str)> = [
+        (core.CellCoord.new(0u32, 0u32), "Sütun"),
+        (core.CellCoord.new(0u32, 1u32), "Tür"),
+        (core.CellCoord.new(0u32, 2u32), "Tekrar"),
+        (core.CellCoord.new(0u32, 3u32), "Dolu"),
+        (core.CellCoord.new(0u32, 4u32), "Boş"),
+        (core.CellCoord.new(0u32, 5u32), "Min"),
+        (core.CellCoord.new(0u32, 6u32), "Maks"),
+        (core.CellCoord.new(0u32, 7u32), "Toplam"),
+    ]
+
+    let n_cols = meta.leaves.len()
+    let ci: u64 = 0u64
+    while ci < n_cols && ci < 256u64 {
+        let r = (ci + 1u64).to_u32()
+        let leaf = meta.leaves[ci]
+        items.push((core.CellCoord.new(r, 0u32), leaf.name.clone()))
+        items.push((core.CellCoord.new(r, 1u32), leaf.phys_type.label()))
+        items.push((core.CellCoord.new(r, 2u32), leaf.repetition.label()))
+
+        match try parquet.stats_column_slice(data, meta, ci) {
+            .Ok(st) => {
+                items.push((core.CellCoord.new(r, 3u32), "${st.count}"))
+                items.push((core.CellCoord.new(r, 4u32), "${st.nulls}"))
+                let min_s: str = if st.has_int {
+                    "${st.min_int}"
+                } else if st.has_uint {
+                    "${st.min_uint}"
+                } else if st.has_float {
+                    core.format_number(st.min_float)
+                } else if st.has_bytes {
+                    bytes_preview(st.min_bytes.view_of())
+                } else {
+                    "-"
+                }
+                let max_s: str = if st.has_int {
+                    "${st.max_int}"
+                } else if st.has_uint {
+                    "${st.max_uint}"
+                } else if st.has_float {
+                    core.format_number(st.max_float)
+                } else if st.has_bytes {
+                    bytes_preview(st.max_bytes.view_of())
+                } else {
+                    "-"
+                }
+                items.push((core.CellCoord.new(r, 5u32), min_s))
+                items.push((core.CellCoord.new(r, 6u32), max_s))
+            }
+            .Err(_) => {
+                items.push((core.CellCoord.new(r, 3u32), "${meta.num_rows}"))
+                items.push((core.CellCoord.new(r, 4u32), "0"))
+                items.push((core.CellCoord.new(r, 5u32), "-"))
+                items.push((core.CellCoord.new(r, 6u32), "-"))
+            }
+        }
+
+        let sum_s: str = match leaf.phys_type {
+            .Int32 | .Int64 => {
+                match try parquet.sum_column_slice(data, meta, ci) {
+                    .Ok(sr) => format_i128_approx(sr.sum)
+                    .Err(_) => "-"
+                }
+            }
+            _ => "-",
+        }
+        items.push((core.CellCoord.new(r, 7u32), sum_s))
+        ci += 1u64
+    }
+
+    if n_cols > 0u64 {
+        let tot_r = (n_cols + 2u64).to_u32()
+        items.push((core.CellCoord.new(tot_r, 0u32), "Özet"))
+        items.push((core.CellCoord.new(tot_r, 1u32), "${n_cols} sütun"))
+        items.push((core.CellCoord.new(tot_r, 3u32), "=SUM(D2:D${n_cols + 1u64})"))
+        items.push((core.CellCoord.new(tot_r, 4u32), "=SUM(E2:E${n_cols + 1u64})"))
+    }
+    let cells_s1 = items.len().to_u32()
+    next_wb.set_cells_batch(0u64, items.view_of())
+
+    // Style Sheet 1
+    next_wb.map_range_style(0u64, core.CellRange { start: core.CellCoord.new(0u32, 0u32), end: core.CellCoord.new(0u32, 7u32) }, |st| {
+        core.CellStyle { bold: true, bg_rgb: core.pack_rgb(0x1f2937u32), border_mask: core.BORDER_BOTTOM, ..st }
+    })
+
+    // Sheet 2: File metadata & Row Groups
+    let rg_items: Vec<(core.CellCoord, str)> = [
+        (core.CellCoord.new(0u32, 0u32), "Alan"),
+        (core.CellCoord.new(0u32, 1u32), "Değer"),
+        (core.CellCoord.new(1u32, 0u32), "Parquet Sürüm"),
+        (core.CellCoord.new(1u32, 1u32), "${meta.version}"),
+        (core.CellCoord.new(2u32, 0u32), "Toplam Satır"),
+        (core.CellCoord.new(2u32, 1u32), "${meta.num_rows}"),
+        (core.CellCoord.new(3u32, 0u32), "Sütun Sayısı"),
+        (core.CellCoord.new(3u32, 1u32), "${n_cols}"),
+        (core.CellCoord.new(4u32, 0u32), "Satır Grubu"),
+        (core.CellCoord.new(4u32, 1u32), "${meta.row_groups.len()}"),
+        (core.CellCoord.new(5u32, 0u32), "Üretici"),
+        (core.CellCoord.new(5u32, 1u32), meta.created_by ?? "Bilinmiyor"),
+        (core.CellCoord.new(7u32, 0u32), "Grup #"),
+        (core.CellCoord.new(7u32, 1u32), "Satır Sayısı"),
+        (core.CellCoord.new(7u32, 2u32), "Toplam Bayt"),
+    ]
+    let rgi: u64 = 0u64
+    while rgi < meta.row_groups.len() && rgi < 500u64 {
+        let rr = (8u64 + rgi).to_u32()
+        rg_items.push((core.CellCoord.new(rr, 0u32), "${rgi + 1u64}"))
+        rg_items.push((core.CellCoord.new(rr, 1u32), "${meta.row_groups[rgi].num_rows}"))
+        rg_items.push((core.CellCoord.new(rr, 2u32), "${meta.row_groups[rgi].total_byte_size}"))
+        rgi += 1u64
+    }
+    let cells_s2 = rg_items.len().to_u32()
+    next_wb.set_cells_batch(rg_sheet, rg_items.view_of())
+    next_wb.map_range_style(rg_sheet, core.CellRange { start: core.CellCoord.new(0u32, 0u32), end: core.CellCoord.new(0u32, 1u32) }, |st| {
+        core.CellStyle { bold: true, bg_rgb: core.pack_rgb(0x1f2937u32), border_mask: core.BORDER_BOTTOM, ..st }
+    })
+
+    next_wb.undo_stack.clear()
+    next_wb.redo_stack.clear()
+    next_wb.rebuild_graph_and_recalc()
+    wb = move next_wb
+
+    XlsxImportStats {
+        sheets: 2u32,
+        rows: (n_cols + 1u64).to_u32(),
+        cells: cells_s1 + cells_s2,
+    }
+}

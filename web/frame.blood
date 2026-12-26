@@ -363,6 +363,39 @@ pub fn sheet_export_pdf_copy(handle: u64, mut out: [u8]) -> u32 {
     copy_bytes_out(s.model.pdf_cache.view_of(), mut out[0u64..len])
 }
 
+@export("sheet_import_parquet")
+pub fn sheet_import_parquet(handle: u64, data: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0xffff_ffffu32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let res = s.model.import_parquet_host(data)
+    s.surface.win.invalidate()
+    res
+}
+
+@export("sheet_import_sqlite")
+pub fn sheet_import_sqlite(handle: u64, data: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0xffff_ffffu32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let res = s.model.import_sqlite_host(data)
+    s.surface.win.invalidate()
+    res
+}
+
+@export("sheet_export_sqlite_len")
+pub fn sheet_export_sqlite_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.prepare_export_sqlite()
+}
+
+@export("sheet_export_sqlite_copy")
+pub fn sheet_export_sqlite_copy(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    copy_bytes_out(s.model.sqlite_cache.view_of(), mut out[0u64..len])
+}
+
 @export("sheet_copy_selection_tsv_len")
 pub fn sheet_copy_selection_tsv_len(handle: u64) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }

@@ -715,6 +715,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 tool_btn(mut v, "save-xlsx", "XLSX", btn_st, .RequestSaveXlsx)
                 tool_btn(mut v, "save-ods", "ODS", btn_st, .RequestSaveOds)
                 tool_btn(mut v, "save-pdf", "PDF", btn_st, .RequestSavePdf)
+                tool_btn(mut v, "save-sqlite", "SQLite", btn_st, .RequestSaveSqlite)
                 tool_btn(mut v, "undo", "Geri", btn_st, .Undo)
                 tool_btn(mut v, "redo", "İleri", btn_st, .Redo)
                 tool_btn(mut v, "sort-asc", "A-Z", btn_st, .SortCol { ascending: true })

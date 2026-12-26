@@ -1,0 +1,10 @@
+namespace desktop
+
+/// Launches BloodSheet as a native GPU desktop application
+/// (D3D12 + DirectWrite + Win32 on Windows, Metal on macOS, Vulkan/Wayland on Linux).
+pub fn main() -> u8 {
+    let model = web.AppModel.new()
+    provide { ui.WindowHost } {
+        ui.run("BloodSheet", 1280.0, 820.0, move model, web.draw, web.on)
+    }
+}
