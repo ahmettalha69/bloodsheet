@@ -1,0 +1,383 @@
+namespace web
+
+@derive(Copy, Eq, Show)
+pub enum ChartKind {
+    Bar,
+    Line,
+    Pie,
+    Scatter,
+}
+
+pub fn ChartKind.label(k: ChartKind) -> str {
+    match k {
+        .Bar => "Sütun",
+        .Line => "Çizgi",
+        .Pie => "Pasta",
+        .Scatter => "Dağılım",
+    }
+}
+
+priv struct ChartPoint {
+    label: str
+    x_val: f64
+    y_val: f64
+}
+
+priv struct ChartSeries {
+    title: str
+    points: Vec<ChartPoint>
+    min_y: f64
+    max_y: f64
+    sum_y: f64
+}
+
+priv fn chart_palette_color(idx: u64) -> ui.Color {
+    let colors: [u32; 6] = [
+        0xe11d48u32, // crimson
+        0x3b82f6u32, // blue
+        0x10b981u32, // emerald
+        0xf59e0bu32, // amber
+        0xa855f7u32, // purple
+        0x06b6d4u32, // cyan
+    ]
+    ui.Color.from_rgb(colors[idx % 6u64], 1.0)
+}
+
+/// Extracts up to 12 `(label, x, y)` chart points from either the active multi-cell selection
+/// or the active sheet's primary contiguous data table.
+priv fn extract_chart_series(s: AppModel) -> ChartSeries {
+    let sh = s.wb.active_sheet
+    let sel = s.selection_range()
+    let (mr, mc) = s.wb.sheet_bounds(sh)
+
+    let r0: u32 = 1u32
+    let r1: u32 = 0u32
+    let label_col: u32 = 0u32
+    let x_col: Option<u32> = .None
+    let val_col: u32 = 0u32
+
+    if sel.start != sel.end && sel.end.row > sel.start.row {
+        // Use user's selected range
+        let has_hdr = !(s.wb.get_value(sh, sel.start) is .Number { .. }) && !(s.wb.get_value(sh, core.CellCoord.new(sel.start.row, sel.end.col)) is .Number { .. })
+        r0 = if has_hdr { sel.start.row + 1u32 } else { sel.start.row }
+        r1 = sel.end.row
+        label_col = sel.start.col
+        val_col = sel.end.col
+        if sel.end.col >= sel.start.col + 2u32 {
+            if s.wb.get_value(sh, core.CellCoord.new(r0, sel.end.col - 1u32)) is .Number { .. } {
+                x_col = .Some(sel.end.col - 1u32)
+            }
+        }
+    } else if mr > 1u32 && mc > 0u32 {
+        // Auto-detect top contiguous block before first blank row
+        let end_r: u32 = 1u32
+        let r: u32 = 1u32
+        while r < mr && r < 25u32 {
+            let has_any = false
+            let c: u32 = 0u32
+            while c < mc {
+                if !s.wb.get_raw(sh, core.CellCoord.new(r, c)).is_empty() {
+                    has_any = true
+                    break
+                }
+                c += 1u32
+            }
+            if !has_any {
+                break
+            }
+            end_r = r
+            r += 1u32
+        }
+        r0 = 1u32
+        r1 = end_r
+        label_col = 0u32
+        // Pick rightmost numeric column (on Satışlar this is E: Tutar; on Özet Tablo this is B: Toplam)
+        let found_val = false
+        let c: u32 = mc
+        while c > 0u32 {
+            c -= 1u32
+            if s.wb.get_value(sh, core.CellCoord.new(r0, c)) is .Number { .. } {
+                if !found_val {
+                    val_col = c
+                    found_val = true
+                } else if x_col is .None {
+                    x_col = .Some(c)
+                }
+            }
+        }
+    }
+
+    let hdr_lbl = s.wb.get_display(sh, core.CellCoord.new(0u32, val_col)).trim()
+    let sh_name = s.wb.active_sheet_name()
+    let title = if hdr_lbl.is_empty() { "${sh_name} · Grafik" } else { "${sh_name} · ${hdr_lbl}" }
+
+    let points: Vec<ChartPoint> = []
+    let min_y: f64 = 0.0
+    let max_y: f64 = 0.0
+    let sum_y: f64 = 0.0
+    let idx: u64 = 0u64
+
+    if r1 >= r0 {
+        let r = r0
+        while r <= r1 && points.len() < 12u64 {
+            if !s.wb.is_row_hidden(sh, r) {
+                let yv = s.wb.get_value(sh, core.CellCoord.new(r, val_col))
+                if yv is .Number { v: y } {
+                    let lbl_raw = s.wb.get_display(sh, core.CellCoord.new(r, label_col)).trim()
+                    let lbl = if lbl_raw.is_empty() { "Satır ${r + 1u32}" } else { lbl_raw }
+                    let xv: f64 = if x_col is .Some(xc) {
+                        match s.wb.get_value(sh, core.CellCoord.new(r, xc)) {
+                            .Number { v: xn } => xn,
+                            _ => (idx + 1u64).to_f64(),
+                        }
+                    } else {
+                        (idx + 1u64).to_f64()
+                    }
+                    if points.len() == 0u64 {
+                        min_y = y
+                        max_y = y
+                    } else {
+                        if y < min_y { min_y = y }
+                        if y > max_y { max_y = y }
+                    }
+                    sum_y += if y > 0.0 { y } else { 0.0 }
+                    points.push(ChartPoint { label: lbl, x_val: xv, y_val: y })
+                    idx += 1u64
+                }
+            }
+            r += 1u32
+        }
+    }
+
+    ChartSeries { title, points: move points, min_y, max_y, sum_y }
+}
+
+priv fn paint_chart_canvas(
+    mut c: ui.canvas.Ctx,
+    kind: ChartKind,
+    series: ChartSeries,
+    dark: bool,
+) {
+    let w: f32 = 380.0
+    let h: f32 = 210.0
+    let pad_l: f32 = 20.0
+    let pad_r: f32 = 16.0
+    let pad_t: f32 = 14.0
+    let pad_b: f32 = 18.0
+    let plot_w = w - pad_l - pad_r
+    let plot_h = h - pad_t - pad_b
+    let y_bot = pad_t + plot_h
+
+    let grid_col = if dark { ui.Color.from_rgb(0x283244u32, 0.85) } else { ui.Color.from_rgb(0xcbd5e1u32, 0.9) }
+    let axis_col = if dark { ui.Color.from_rgb(0x64748bu32, 1.0) } else { ui.Color.from_rgb(0x475569u32, 1.0) }
+    let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: grid_col, caps: 0u32 }
+    let axis_st = ui.canvas.StrokeStyle { width: 1.5, ink: axis_col, caps: 0u32 }
+
+    let n = series.points.len()
+    if n == 0u64 {
+        c.line(ui.canvas.Pt.new(pad_l, y_bot), ui.canvas.Pt.new(pad_l + plot_w, y_bot), axis_st)
+        return
+    }
+
+    // Donut / Pie chart
+    if kind is .Pie {
+        let cx = w * 0.5
+        let cy = h * 0.5
+        let rad: f32 = 66.0
+        let total = if series.sum_y > 0.0 { series.sum_y } else { 1.0 }
+        let two_pi = (std.f64.PI * 2.0).to_f32()
+        let cur_ang: f32 = -(std.f64.HALF_PI).to_f32()
+        let gap_ang: f32 = 0.035
+        let i: u64 = 0u64
+        while i < n {
+            let v = if series.points[i].y_val > 0.0 { series.points[i].y_val } else { 0.0 }
+            let sweep = ((v / total) * (std.f64.PI * 2.0)).to_f32()
+            if sweep > 0.02 {
+                let a0 = cur_ang + gap_ang * 0.5
+                let a1 = cur_ang + sweep - gap_ang * 0.5
+                let end_a = if a1 > a0 { a1 } else { cur_ang + sweep }
+                let st = ui.canvas.StrokeStyle { width: 32.0, ink: chart_palette_color(i), caps: 0u32 }
+                c.arc(ui.canvas.Pt.new(cx, cy), rad, a0, end_a, st)
+                cur_ang += sweep
+            }
+            i += 1u64
+        }
+        let _ = two_pi
+        return
+    }
+
+    // Horizontal grid lines & baseline axis (Bar / Line / Scatter)
+    let g: u64 = 0u64
+    while g <= 4u64 {
+        let gy = pad_t + plot_h * (g.to_f32() / 4.0)
+        c.line(ui.canvas.Pt.new(pad_l, gy), ui.canvas.Pt.new(pad_l + plot_w, gy), if g == 4u64 { axis_st } else { grid_st })
+        g += 1u64
+    }
+    c.line(ui.canvas.Pt.new(pad_l, pad_t), ui.canvas.Pt.new(pad_l, y_bot), axis_st)
+
+    let y_lo: f64 = if series.min_y < 0.0 { series.min_y } else { 0.0 }
+    let y_hi: f64 = if series.max_y > y_lo { series.max_y * 1.08 } else { y_lo + 1.0 }
+    let y_span = y_hi - y_lo
+
+    if kind is .Bar {
+        let slot = plot_w / n.to_f32()
+        let bar_w = if slot * 0.62 > 44.0 { 44.0 } else if slot * 0.62 < 10.0 { 10.0 } else { slot * 0.62 }
+        let i: u64 = 0u64
+        while i < n {
+            let cx = pad_l + slot * (i.to_f32() + 0.5)
+            let norm_h = ((series.points[i].y_val - y_lo) / y_span).to_f32()
+            let clamped = if norm_h < 0.02 { 0.02 } else if norm_h > 1.0 { 1.0 } else { norm_h }
+            let y_top = y_bot - plot_h * clamped
+            let st = ui.canvas.StrokeStyle { width: bar_w, ink: chart_palette_color(i), caps: 0u32 }
+            c.line(ui.canvas.Pt.new(cx, y_bot - 1.0), ui.canvas.Pt.new(cx, y_top), st)
+            i += 1u64
+        }
+        return
+    }
+
+    if kind is .Line {
+        let line_ink = ui.Color.from_rgb(0xe11d48u32, 1.0)
+        let line_st = ui.canvas.StrokeStyle { width: 2.6, ink: line_ink, caps: 1u32 }
+        let stem_st = ui.canvas.StrokeStyle { width: 1.0, ink: line_ink.with_alpha(0.28), caps: 0u32 }
+        let dot_st = ui.canvas.StrokeStyle { width: 7.0, ink: ui.Color.from_rgb(0xfb7185u32, 1.0), caps: 1u32 }
+        let prev_pt: Option<ui.canvas.Pt> = .None
+        let i: u64 = 0u64
+        while i < n {
+            let frac_x: f32 = if n > 1u64 { i.to_f32() / (n - 1u64).to_f32() } else { 0.5 }
+            let px = pad_l + 14.0 + (plot_w - 28.0) * frac_x
+            let norm_y = ((series.points[i].y_val - y_lo) / y_span).to_f32()
+            let py = y_bot - plot_h * norm_y
+            let pt = ui.canvas.Pt.new(px, py)
+            c.line(ui.canvas.Pt.new(px, y_bot - 1.0), pt, stem_st)
+            if prev_pt is .Some(prev) {
+                c.line(prev, pt, line_st)
+            }
+            c.line(ui.canvas.Pt.new(px - 0.1, py), ui.canvas.Pt.new(px + 0.1, py), dot_st)
+            prev_pt = .Some(pt)
+            i += 1u64
+        }
+        return
+    }
+
+    // Scatter plot (X vs Y)
+    let min_x = series.points[0u64].x_val
+    let max_x = series.points[0u64].x_val
+    for pt in series.points {
+        if pt.x_val < min_x { min_x = pt.x_val }
+        if pt.x_val > max_x { max_x = pt.x_val }
+    }
+    let x_span = if max_x > min_x { max_x - min_x } else { 1.0 }
+    let i: u64 = 0u64
+    while i < n {
+        let fx = ((series.points[i].x_val - min_x) / x_span).to_f32()
+        let fy = ((series.points[i].y_val - y_lo) / y_span).to_f32()
+        let px = pad_l + 18.0 + (plot_w - 36.0) * fx
+        let py = y_bot - 8.0 - (plot_h - 16.0) * fy
+        let col = chart_palette_color(i)
+        let glow = ui.canvas.StrokeStyle { width: 12.0, ink: col.with_alpha(0.30), caps: 1u32 }
+        let dot = ui.canvas.StrokeStyle { width: 7.0, ink: col, caps: 1u32 }
+        c.line(ui.canvas.Pt.new(px - 0.1, py), ui.canvas.Pt.new(px + 0.1, py), glow)
+        c.line(ui.canvas.Pt.new(px - 0.1, py), ui.canvas.Pt.new(px + 0.1, py), dot)
+        i += 1u64
+    }
+}
+
+/// Draws a live floating vector Chart Card (`overlay: true` only on the card so the grid stays editable).
+pub fn draw_chart_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
+    let series = extract_chart_series(s)
+    let card_w: f32 = 412.0
+    let left_x = if s.viewport_w > card_w + 18.0 { s.viewport_w - card_w - 16.0 } else { 16.0 }
+    let top_y = s.grid_top_y() + 8.0
+
+    let card_st = v.style(ui.Style {
+        overlay: true,
+        bg: .Some(pal.toolbar_bg),
+        border_w: 1.0,
+        border: .Some(pal.accent),
+        radius: 10.0,
+        pad: ui.Insets.all(12.0),
+        shadow_blur: 24.0,
+        shadow_dy: 8.0,
+        shadow_alpha: 0.48,
+        clip_children: true,
+    })
+    let title_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(13.0, ui.FACE_BOLD) })
+    let muted_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    let val_st = v.style(ui.Style { color: .Some(pal.num_text), font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO) })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(pal.btn_bg),
+        hover_bg: .Some(pal.btn_hover),
+        color: .Some(pal.text),
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM),
+        pad: ui.Insets.xy(8.0, 3.0),
+        radius: 5.0,
+    })
+    let active_btn_st = v.style(ui.Style {
+        bg: .Some(pal.accent),
+        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+        pad: ui.Insets.xy(8.0, 3.0),
+        radius: 5.0,
+    })
+
+    let pos_pad = ui.Insets { left: left_x, top: top_y, right: 0.0, bottom: 0.0, specified: true }
+    v.col("chart-layer", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
+        v.col("chart-card", ui.Box { w: .Fixed(card_w), h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+            // Header row
+            v.row("ch-hdr", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.text("ch-title", series.title.clone(), title_st)
+                v.space()
+                tool_btn(mut v, "ch-close", "×", btn_st, .ToggleChart)
+            }
+            // Chart type switcher
+            v.row("ch-types", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                tool_btn(mut v, "ct-bar", "Sütun", if s.chart_kind is .Bar { active_btn_st } else { btn_st }, .SetChartKind { kind: .Bar })
+                tool_btn(mut v, "ct-line", "Çizgi", if s.chart_kind is .Line { active_btn_st } else { btn_st }, .SetChartKind { kind: .Line })
+                tool_btn(mut v, "ct-pie", "Pasta", if s.chart_kind is .Pie { active_btn_st } else { btn_st }, .SetChartKind { kind: .Pie })
+                tool_btn(mut v, "ct-scat", "Dağılım", if s.chart_kind is .Scatter { active_btn_st } else { btn_st }, .SetChartKind { kind: .Scatter })
+                v.space()
+                v.text("ch-max", "Maks: ${core.format_number(series.max_y)}", muted_st)
+            }
+
+            // Pure Blood vector Canvas plot
+            let plot_kind = s.chart_kind
+            let is_dark = s.dark_theme
+            let paint_pts: Vec<ChartPoint> = []
+            for p in series.points {
+                paint_pts.push(ChartPoint { label: p.label.clone(), x_val: p.x_val, y_val: p.y_val })
+            }
+            let paint_series = ChartSeries {
+                title: series.title.clone(),
+                points: move paint_pts,
+                min_y: series.min_y,
+                max_y: series.max_y,
+                sum_y: series.sum_y,
+            }
+            v.canvas("ch-plot", ui.Size { w: 380.0, h: 210.0 }, |mut c, _t| {
+                paint_chart_canvas(mut c, plot_kind, paint_series, is_dark)
+            })
+
+            // Compact Legend (up to 6 items)
+            v.col("ch-legend", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                let li: u64 = 0u64
+                while li < series.points.len() && li < 6u64 {
+                    let pt = series.points[li]
+                    let swatch_st = v.style(ui.Style { bg: .Some(chart_palette_color(li)), radius: 3.0 })
+                    let pct_s: str = if series.sum_y > 0.0 && pt.y_val > 0.0 {
+                        let pct = std.f64.round((pt.y_val / series.sum_y) * 100.0).to_u64()
+                        " (%${pct})"
+                    } else {
+                        ""
+                    }
+                    v.row("lg_${li}", ui.Box { w: .Fill, h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
+                        v.rect("sw", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: swatch_st })
+                        v.text("lbl", pt.label.clone(), muted_st)
+                        v.space()
+                        v.text("val", "${core.format_number(pt.y_val)}${pct_s}", val_st)
+                    }
+                    li += 1u64
+                }
+            }
+        }
+    }
+}

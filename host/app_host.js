@@ -326,6 +326,17 @@ async function openWindow(bytes, width, height, reduced) {
     exportXlsx() {
       return copyOut('sheet_export_xlsx_len', 'sheet_export_xlsx_copy')
     },
+    importOds(bytes) {
+      const fn = e.sheet_import_ods
+      if (typeof fn !== 'function') return null
+      return withBytes(bytes, (ptr, len) => fn(handle, ptr, len) >>> 0)
+    },
+    exportOds() {
+      return copyOut('sheet_export_ods_len', 'sheet_export_ods_copy')
+    },
+    exportPdf() {
+      return copyOut('sheet_export_pdf_len', 'sheet_export_pdf_copy')
+    },
     takePendingAction() {
       const fn = e.sheet_take_pending_action
       if (typeof fn !== 'function') return 0
@@ -1351,15 +1362,7 @@ export async function start(opts = {}) {
     setTimeout(() => URL.revokeObjectURL(url), 1500)
   }
 
-  function saveXlsx() {
-    if (tornDown || ui.dead) return
-    let bytes
-    try {
-      bytes = ui.exportXlsx()
-    } catch (err) {
-      handleOpError(err)
-      return
-    }
+  function saveBinary(bytes, ext, mime) {
     if (!bytes || bytes.length === 0) return
     let name = ''
     try {
@@ -1370,8 +1373,8 @@ export async function start(opts = {}) {
     }
     let fileName = String(name || 'bloodsheet').trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/^\.+/, '')
     if (!fileName) fileName = 'bloodsheet'
-    if (!/\.xlsx$/i.test(fileName)) fileName += '.xlsx'
-    const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+    if (!fileName.toLowerCase().endsWith(ext)) fileName += ext
+    const blob = new Blob([bytes], { type: mime })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -1382,6 +1385,33 @@ export async function start(opts = {}) {
     a.click()
     a.remove()
     setTimeout(() => URL.revokeObjectURL(url), 1500)
+  }
+
+  function saveXlsx() {
+    if (tornDown || ui.dead) return
+    try {
+      saveBinary(ui.exportXlsx(), '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    } catch (err) {
+      handleOpError(err)
+    }
+  }
+
+  function saveOds() {
+    if (tornDown || ui.dead) return
+    try {
+      saveBinary(ui.exportOds(), '.ods', 'application/vnd.oasis.opendocument.spreadsheet')
+    } catch (err) {
+      handleOpError(err)
+    }
+  }
+
+  function savePdf() {
+    if (tornDown || ui.dead) return
+    try {
+      saveBinary(ui.exportPdf(), '.pdf', 'application/pdf')
+    } catch (err) {
+      handleOpError(err)
+    }
   }
 
   function isZipMagic(bytes) {
@@ -1398,9 +1428,16 @@ export async function start(opts = {}) {
       return
     }
     if (tornDown || ui.dead) return
-    const wantsXlsx = /\.xlsx$/i.test(file.name || '') || isZipMagic(bytes)
+    const wantsOds = /\.ods$/i.test(file.name || '')
+    const wantsXlsx = !wantsOds && (/\.xlsx$/i.test(file.name || '') || isZipMagic(bytes))
     try {
-      if (wantsXlsx) {
+      if (wantsOds) {
+        if (!ui.hasExport('sheet_import_ods')) {
+          showError('Bu derleme ODS içe aktarmayı desteklemiyor.')
+          return
+        }
+        ui.importOds(bytes)
+      } else if (wantsXlsx) {
         if (!ui.hasExport('sheet_import_xlsx')) {
           showError('Bu derleme XLSX içe aktarmayı desteklemiyor.')
           return
@@ -1534,6 +1571,8 @@ export async function start(opts = {}) {
         else if (action === 3) void copySelectionToClipboard()
         else if (action === 4) void pasteClipboardToSheet()
         else if (action === 5) saveXlsx()
+        else if (action === 6) saveOds()
+        else if (action === 7) savePdf()
       }
     } finally {
       draining = false

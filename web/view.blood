@@ -713,6 +713,8 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 tool_btn(mut v, "open-file", "Dosya Aç", accent_btn_st, .RequestOpenCsv)
                 tool_btn(mut v, "save-csv", "CSV", btn_st, .RequestSaveCsv)
                 tool_btn(mut v, "save-xlsx", "XLSX", btn_st, .RequestSaveXlsx)
+                tool_btn(mut v, "save-ods", "ODS", btn_st, .RequestSaveOds)
+                tool_btn(mut v, "save-pdf", "PDF", btn_st, .RequestSavePdf)
                 tool_btn(mut v, "undo", "Geri", btn_st, .Undo)
                 tool_btn(mut v, "redo", "İleri", btn_st, .Redo)
                 tool_btn(mut v, "sort-asc", "A-Z", btn_st, .SortCol { ascending: true })
@@ -771,6 +773,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 tool_btn(mut v, "f-flt", flt_lbl, if s.filter_bar_open || flt_cnt > 0u64 { fmt_on_st } else { fmt_btn_st }, .OpenFilterBar)
                 tool_btn(mut v, "f-val", "Doğrula", if s.val_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenValidationBar)
                 tool_btn(mut v, "f-piv", "Pivot", if s.pivot_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenPivotBar)
+                tool_btn(mut v, "f-chart", "Grafik", if s.chart_open { fmt_on_st } else { fmt_btn_st }, .ToggleChart)
                 tool_btn(mut v, "f-clr", "Biçim ×", fmt_btn_st, .ClearStyles)
             }
 
@@ -1143,6 +1146,9 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     v.text("stats", "Adet: ${stats.count} · Satır ${s.scroll_row + 1u32}", muted_st)
                 }
             }
+        }
+        if s.chart_open && s.context_menu is .None && s.sheet_menu is .None {
+            draw_chart_panel(s, pal, mut v)
         }
         if s.val_dropdown_open && s.context_menu is .None && s.sheet_menu is .None {
             if s.wb.validation_for(sh_idx, s.active) is .Some(vr) {

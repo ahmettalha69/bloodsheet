@@ -89,3 +89,72 @@ test "xlsx rejects non-zip invalid bytes" {
     let res = try import_xlsx_bytes(mut wb, bad.view_of())
     assert res.is_err()
 }
+
+test "xlsx 2.0 roundtrip preserves styles widths merges and freeze panes" {
+    let wb = core.Workbook.with_sample_data()
+    wb.set_freeze(0u64, 1u32, 1u32)
+    wb.set_col_width(0u64, 0u32, 180.0)
+    let mrange = core.CellRange { start: core.CellCoord.new(12u32, 0u32), end: core.CellCoord.new(12u32, 2u32) }
+    let _ = wb.toggle_merge_range(0u64, mrange)
+    wb.set_cell(0u64, core.CellCoord.new(12u32, 0u32), "Birleşik Başlık")
+    wb.set_cell_style(0u64, core.CellCoord.new(12u32, 0u32), core.CellStyle {
+        bold: true,
+        italic: true,
+        align: .Center,
+        bg_rgb: core.pack_rgb(0x3b1828u32),
+        fg_rgb: core.pack_rgb(0xfb7185u32),
+        border_mask: core.BORDER_ALL,
+        num_fmt: .General,
+    })
+
+    let bytes = export_xlsx_bytes(wb)?
+    let wb2 = core.Workbook.new()
+    let _ = import_xlsx_bytes(mut wb2, bytes.view_of())?
+
+    // Styles preserved
+    assert wb2.get_cell_style(0u64, core.CellCoord.new(0u32, 0u32)).bold
+    assert wb2.get_cell_style(0u64, core.CellCoord.new(7u32, 4u32)).num_fmt is .CurrencyTry { .. }
+    assert wb2.get_formatted_display(0u64, core.CellCoord.new(7u32, 4u32)) == "₺189.030"
+    let st12 = wb2.get_cell_style(0u64, core.CellCoord.new(12u32, 0u32))
+    assert st12.bold && st12.italic
+    assert st12.align is .Center
+    assert st12.bg_rgb == core.pack_rgb(0x3b1828u32)
+    assert st12.fg_rgb == core.pack_rgb(0xfb7185u32)
+    assert st12.border_mask == core.BORDER_ALL
+
+    // Column width, merge, and freeze panes preserved
+    assert wb2.get_col_width(0u64, 0u32) >= 175.0 && wb2.get_col_width(0u64, 0u32) <= 185.0
+    assert wb2.merge_covering(0u64, core.CellCoord.new(12u32, 1u32)) == .Some(mrange)
+    assert wb2.sheets[0u64].freeze_rows == 1u32
+    assert wb2.sheets[0u64].freeze_cols == 1u32
+}
+
+test "libreoffice ods multisheet roundtrip with openformula and turkish utf8" {
+    let wb = core.Workbook.with_sample_data()
+    let ods_bytes = export_ods_bytes(wb)?
+    assert is_ods_archive(ods_bytes.view_of())
+    assert ods_bytes.len() > 400u64
+
+    let wb2 = core.Workbook.new()
+    let stats = import_ods_bytes(mut wb2, ods_bytes.view_of())?
+    assert stats.sheets == 2u32
+    assert wb2.sheets[0u64].name == "Satışlar"
+    assert wb2.sheets[1u64].name == "Özet"
+    assert wb2.get_display(0u64, core.CellCoord.new(1u32, 1u32)) == "İstanbul"
+    assert wb2.get_raw(0u64, core.CellCoord.new(7u32, 4u32)) == "=SUM(E2:E6)"
+    assert wb2.get_display(0u64, core.CellCoord.new(7u32, 4u32)) == "189030"
+    assert wb2.get_display(1u64, core.CellCoord.new(1u32, 1u32)) == "189030"
+    assert wb2.get_display(1u64, core.CellCoord.new(3u32, 1u32)) == "226836"
+}
+
+test "pure blood pdf export produces valid pdf 1.4 document with turkish text" {
+    let wb = core.Workbook.with_sample_data()
+    let pdf = export_pdf_bytes(wb, 0u64)
+    assert pdf.len() > 800u64
+    let pdf_str = std.text.from_utf8_slice(pdf.view_of())?
+    assert pdf_str.starts_with("%PDF-1.4\n")
+    assert pdf_str.contains("/BaseEncoding /WinAnsiEncoding")
+    assert pdf_str.contains("BloodSheet")
+    assert pdf_str.contains("xref\n")
+    assert pdf_str.ends_with("%%EOF\n")
+}

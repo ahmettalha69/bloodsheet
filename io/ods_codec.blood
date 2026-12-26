@@ -1,0 +1,509 @@
+namespace io
+
+pub const ODS_MIMETYPE: str = "application/vnd.oasis.opendocument.spreadsheet"
+
+/// Detects whether `data` is an OpenDocument Spreadsheet (`.ods`) archive (ZIP with `content.xml` or ODS mimetype).
+pub fn is_ods_archive(data: [u8]) -> bool {
+    if !is_xlsx_magic(data) {
+        return false
+    }
+    let opts = xlsx_zip_options()
+    let archive = match try zip.Archive.from_bytes_with(data, opts) {
+        .Ok(a) => move a
+        .Err(_) => return false
+    }
+    if read_zip_entry_opt(archive, "mimetype", opts) is .Some(mb) {
+        let s = match try std.text.from_utf8_slice(mb.view_of()) {
+            .Ok(txt) => txt
+            .Err(_) => ""
+        }
+        if s.trim() == ODS_MIMETYPE {
+            return true
+        }
+    }
+    archive.find("content.xml") is .Some(_) && archive.find("xl/workbook.xml") is .None
+}
+
+/// Converts OpenFormula syntax (`of:=SUM([.E2:.E6])`, `of:=[Satışlar.E8]`) to standard A1 formula (`=SUM(E2:E6)`).
+priv fn openformula_to_a1(raw: str) -> str {
+    let t = raw.trim()
+    let body = if t.starts_with("of:") {
+        t[3u64..t.len()].clone()
+    } else if t.starts_with("oooc:") {
+        t[5u64..t.len()].clone()
+    } else {
+        t
+    }
+    let out = std.bytes.Bytes.with_capacity(body.len())
+    let n = body.len()
+    let i: u64 = 0u64
+    let in_quote = false
+    while i < n {
+        let b = body.byte(i)
+        if b == 34u8 {
+            in_quote = !in_quote
+            out.push_byte(b)
+            i += 1u64
+            continue
+        }
+        if !in_quote && b == 91u8 {
+            // '[' ... ']' OpenFormula cell/range reference
+            let end = i + 1u64
+            while end < n && body.byte(end) != 93u8 {
+                end += 1u64
+            }
+            if end < n {
+                let inner = body[(i + 1u64)..end].clone()
+                if inner.contains(":") {
+                    let parts = inner.split(":")
+                    if parts.len() == 2u64 {
+                        out.push_str(strip_odf_ref_part(parts[0u64]))
+                        out.push_byte(58u8)
+                        out.push_str(strip_odf_ref_part(parts[1u64]))
+                    } else {
+                        out.push_str(strip_odf_ref_part(inner))
+                    }
+                } else {
+                    out.push_str(strip_odf_ref_part(inner))
+                }
+                i = end + 1u64
+                continue
+            }
+        }
+        if !in_quote && b == 59u8 {
+            // OpenFormula uses ';' as argument separator; normalize to ','
+            out.push_byte(44u8)
+            i += 1u64
+            continue
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    let res = out.to_str() ?? body
+    if res.trim().starts_with("=") { res } else { "=${res}" }
+}
+
+priv fn strip_odf_ref_part(part: str) -> str {
+    let t = part.trim()
+    if t.starts_with(".") {
+        return t[1u64..t.len()].clone()
+    }
+    // Cross-sheet reference like `Satışlar.E8` or `'Satışlar'.E8` -> `Satışlar!E8`
+    let dot_pos = try { t.find(".")? } catch { std.NotFound { .. } => t.len() }
+    if dot_pos < t.len() && dot_pos > 0u64 {
+        let sh = t[0u64..dot_pos].clone()
+        let cell = t[(dot_pos + 1u64)..t.len()].clone()
+        return "${sh}!${cell}"
+    }
+    t
+}
+
+/// Converts a standard A1 formula (`=SUM(E2:E6)`) into OpenFormula (`of:=SUM([.E2:.E6])`) for LibreOffice Calc.
+priv fn a1_to_openformula(raw: str) -> str {
+    let t = raw.trim()
+    if !t.starts_with("=") {
+        return "of:=${t}"
+    }
+    let out = std.bytes.Bytes.with_capacity(t.len() + 16u64)
+    out.push_str("of:=")
+    let body = t[1u64..t.len()].clone()
+    let n = body.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = body.byte(i)
+        if b == 34u8 {
+            out.push_byte(b)
+            i += 1u64
+            while i < n {
+                let c = body.byte(i)
+                out.push_byte(c)
+                i += 1u64
+                if c == 34u8 {
+                    if i < n && body.byte(i) == 34u8 {
+                        out.push_byte(34u8)
+                        i += 1u64
+                    } else {
+                        break
+                    }
+                }
+            }
+            continue
+        }
+        if b == 44u8 {
+            // OpenFormula uses ';' between function args
+            out.push_byte(59u8)
+            i += 1u64
+            continue
+        }
+        let is_id_start = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 36u8 || b == 95u8 || b >= 128u8
+        if is_id_start {
+            let start = i
+            i += 1u64
+            while i < n {
+                let c = body.byte(i)
+                let ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 36u8 || c == 95u8 || c >= 128u8
+                if ok { i += 1u64 } else { break }
+            }
+            let tok = body[start..i].clone()
+            let next_b: u8 = if i < n { body.byte(i) } else { 0u8 }
+            if next_b == 33u8 {
+                // Cross-sheet ref `Sheet!A1` or `Sheet!A1:B2`
+                i += 1u64
+                let r_start = i
+                while i < n {
+                    let c = body.byte(i)
+                    let ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 36u8 || c == 58u8
+                    if ok { i += 1u64 } else { break }
+                }
+                let r_tok = body[r_start..i].clone()
+                if r_tok.contains(":") {
+                    let pts = r_tok.split(":")
+                    if pts.len() == 2u64 {
+                        out.push_str("[${tok}.${pts[0u64]}:${tok}.${pts[1u64]}]")
+                    } else {
+                        out.push_str("[${tok}.${r_tok}]")
+                    }
+                } else {
+                    out.push_str("[${tok}.${r_tok}]")
+                }
+                continue
+            }
+            if next_b != 40u8 && core.parse_a1(tok) is .Some(_) {
+                if next_b == 58u8 {
+                    let c2_start = i + 1u64
+                    let j = c2_start
+                    while j < n {
+                        let c = body.byte(j)
+                        let ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 36u8
+                        if ok { j += 1u64 } else { break }
+                    }
+                    let tok2 = body[c2_start..j].clone()
+                    if core.parse_a1(tok2) is .Some(_) {
+                        out.push_str("[.${tok}:.${tok2}]")
+                        i = j
+                        continue
+                    }
+                }
+                out.push_str("[.${tok}]")
+                continue
+            }
+            out.push_str(tok)
+            continue
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    out.to_str() ?? "of:${t}"
+}
+
+/// Imports a LibreOffice / OpenDocument Spreadsheet (`.ods`) archive into `wb`.
+/// Pure Blood (`caps: []`), XXE-free, bounded against zip bombs and huge repeat counts.
+pub fn import_ods_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats fails { IoCodecError } {
+    if !is_xlsx_magic(data) {
+        fail IoCodecError.InvalidCsv
+    }
+    let opts = xlsx_zip_options()
+    let archive = try { zip.Archive.from_bytes_with(data, opts)? } catch { _ => fail IoCodecError.InvalidCsv }
+    let .Some(content_bytes) = read_zip_entry_opt(archive, "content.xml", opts) else {
+        fail IoCodecError.InvalidCsv
+    }
+
+    let next_wb = core.Workbook.new()
+    let sheet_count: u64 = 0u64
+    let cur_sheet_idx: u64 = 0u64
+    let cur_items: Vec<(core.CellCoord, str)> = []
+    let total_rows: u32 = 0u32
+    let total_cells: u32 = 0u32
+
+    let sc = xml.Scanner.new()
+    sc.push(content_bytes.view_of())
+    sc.finish()
+
+    let in_table = false
+    let cur_row: u32 = 0u32
+    let row_repeat: u32 = 1u32
+    let cur_col: u32 = 0u32
+    let in_cell = false
+    let col_repeat: u32 = 1u32
+    let cell_formula = ""
+    let cell_val_type = ""
+    let cell_val_attr = ""
+    let in_p = false
+    let p_buf = std.bytes.Bytes.new()
+
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof | .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag | .EmptyTag => {
+                        let is_empty = token.kind is .EmptyTag
+                        if token.named(buf, "table") {
+                            if sheet_count >= MAX_XLSX_SHEETS {
+                                break
+                            }
+                            let name = if token.attr_qualified(buf, "table:name") is .Some(na) {
+                                na.value(buf)
+                            } else if token.attr(buf, "name") is .Some(na2) {
+                                na2.value(buf)
+                            } else {
+                                "Sayfa${sheet_count + 1u64}"
+                            }
+                            if sheet_count == 0u64 {
+                                next_wb.rename_sheet(0u64, name)
+                                cur_sheet_idx = 0u64
+                            } else {
+                                cur_sheet_idx = next_wb.add_sheet(name)
+                            }
+                            sheet_count += 1u64
+                            cur_items.clear()
+                            cur_row = 0u32
+                            in_table = !is_empty
+                        } else if in_table && token.named(buf, "table-row") {
+                            let rep = if token.attr_qualified(buf, "table:number-rows-repeated") is .Some(ra) {
+                                parse_u64_safe(ra.value(buf), 1u64)
+                            } else {
+                                1u64
+                            }
+                            row_repeat = if rep > 512u64 { 1u32 } else if rep == 0u64 { 1u32 } else { rep.to_u32() }
+                            cur_col = 0u32
+                            if is_empty {
+                                cur_row += row_repeat
+                            }
+                        } else if in_table && (token.named(buf, "table-cell") || token.named(buf, "covered-table-cell")) {
+                            let rep = if token.attr_qualified(buf, "table:number-columns-repeated") is .Some(ra) {
+                                parse_u64_safe(ra.value(buf), 1u64)
+                            } else {
+                                1u64
+                            }
+                            let eff_rep = if rep > 512u64 { 512u32 } else if rep == 0u64 { 1u32 } else { rep.to_u32() }
+                            col_repeat = eff_rep
+                            cell_formula = if token.attr_qualified(buf, "table:formula") is .Some(fa) { fa.value(buf) } else { "" }
+                            cell_val_type = if token.attr_qualified(buf, "office:value-type") is .Some(ta) { ta.value(buf) } else { "" }
+                            cell_val_attr = if token.attr_qualified(buf, "office:value") is .Some(va) {
+                                va.value(buf)
+                            } else if token.attr_qualified(buf, "office:boolean-value") is .Some(ba) {
+                                ba.value(buf)
+                            } else if token.attr_qualified(buf, "office:date-value") is .Some(da) {
+                                da.value(buf)
+                            } else {
+                                ""
+                            }
+                            p_buf.clear()
+                            if is_empty {
+                                // Emit attribute-only cell if non-empty
+                                let raw_v = resolve_ods_cell_raw(OdsCellAttrs { formula: cell_formula.clone(), val_type: cell_val_type.clone(), val_attr: cell_val_attr.clone(), p_txt: "" })
+                                if !raw_v.is_empty() && cur_row < MAX_IMPORT_ROWS {
+                                    let emit_rep = if col_repeat > 32u32 { 1u32 } else { col_repeat }
+                                    let k: u32 = 0u32
+                                    while k < emit_rep && cur_col + k < MAX_IMPORT_COLS {
+                                        cur_items.push((core.CellCoord.new(cur_row, cur_col + k), raw_v.clone()))
+                                        if cur_row + 1u32 > total_rows { total_rows = cur_row + 1u32 }
+                                        k += 1u32
+                                    }
+                                }
+                                cur_col += col_repeat
+                            } else {
+                                in_cell = true
+                            }
+                        } else if in_cell && token.named(buf, "p") {
+                            if p_buf.len() > 0u64 {
+                                p_buf.push_byte(10u8)
+                            }
+                            in_p = !is_empty
+                        }
+                    }
+                    .EndTag => {
+                        if token.named(buf, "p") {
+                            in_p = false
+                        } else if token.named(buf, "table-cell") || token.named(buf, "covered-table-cell") {
+                            if in_cell {
+                                let p_txt = p_buf.to_str() ?? ""
+                                let raw_v = resolve_ods_cell_raw(OdsCellAttrs { formula: cell_formula.clone(), val_type: cell_val_type.clone(), val_attr: cell_val_attr.clone(), p_txt })
+                                if !raw_v.is_empty() && cur_row < MAX_IMPORT_ROWS {
+                                    let emit_rep = if col_repeat > 32u32 { 1u32 } else { col_repeat }
+                                    let k: u32 = 0u32
+                                    while k < emit_rep && cur_col + k < MAX_IMPORT_COLS {
+                                        cur_items.push((core.CellCoord.new(cur_row, cur_col + k), raw_v.clone()))
+                                        if cur_row + 1u32 > total_rows { total_rows = cur_row + 1u32 }
+                                        k += 1u32
+                                    }
+                                }
+                                cur_col += col_repeat
+                                in_cell = false
+                                in_p = false
+                            }
+                        } else if token.named(buf, "table-row") {
+                            cur_row += row_repeat
+                        } else if token.named(buf, "table") {
+                            if cur_items.len() > 0u64 {
+                                total_cells += cur_items.len().to_u32()
+                                next_wb.set_cells_batch(cur_sheet_idx, cur_items.view_of())
+                                cur_items.clear()
+                            }
+                            in_table = false
+                        }
+                    }
+                    .Text => {
+                        if in_cell && in_p {
+                            p_buf.push_str(xml.decode(token.content(buf)))
+                        }
+                    }
+                    .Cdata => {
+                        if in_cell && in_p {
+                            p_buf.push_bytes(token.content(buf))
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+
+    if sheet_count == 0u64 {
+        fail IoCodecError.InvalidCsv
+    }
+    next_wb.undo_stack.clear()
+    next_wb.redo_stack.clear()
+    next_wb.rebuild_graph_and_recalc()
+    wb = move next_wb
+
+    XlsxImportStats {
+        sheets: sheet_count.to_u32(),
+        rows: total_rows,
+        cells: total_cells,
+    }
+}
+
+priv struct OdsCellAttrs {
+    formula: str
+    val_type: str
+    val_attr: str
+    p_txt: str
+}
+
+priv fn resolve_ods_cell_raw(a: OdsCellAttrs) -> str {
+    if !a.formula.trim().is_empty() {
+        return openformula_to_a1(a.formula)
+    }
+    if a.val_type == "float" || a.val_type == "currency" || a.val_type == "percentage" {
+        if !a.val_attr.trim().is_empty() {
+            return a.val_attr.trim()
+        }
+    }
+    if a.val_type == "boolean" {
+        let b = core.ascii_lower(a.val_attr.trim())
+        if b == "true" { return "TRUE" }
+        if b == "false" { return "FALSE" }
+    }
+    if a.val_type == "date" && !a.val_attr.trim().is_empty() {
+        if core.parse_date_string(a.val_attr.trim()) is .Some(serial) {
+            return core.format_number(serial)
+        }
+    }
+    escape_text_if_formula(a.p_txt)
+}
+
+priv fn build_ods_manifest_xml() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+    out.push_str("<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\">")
+    out.push_str("<manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/>")
+    out.push_str("<manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>")
+    out.push_str("<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>")
+    out.push_str("</manifest:manifest>")
+    out
+}
+
+priv fn build_ods_styles_xml() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+    out.push_str("<office:document-styles xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" office:version=\"1.2\"/>")
+    out
+}
+
+priv fn build_ods_content_xml(wb: core.Workbook) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+    out.push_str("<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" ")
+    out.push_str("xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" ")
+    out.push_str("xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" ")
+    out.push_str("xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" office:version=\"1.2\">")
+    out.push_str("<office:body><office:spreadsheet>")
+
+    let si: u64 = 0u64
+    while si < wb.sheets.len() {
+        out.push_str("<table:table table:name=\"")
+        xml.escape_attr(mut out, wb.sheets[si].name)
+        out.push_str("\">")
+
+        let (mr, mc) = wb.sheet_bounds(si)
+        let r: u32 = 0u32
+        while r < mr {
+            out.push_str("<table:table-row>")
+            let c: u32 = 0u32
+            while c < mc {
+                let coord = core.CellCoord.new(r, c)
+                let raw = wb.get_raw(si, coord)
+                let val = wb.get_value(si, coord)
+                let disp = wb.get_formatted_display(si, coord)
+                if raw.is_empty() {
+                    out.push_str("<table:table-cell/>")
+                } else {
+                    out.push_str("<table:table-cell")
+                    if raw.trim().starts_with("=") {
+                        let of_f = a1_to_openformula(raw)
+                        out.push_str(" table:formula=\"")
+                        xml.escape_attr(mut out, of_f)
+                        out.push_str("\"")
+                    }
+                    match val {
+                        .Number { v } => {
+                            out.push_str(" office:value-type=\"float\" office:value=\"${core.format_number(v)}\"><text:p>")
+                            xml.escape_text(mut out, disp)
+                            out.push_str("</text:p></table:table-cell>")
+                        }
+                        .Bool { b } => {
+                            let bs = if b { "true" } else { "false" }
+                            out.push_str(" office:value-type=\"boolean\" office:boolean-value=\"${bs}\"><text:p>${bs}</text:p></table:table-cell>")
+                        }
+                        _ => {
+                            out.push_str(" office:value-type=\"string\"><text:p>")
+                            xml.escape_text(mut out, disp)
+                            out.push_str("</text:p></table:table-cell>")
+                        }
+                    }
+                }
+                c += 1u32
+            }
+            out.push_str("</table:table-row>")
+            r += 1u32
+        }
+        out.push_str("</table:table>")
+        si += 1u64
+    }
+
+    out.push_str("</office:spreadsheet></office:body></office:document-content>")
+    out
+}
+
+/// Serializes the entire multi-sheet `Workbook` into a LibreOffice OpenDocument Spreadsheet (`.ods`) archive.
+pub fn export_ods_bytes(wb: core.Workbook) -> Vec<u8> fails { IoCodecError } {
+    let archive = zip.Archive.new()
+    let mime = std.bytes.of_str(ODS_MIMETYPE)
+    let manifest = build_ods_manifest_xml()
+    let styles = build_ods_styles_xml()
+    let content = build_ods_content_xml(wb)
+
+    try { archive.put("mimetype", mime.view_of(), .Stored)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("META-INF/manifest.xml", manifest.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("styles.xml", styles.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("content.xml", content.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+
+    zip.Archive.to_bytes(archive)
+}

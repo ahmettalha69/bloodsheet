@@ -1019,6 +1019,27 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             commit_formula_if_dirty(mut s)
             s.pending_action = ACTION_SAVE_XLSX
         }
+        .RequestSaveOds => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_ODS
+        }
+        .RequestSavePdf => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_PDF
+        }
+        .ToggleChart => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.chart_open = !s.chart_open
+            s.status_msg = if s.chart_open { "Grafik paneli açıldı (${s.chart_kind.label()})" } else { "Grafik paneli kapatıldı" }
+        }
+        .SetChartKind { kind } => {
+            s.chart_kind = kind
+            s.chart_open = true
+            s.status_msg = "Grafik türü: ${kind.label()}"
+        }
         .RequestCopyTsv => {
             s.context_menu = .None
             commit_formula_if_dirty(mut s)
@@ -1100,6 +1121,53 @@ pub fn AppModel.prepare_export_xlsx(mut s: AppModel) -> u32 {
             0u32
         }
     }
+}
+
+pub fn AppModel.import_ods_host(mut s: AppModel, data: [u8]) -> u32 {
+    let res = try io.import_ods_bytes(mut s.wb, data)
+    match res {
+        .Ok(stats) => {
+            s.active = core.CellCoord.new(0u32, 0u32)
+            s.anchor = s.active
+            s.scroll_row = 0u32
+            s.scroll_col = 0u32
+            s.wb.edit_rev += 1u64
+            sync_formula_from_active(mut s)
+            s.status_msg = "ODS yüklendi: ${stats.sheets} sayfa · ${stats.cells} hücre"
+            stats.rows
+        }
+        .Err(_) => {
+            s.status_msg = "ODS ayrıştırma hatası"
+            0xffff_ffffu32
+        }
+    }
+}
+
+pub fn AppModel.prepare_export_ods(mut s: AppModel) -> u32 {
+    commit_formula_if_dirty(mut s)
+    let res = try io.export_ods_bytes(s.wb)
+    match res {
+        .Ok(bytes) => {
+            let n = bytes.len().to_u32()
+            s.ods_cache = move bytes
+            s.status_msg = "ODS yerel olarak dışa aktarıldı (${n} bayt)"
+            n
+        }
+        .Err(_) => {
+            s.ods_cache.clear()
+            s.status_msg = "ODS dışa aktarma hatası"
+            0u32
+        }
+    }
+}
+
+pub fn AppModel.prepare_export_pdf(mut s: AppModel) -> u32 {
+    commit_formula_if_dirty(mut s)
+    let bytes = io.export_pdf_bytes(s.wb, s.wb.active_sheet)
+    let n = bytes.len().to_u32()
+    s.pdf_cache = move bytes
+    s.status_msg = "PDF yerel olarak oluşturuldu (${n} bayt)"
+    n
 }
 
 pub fn AppModel.prepare_copy_tsv(mut s: AppModel) -> u32 {

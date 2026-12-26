@@ -324,6 +324,45 @@ pub fn sheet_export_xlsx_copy(handle: u64, mut out: [u8]) -> u32 {
     copy_bytes_out(s.model.xlsx_cache.view_of(), mut out[0u64..len])
 }
 
+@export("sheet_import_ods")
+pub fn sheet_import_ods(handle: u64, data: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0xffff_ffffu32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let res = s.model.import_ods_host(data)
+    s.surface.win.invalidate()
+    res
+}
+
+@export("sheet_export_ods_len")
+pub fn sheet_export_ods_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.prepare_export_ods()
+}
+
+@export("sheet_export_ods_copy")
+pub fn sheet_export_ods_copy(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    copy_bytes_out(s.model.ods_cache.view_of(), mut out[0u64..len])
+}
+
+@export("sheet_export_pdf_len")
+pub fn sheet_export_pdf_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.prepare_export_pdf()
+}
+
+@export("sheet_export_pdf_copy")
+pub fn sheet_export_pdf_copy(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    copy_bytes_out(s.model.pdf_cache.view_of(), mut out[0u64..len])
+}
+
 @export("sheet_copy_selection_tsv_len")
 pub fn sheet_copy_selection_tsv_len(handle: u64) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }

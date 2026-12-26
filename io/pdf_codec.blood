@@ -1,0 +1,330 @@
+namespace io
+
+/// Encodes a UTF-8 string into PDF literal string bytes using WinAnsiEncoding + custom Turkish
+/// `/Differences` slots (`128=Gbreve, 129=gbreve, 130=Idotaccent, 131=dotlessi, 132=Scedilla, 133=scedilla, 134=Euro`).
+priv fn push_pdf_text_escaped(mut out: std.bytes.Bytes, s: str, max_chars: u64) {
+    out.push_byte(40u8) // '('
+    let written: u64 = 0u64
+    for ch: u32 in s.chars() {
+        if written >= max_chars {
+            out.push_str("..")
+            break
+        }
+        if ch == 0x20bau32 {
+            // Turkish Lira sign ₺ -> "TL " in Base-14 Type1 Helvetica
+            out.push_str("TL ")
+            written += 2u64
+            continue
+        }
+        let code: u8 = if ch == 0x011eu32 { 128u8 } // Ğ
+            else if ch == 0x011fu32 { 129u8 }       // ğ
+            else if ch == 0x0130u32 { 130u8 }       // İ
+            else if ch == 0x0131u32 { 131u8 }       // ı
+            else if ch == 0x015eu32 { 132u8 }       // Ş
+            else if ch == 0x015fu32 { 133u8 }       // ş
+            else if ch == 0x20acu32 { 134u8 }       // €
+            else if ch == 0x00c7u32 { 0xc7u8 }      // Ç
+            else if ch == 0x00e7u32 { 0xe7u8 }      // ç
+            else if ch == 0x00d6u32 { 0xd6u8 }      // Ö
+            else if ch == 0x00f6u32 { 0xf6u8 }      // ö
+            else if ch == 0x00dcu32 { 0xdcu8 }      // Ü
+            else if ch == 0x00fcu32 { 0xfcu8 }      // ü
+            else if ch >= 32u32 && ch <= 126u32 { ch.to_u8() }
+            else if ch >= 160u32 && ch <= 255u32 { ch.to_u8() }
+            else { 63u8 }                           // '?'
+
+        if code == 40u8 || code == 41u8 || code == 92u8 {
+            out.push_byte(92u8) // '\'
+            out.push_byte(code)
+        } else if code >= 128u8 {
+            // Emit octal escape \ddd for non-ASCII bytes so PDF is strictly 7-bit clean
+            out.push_byte(92u8)
+            let d0 = 48u8 + (code / 64u8)
+            let d1 = 48u8 + ((code / 8u8) % 8u8)
+            let d2 = 48u8 + (code % 8u8)
+            out.push_byte(d0)
+            out.push_byte(d1)
+            out.push_byte(d2)
+        } else {
+            out.push_byte(code)
+        }
+        written += 1u64
+    }
+    out.push_byte(41u8) // ')'
+}
+
+priv fn push_pdf_f2(mut out: std.bytes.Bytes, v: f64) {
+    let scaled = std.f64.round(v * 100.0).to_i64()
+    if scaled < 0i64 {
+        out.push_byte(45u8)
+        let a = (-scaled).to_u64()
+        out.push_u64(a / 100u64)
+        out.push_byte(46u8)
+        let f = a % 100u64
+        if f < 10u64 { out.push_byte(48u8) }
+        out.push_u64(f)
+    } else {
+        let a = scaled.to_u64()
+        out.push_u64(a / 100u64)
+        out.push_byte(46u8)
+        let f = a % 100u64
+        if f < 10u64 { out.push_byte(48u8) }
+        out.push_u64(f)
+    }
+}
+
+/// Pure Blood (`caps: []`, zero external deps) multi-page Landscape A4 PDF 1.4 table exporter
+/// with Turkish glyph encoding (`/WinAnsiEncoding` + `/Differences`), styled header banner, and borders.
+pub fn export_pdf_bytes(wb: core.Workbook, sheet_idx: u64) -> Vec<u8> {
+    let sh = if sheet_idx < wb.sheets.len() { sheet_idx } else { 0u64 }
+    let sheet_name = wb.sheets[sh].name.clone()
+    let (raw_mr, raw_mc) = wb.sheet_bounds(sh)
+    let mr = if raw_mr == 0u32 { 1u32 } else if raw_mr > 2000u32 { 2000u32 } else { raw_mr }
+    let mc = if raw_mc == 0u32 { 1u32 } else if raw_mc > 12u32 { 12u32 } else { raw_mc }
+
+    // Collect visible rows (respecting AutoFilter)
+    let vis_rows: Vec<u32> = []
+    let r: u32 = 0u32
+    while r < mr {
+        if !wb.is_row_hidden(sh, r) {
+            vis_rows.push(r)
+        }
+        r += 1u32
+    }
+    if vis_rows.len() == 0u64 {
+        vis_rows.push(0u32)
+    }
+
+    // Landscape A4: 842 x 595 pt
+    let page_w: f64 = 842.0
+    let page_h: f64 = 595.0
+    let margin: f64 = 36.0
+    let table_w = page_w - 2.0 * margin
+    let row_h: f64 = 20.0
+    let rows_per_page: u64 = 23u64
+
+    // Compute proportional column widths
+    let sum_w: f64 = 0.0
+    let col_ws: Vec<f64> = []
+    let c: u32 = 0u32
+    while c < mc {
+        let w = wb.get_col_width(sh, c).to_f64()
+        col_ws.push(w)
+        sum_w += w
+        c += 1u32
+    }
+    let scale = if sum_w > 0.0 { table_w / sum_w } else { 1.0 }
+    let ci: u64 = 0u64
+    while ci < col_ws.len() {
+        col_ws[ci] = col_ws[ci] * scale
+        ci += 1u64
+    }
+
+    let total_pages: u64 = (vis_rows.len() + rows_per_page - 1u64) / rows_per_page
+    if total_pages == 0u64 {
+        total_pages = 1u64
+    }
+
+    // Build page content streams
+    let streams: Vec<std.bytes.Bytes> = []
+    let pg: u64 = 0u64
+    while pg < total_pages {
+        let st = std.bytes.Bytes.new()
+
+        // Top Crimson Accent Banner
+        st.push_str("0.08 0.11 0.16 rg ")
+        push_pdf_f2(mut st, margin)
+        st.push_str(" ")
+        push_pdf_f2(mut st, page_h - 62.0)
+        st.push_str(" ")
+        push_pdf_f2(mut st, table_w)
+        st.push_str(" 28.00 re f\n")
+
+        // Brand + Sheet title
+        st.push_str("0.88 0.11 0.28 rg BT /F2 13 Tf ")
+        push_pdf_f2(mut st, margin + 10.0)
+        st.push_str(" ")
+        push_pdf_f2(mut st, page_h - 52.0)
+        st.push_str(" Td (BloodSheet) Tj ET\n")
+
+        st.push_str("0.92 0.94 0.97 rg BT /F2 11 Tf ")
+        push_pdf_f2(mut st, margin + 104.0)
+        st.push_str(" ")
+        push_pdf_f2(mut st, page_h - 52.0)
+        st.push_str(" Td ")
+        push_pdf_text_escaped(mut st, "- ${sheet_name}", 60u64)
+        st.push_str(" Tj ET\n")
+
+        st.push_str("0.65 0.70 0.78 rg BT /F1 9 Tf ")
+        push_pdf_f2(mut st, page_w - margin - 72.0)
+        st.push_str(" ")
+        push_pdf_f2(mut st, page_h - 51.0)
+        st.push_str(" Td (Sayfa ${pg + 1u64} / ${total_pages}) Tj ET\n")
+
+        let start_ix = pg * rows_per_page
+        let end_ix = if start_ix + rows_per_page < vis_rows.len() { start_ix + rows_per_page } else { vis_rows.len() }
+        let cur_y = page_h - 74.0
+
+        let ri = start_ix
+        while ri < end_ix {
+            let row_num = vis_rows[ri]
+            let row_bot = cur_y - row_h
+            let is_hdr = row_num == 0u32
+
+            // Row background (dark header or subtle zebra stripe)
+            if is_hdr {
+                st.push_str("0.15 0.19 0.27 rg ")
+                push_pdf_f2(mut st, margin)
+                st.push_str(" ")
+                push_pdf_f2(mut st, row_bot)
+                st.push_str(" ")
+                push_pdf_f2(mut st, table_w)
+                st.push_str(" ")
+                push_pdf_f2(mut st, row_h)
+                st.push_str(" re f\n")
+            } else if ((ri - start_ix) & 1u64) == 1u64 {
+                st.push_str("0.96 0.97 0.99 rg ")
+                push_pdf_f2(mut st, margin)
+                st.push_str(" ")
+                push_pdf_f2(mut st, row_bot)
+                st.push_str(" ")
+                push_pdf_f2(mut st, table_w)
+                st.push_str(" ")
+                push_pdf_f2(mut st, row_h)
+                st.push_str(" re f\n")
+            }
+
+            // Cells in row
+            let cur_x = margin
+            let col: u32 = 0u32
+            while col < mc {
+                let cw = col_ws[col.to_u64()]
+                // Cell grid border
+                st.push_str("0.82 0.85 0.90 RG 0.5 w ")
+                push_pdf_f2(mut st, cur_x)
+                st.push_str(" ")
+                push_pdf_f2(mut st, row_bot)
+                st.push_str(" ")
+                push_pdf_f2(mut st, cw)
+                st.push_str(" ")
+                push_pdf_f2(mut st, row_h)
+                st.push_str(" re S\n")
+
+                let coord = core.CellCoord.new(row_num, col)
+                let disp = wb.get_formatted_display(sh, coord)
+                if !disp.is_empty() {
+                    let cst = wb.get_cell_style(sh, coord)
+                    let font_ref = if is_hdr || cst.bold { "/F2" } else { "/F1" }
+                    if is_hdr {
+                        st.push_str("0.97 0.98 1.00 rg ")
+                    } else {
+                        st.push_str("0.10 0.13 0.18 rg ")
+                    }
+                    let max_chars = if cw > 14.0 { ((cw - 8.0) / 5.4).to_u64() } else { 2u64 }
+                    let safe_max = if max_chars < 2u64 { 2u64 } else { max_chars }
+                    st.push_str("BT ${font_ref} 9 Tf ")
+                    push_pdf_f2(mut st, cur_x + 4.0)
+                    st.push_str(" ")
+                    push_pdf_f2(mut st, row_bot + 6.0)
+                    st.push_str(" Td ")
+                    push_pdf_text_escaped(mut st, disp, safe_max)
+                    st.push_str(" Tj ET\n")
+                }
+
+                cur_x += cw
+                col += 1u32
+            }
+
+            cur_y = row_bot
+            ri += 1u64
+        }
+
+        // Footer note
+        st.push_str("0.45 0.50 0.58 rg BT /F1 8 Tf ")
+        push_pdf_f2(mut st, margin)
+        st.push_str(" 18.00 Td (BloodSheet Yerel PDF Raporu - %100 Cevrimdisi) Tj ET\n")
+
+        streams.push(move st)
+        pg += 1u64
+    }
+
+    // Assemble PDF 1.4 objects:
+    // 1: Catalog, 2: Pages, 3: Encoding (Turkish WinAnsi), 4: F1 Helvetica, 5: F2 Helvetica-Bold,
+    // then pairs (Page obj, Content stream obj) for each page.
+    let pdf = std.bytes.Bytes.new()
+    pdf.push_str("%PDF-1.4\n")
+    let offsets: Vec<u64> = [0u64] // 1-indexed object offsets
+
+    // Obj 1: Catalog
+    offsets.push(pdf.len())
+    pdf.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+
+    // Obj 2: Pages
+    offsets.push(pdf.len())
+    pdf.push_str("2 0 obj\n<< /Type /Pages /Kids [")
+    let pi: u64 = 0u64
+    while pi < total_pages {
+        let page_obj_id = 6u64 + pi * 2u64
+        pdf.push_str("${page_obj_id} 0 R ")
+        pi += 1u64
+    }
+    pdf.push_str("] /Count ${total_pages} >>\nendobj\n")
+
+    // Obj 3: Turkish WinAnsi Encoding
+    offsets.push(pdf.len())
+    pdf.push_str("3 0 obj\n<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [128 /Gbreve /gbreve /Idotaccent /dotlessi /Scedilla /scedilla /Euro] >>\nendobj\n")
+
+    // Obj 4: Helvetica Regular
+    offsets.push(pdf.len())
+    pdf.push_str("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding 3 0 R >>\nendobj\n")
+
+    // Obj 5: Helvetica Bold
+    offsets.push(pdf.len())
+    pdf.push_str("5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding 3 0 R >>\nendobj\n")
+
+    // Page & Content objects
+    let p: u64 = 0u64
+    while p < streams.len() {
+        let page_obj = 6u64 + p * 2u64
+        let cont_obj = page_obj + 1u64
+        offsets.push(pdf.len())
+        pdf.push_str("${page_obj} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents ${cont_obj} 0 R >>\nendobj\n")
+
+        offsets.push(pdf.len())
+        let slen = streams[p].len()
+        pdf.push_str("${cont_obj} 0 obj\n<< /Length ${slen} >>\nstream\n")
+        pdf.push_bytes(streams[p].view_of())
+        pdf.push_str("endstream\nendobj\n")
+        p += 1u64
+    }
+
+    // XRef table
+    let xref_pos = pdf.len()
+    let obj_count = offsets.len()
+    pdf.push_str("xref\n0 ${obj_count}\n")
+    pdf.push_str("0000000000 65535 f \n")
+    let oi: u64 = 1u64
+    while oi < obj_count {
+        let off = offsets[oi]
+        let s_off = "${off}"
+        let pad_len = if s_off.len() < 10u64 { 10u64 - s_off.len() } else { 0u64 }
+        let k: u64 = 0u64
+        while k < pad_len {
+            pdf.push_byte(48u8)
+            k += 1u64
+        }
+        pdf.push_str("${s_off} 00000 n \n")
+        oi += 1u64
+    }
+
+    pdf.push_str("trailer\n<< /Size ${obj_count} /Root 1 0 R >>\nstartxref\n${xref_pos}\n%%EOF\n")
+
+    let res: Vec<u8> = []
+    let bv = pdf.view_of()
+    let bi: u64 = 0u64
+    while bi < bv.len() {
+        res.push(bv[bi])
+        bi += 1u64
+    }
+    res
+}

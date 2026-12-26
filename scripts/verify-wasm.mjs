@@ -260,12 +260,49 @@ try {
   assert(p7Text.includes('9052'), 'REGEXEXTRACT should evaluate to 9052')
   assert(p7Text.includes('46022'), 'TODAY() should evaluate to synced serial 46022')
 
-  // 14. Phase 8: Data Tools UI controls present (Filtre, Doğrula, Pivot) + SUBTOTAL evaluation
+  // 14. Phase 8 & 9: Data Tools UI controls + LibreOffice .ods round-trip + Pure Blood PDF export
   const p8Check = withBytes('=SUBTOTAL(9,B1:B3)', (ptr, len) => e.sheet_paste_tsv(handle, ptr, len) >>> 0)
   assert.equal(p8Check, 1, 'SUBTOTAL paste failed')
   const hP8 = step(0, 0, 0, 0)
   const p8Text = readText(handle, hP8)
-  assert(p8Text.includes('Filtre') && p8Text.includes('Doğrula') && p8Text.includes('Pivot'), 'Phase 8 ribbon buttons missing')
+  assert(p8Text.includes('Filtre') && p8Text.includes('Doğrula') && p8Text.includes('Pivot') && p8Text.includes('Grafik'), 'Phase 8/9 ribbon buttons missing')
+  assert(p8Text.includes('ODS') && p8Text.includes('PDF'), 'Phase 9 ODS/PDF toolbar buttons missing')
+
+  // Export ODS -> verify ZIP magic -> re-import ODS
+  const odsLen = e.sheet_export_ods_len(handle) >>> 0
+  assert(odsLen > 300, `expected valid ods size, got ${odsLen}`)
+  const odsPtr = alloc(odsLen)
+  let odsBytes
+  try {
+    const got = e.sheet_export_ods_copy(handle, odsPtr, odsLen) >>> 0
+    assert.equal(got, odsLen, 'ods copy length mismatch')
+    odsBytes = new Uint8Array(e.memory.buffer, odsPtr, got).slice()
+  } finally {
+    e.blood_free(odsPtr, odsLen)
+  }
+  assert(odsBytes[0] === 0x50 && odsBytes[1] === 0x4b, 'ods must be ZIP archive')
+  const odsImpPtr = alloc(odsBytes.length)
+  try {
+    new Uint8Array(e.memory.buffer, odsImpPtr, odsBytes.length).set(odsBytes)
+    const odsRows = e.sheet_import_ods(handle, odsImpPtr, odsBytes.length) >>> 0
+    assert(odsRows > 0 && odsRows !== 0xffffffff, `ods re-import failed: ${odsRows}`)
+  } finally {
+    e.blood_free(odsImpPtr, odsBytes.length)
+  }
+
+  // Export PDF -> verify %PDF-1.4 header & %%EOF trailer
+  const pdfLen = e.sheet_export_pdf_len(handle) >>> 0
+  assert(pdfLen > 600, `expected valid pdf size, got ${pdfLen}`)
+  const pdfPtr = alloc(pdfLen)
+  let pdfStr
+  try {
+    const got = e.sheet_export_pdf_copy(handle, pdfPtr, pdfLen) >>> 0
+    assert.equal(got, pdfLen, 'pdf copy length mismatch')
+    pdfStr = decoder.decode(new Uint8Array(e.memory.buffer, pdfPtr, got))
+  } finally {
+    e.blood_free(pdfPtr, pdfLen)
+  }
+  assert(pdfStr.startsWith('%PDF-1.4\n') && pdfStr.endsWith('%%EOF\n'), 'invalid PDF 1.4 structure')
 
   // 15. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
   for (let i = 0; i < 600; i++) {

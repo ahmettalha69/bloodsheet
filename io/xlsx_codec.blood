@@ -77,6 +77,279 @@ priv fn read_zip_entry_opt(archive: zip.Archive, wanted: str, opts: zip.Options)
     .None
 }
 
+priv fn parse_u64_safe(s: str, fallback: u64) -> u64 {
+    try { std.num.parse_u64(s.trim())? } catch {
+        std.Malformed { .. } => fallback
+        std.Overflow { .. } => fallback
+    }
+}
+
+priv fn parse_hex_rgb(raw: str) -> u32 {
+    let t = raw.trim()
+    let hex = if t.len() == 8u64 { t[2u64..8u64].clone() } else if t.len() == 6u64 { t } else { return core.COLOR_UNSET }
+    let acc: u32 = 0u32
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let b = hex.byte(i)
+        let nib: u32 = if b >= 48u8 && b <= 57u8 {
+            (b - 48u8).to_u32()
+        } else if b >= 65u8 && b <= 70u8 {
+            (b - 55u8).to_u32()
+        } else if b >= 97u8 && b <= 102u8 {
+            (b - 87u8).to_u32()
+        } else {
+            return core.COLOR_UNSET
+        }
+        acc = (acc << 4u32) | nib
+        i += 1u64
+    }
+    core.pack_rgb(acc)
+}
+
+priv fn format_hex_argb(packed: u32) -> str {
+    let rgb = core.unpack_rgb(packed)
+    let hex_digits = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.with_capacity(8u64)
+    out.push_str("FF")
+    let shift: u32 = 20u32
+    let k: u64 = 0u64
+    while k < 6u64 {
+        let nib = ((rgb >> shift) & 0xfu32).to_u64()
+        out.push_byte(hex_digits.byte(nib))
+        if shift >= 4u32 { shift -= 4u32 }
+        k += 1u64
+    }
+    out.to_str() ?? "FF000000"
+}
+
+priv fn infer_num_fmt_from_code(fmt_id: u64, code: str) -> core.NumFormat {
+    if !code.is_empty() {
+        let lc = core.ascii_lower(code)
+        if code.contains("₺") || lc.contains("try") {
+            let dec: u8 = if code.contains(".00") { 2u8 } else { 0u8 }
+            return .CurrencyTry { decimals: dec }
+        }
+        if code.contains("$$") || lc.contains("usd") {
+            let dec: u8 = if code.contains(".00") { 2u8 } else { 0u8 }
+            return .CurrencyUsd { decimals: dec }
+        }
+        if code.contains("€") || lc.contains("eur") {
+            let dec: u8 = if code.contains(".00") { 2u8 } else { 0u8 }
+            return .CurrencyEur { decimals: dec }
+        }
+        if code.contains("%") {
+            let dec: u8 = if code.contains(".00") { 2u8 } else if code.contains(".0") { 1u8 } else { 0u8 }
+            return .Percent { decimals: dec }
+        }
+        if lc.contains("yyyy") || (lc.contains("dd") && lc.contains("mm")) {
+            return .DateTr
+        }
+        if lc.contains("e+") {
+            return .Scientific { decimals: 2u8 }
+        }
+        if code.contains("#,##0") {
+            let dec: u8 = if code.contains(".00") { 2u8 } else if code.contains(".0") { 1u8 } else { 0u8 }
+            return .Number { decimals: dec, thousands: true }
+        }
+        if code.contains("0.00") {
+            return .Number { decimals: 2u8, thousands: false }
+        }
+    }
+    match fmt_id {
+        1u64 => .Number { decimals: 0u8, thousands: false },
+        2u64 => .Number { decimals: 2u8, thousands: false },
+        3u64 => .Number { decimals: 0u8, thousands: true },
+        4u64 => .Number { decimals: 2u8, thousands: true },
+        9u64 => .Percent { decimals: 0u8 },
+        10u64 => .Percent { decimals: 2u8 },
+        11u64 => .Scientific { decimals: 2u8 },
+        14u64 | 15u64 | 16u64 | 17u64 | 22u64 => .DateTr,
+        _ => .General,
+    }
+}
+
+@derive(Copy)
+priv struct ParsedFont {
+    bold: bool = false
+    italic: bool = false
+    fg_rgb: u32 = core.COLOR_UNSET
+}
+
+/// Parses `xl/styles.xml` into a `Vec<core.CellStyle>` indexed by OOXML `s` (cellXfs index).
+priv fn parse_styles_xml(xml_bytes: [u8]) -> Vec<core.CellStyle> {
+    let custom_fmts: std.SecureMap<u64, str> = std.SecureMap.with_key<u64, str>(core.make_sip_key(0x5151u64))
+    let fonts: Vec<ParsedFont> = []
+    let fills: Vec<u32> = []
+    let borders: Vec<u8> = []
+    let xfs: Vec<core.CellStyle> = []
+
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+
+    let in_fonts = false
+    let in_font = false
+    let cur_font = ParsedFont {}
+
+    let in_fills = false
+    let in_fill = false
+    let cur_fill_rgb: u32 = core.COLOR_UNSET
+    let cur_fill_solid = false
+
+    let in_borders = false
+    let in_border = false
+    let cur_border_mask: u8 = 0u8
+
+    let in_cell_xfs = false
+    let in_xf = false
+    let cur_xf = core.CellStyle {}
+
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof | .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag | .EmptyTag => {
+                        let is_empty = token.kind is .EmptyTag
+                        if token.named(buf, "numFmt") {
+                            let fid = if token.attr(buf, "numFmtId") is .Some(a) { parse_u64_safe(a.value(buf), 0u64) } else { 0u64 }
+                            let code = if token.attr(buf, "formatCode") is .Some(a) { a.value(buf) } else { "" }
+                            if fid > 0u64 && !code.is_empty() {
+                                custom_fmts.insert(fid, code)
+                            }
+                        } else if token.named(buf, "fonts") && !is_empty {
+                            in_fonts = true
+                        } else if in_fonts && token.named(buf, "font") {
+                            if is_empty {
+                                fonts.push(ParsedFont {})
+                            } else {
+                                in_font = true
+                                cur_font = ParsedFont {}
+                            }
+                        } else if in_font && token.named(buf, "b") {
+                            let val_s = if token.attr(buf, "val") is .Some(a) { a.value(buf) } else { "1" }
+                            if val_s != "0" && core.ascii_lower(val_s) != "false" {
+                                cur_font.bold = true
+                            }
+                        } else if in_font && token.named(buf, "i") {
+                            let val_s = if token.attr(buf, "val") is .Some(a) { a.value(buf) } else { "1" }
+                            if val_s != "0" && core.ascii_lower(val_s) != "false" {
+                                cur_font.italic = true
+                            }
+                        } else if in_font && token.named(buf, "color") {
+                            if token.attr(buf, "rgb") is .Some(a) {
+                                cur_font.fg_rgb = parse_hex_rgb(a.value(buf))
+                            }
+                        } else if token.named(buf, "fills") && !is_empty {
+                            in_fills = true
+                        } else if in_fills && token.named(buf, "fill") {
+                            if is_empty {
+                                fills.push(core.COLOR_UNSET)
+                            } else {
+                                in_fill = true
+                                cur_fill_rgb = core.COLOR_UNSET
+                                cur_fill_solid = false
+                            }
+                        } else if in_fill && token.named(buf, "patternFill") {
+                            if token.attr(buf, "patternType") is .Some(a) {
+                                cur_fill_solid = core.ascii_lower(a.value(buf)) == "solid"
+                            }
+                        } else if in_fill && cur_fill_solid && token.named(buf, "fgColor") {
+                            if token.attr(buf, "rgb") is .Some(a) {
+                                cur_fill_rgb = parse_hex_rgb(a.value(buf))
+                            }
+                        } else if token.named(buf, "borders") && !is_empty {
+                            in_borders = true
+                        } else if in_borders && token.named(buf, "border") {
+                            if is_empty {
+                                borders.push(0u8)
+                            } else {
+                                in_border = true
+                                cur_border_mask = 0u8
+                            }
+                        } else if in_border && token.named(buf, "top") {
+                            if token.attr(buf, "style") is .Some(_) { cur_border_mask = cur_border_mask | core.BORDER_TOP }
+                        } else if in_border && token.named(buf, "right") {
+                            if token.attr(buf, "style") is .Some(_) { cur_border_mask = cur_border_mask | core.BORDER_RIGHT }
+                        } else if in_border && token.named(buf, "bottom") {
+                            if token.attr(buf, "style") is .Some(_) { cur_border_mask = cur_border_mask | core.BORDER_BOTTOM }
+                        } else if in_border && token.named(buf, "left") {
+                            if token.attr(buf, "style") is .Some(_) { cur_border_mask = cur_border_mask | core.BORDER_LEFT }
+                        } else if token.named(buf, "cellXfs") && !is_empty {
+                            in_cell_xfs = true
+                        } else if in_cell_xfs && token.named(buf, "xf") {
+                            let fid = if token.attr(buf, "numFmtId") is .Some(a) { parse_u64_safe(a.value(buf), 0u64) } else { 0u64 }
+                            let font_id = if token.attr(buf, "fontId") is .Some(a) { parse_u64_safe(a.value(buf), 0u64) } else { 0u64 }
+                            let fill_id = if token.attr(buf, "fillId") is .Some(a) { parse_u64_safe(a.value(buf), 0u64) } else { 0u64 }
+                            let brd_id = if token.attr(buf, "borderId") is .Some(a) { parse_u64_safe(a.value(buf), 0u64) } else { 0u64 }
+                            let pf = if font_id < fonts.len() { fonts[font_id] } else { ParsedFont {} }
+                            let bg = if fill_id < fills.len() { fills[fill_id] } else { core.COLOR_UNSET }
+                            let bm = if brd_id < borders.len() { borders[brd_id] } else { 0u8 }
+                            let code = custom_fmts.get_cloned(fid) ?? ""
+                            let nf = infer_num_fmt_from_code(fid, code)
+                            let st = core.CellStyle {
+                                bold: pf.bold,
+                                italic: pf.italic,
+                                fg_rgb: pf.fg_rgb,
+                                bg_rgb: bg,
+                                border_mask: bm,
+                                num_fmt: nf,
+                            }
+                            if is_empty {
+                                xfs.push(st)
+                            } else {
+                                in_xf = true
+                                cur_xf = st
+                            }
+                        } else if in_xf && token.named(buf, "alignment") {
+                            if token.attr(buf, "horizontal") is .Some(a) {
+                                let h = core.ascii_lower(a.value(buf))
+                                if h == "left" { cur_xf.align = .Left }
+                                else if h == "center" { cur_xf.align = .Center }
+                                else if h == "right" { cur_xf.align = .Right }
+                            }
+                            if token.attr(buf, "wrapText") is .Some(a) {
+                                let w = a.value(buf)
+                                if w == "1" || core.ascii_lower(w) == "true" { cur_xf.wrap = true }
+                            }
+                        }
+                    }
+                    .EndTag => {
+                        if token.named(buf, "font") && in_font {
+                            fonts.push(cur_font)
+                            in_font = false
+                        } else if token.named(buf, "fonts") {
+                            in_fonts = false
+                        } else if token.named(buf, "fill") && in_fill {
+                            fills.push(cur_fill_rgb)
+                            in_fill = false
+                        } else if token.named(buf, "fills") {
+                            in_fills = false
+                        } else if token.named(buf, "border") && in_border {
+                            borders.push(cur_border_mask)
+                            in_border = false
+                        } else if token.named(buf, "borders") {
+                            in_borders = false
+                        } else if token.named(buf, "xf") && in_xf {
+                            xfs.push(cur_xf)
+                            in_xf = false
+                        } else if token.named(buf, "cellXfs") {
+                            in_cell_xfs = false
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    xfs
+}
+
 priv fn parse_shared_strings(xml_bytes: [u8]) -> Vec<str> {
     let strings: Vec<str> = []
     let sc = xml.Scanner.new()
@@ -93,8 +366,7 @@ priv fn parse_shared_strings(xml_bytes: [u8]) -> Vec<str> {
             .Err(_) => break
         }
         match step {
-            .Eof => break,
-            .NeedMore => break,
+            .Eof | .NeedMore => break,
             .Token { token } => {
                 let buf = sc.buffer()
                 match token.kind {
@@ -154,8 +426,7 @@ priv fn parse_workbook_rels(xml_bytes: [u8]) -> std.SecureMap<str, str> {
             .Err(_) => break
         }
         match step {
-            .Eof => break,
-            .NeedMore => break,
+            .Eof | .NeedMore => break,
             .Token { token } => {
                 let buf = sc.buffer()
                 if (token.kind is .StartTag || token.kind is .EmptyTag) && token.named(buf, "Relationship") {
@@ -196,8 +467,7 @@ priv fn parse_workbook_sheets(xml_bytes: [u8], rels: std.SecureMap<str, str>) ->
             .Err(_) => break
         }
         match step {
-            .Eof => break,
-            .NeedMore => break,
+            .Eof | .NeedMore => break,
             .Token { token } => {
                 let buf = sc.buffer()
                 if (token.kind is .StartTag || token.kind is .EmptyTag) && token.named(buf, "sheet") {
@@ -238,11 +508,37 @@ priv fn escape_text_if_formula(s: str) -> str {
     }
 }
 
-priv fn parse_worksheet_cells(
+priv struct ParsedSheetData {
+    cells: Vec<(core.CellCoord, str)>
+    styles: Vec<(core.CellCoord, u64)>
+    col_widths: Vec<(u32, f32)>
+    merges: Vec<core.CellRange>
+    freeze_rows: u32 = 0u32
+    freeze_cols: u32 = 0u32
+    max_row: u32 = 0u32
+}
+
+priv fn parse_a1_range_ref(raw: str) -> Option<core.CellRange> {
+    let parts = raw.trim().split(":")
+    if parts.len() != 2u64 {
+        return .None
+    }
+    let .Some(s) = core.parse_a1(parts[0u64]) else { return .None }
+    let .Some(e) = core.parse_a1(parts[1u64]) else { return .None }
+    .Some(core.CellRange { start: s, end: e }.normalized())
+}
+
+priv fn parse_worksheet_full(
     xml_bytes: [u8],
     shared: [str],
-) -> (Vec<(core.CellCoord, str)>, u32) {
+) -> ParsedSheetData {
     let items: Vec<(core.CellCoord, str)> = []
+    let style_refs: Vec<(core.CellCoord, u64)> = []
+    let col_widths: Vec<(u32, f32)> = []
+    let merges: Vec<core.CellRange> = []
+    let freeze_rows: u32 = 0u32
+    let freeze_cols: u32 = 0u32
+
     let sc = xml.Scanner.new()
     sc.push(xml_bytes)
     sc.finish()
@@ -253,6 +549,7 @@ priv fn parse_worksheet_cells(
 
     let in_c = false
     let cur_coord = core.CellCoord.new(0u32, 0u32)
+    let cur_style_idx: Option<u64> = .None
     let cell_type = ""
     let in_f = false
     let in_v = false
@@ -268,19 +565,46 @@ priv fn parse_worksheet_cells(
             .Err(_) => break
         }
         match step {
-            .Eof => break,
-            .NeedMore => break,
+            .Eof | .NeedMore => break,
             .Token { token } => {
                 let buf = sc.buffer()
                 match token.kind {
                     .StartTag => {
-                        if token.named(buf, "row") {
-                            if token.attr(buf, "r") is .Some(ra) {
-                                let r_str = ra.value(buf)
-                                let parsed_r = try { std.num.parse_u64(r_str)? } catch {
-                                    std.Malformed { .. } => cur_row.to_u64() + 1u64
-                                    std.Overflow { .. } => cur_row.to_u64() + 1u64
+                        if token.named(buf, "pane") {
+                            let state = if token.attr(buf, "state") is .Some(a) { core.ascii_lower(a.value(buf)) } else { "" }
+                            if state == "frozen" || state == "frozensplit" {
+                                if token.attr(buf, "ySplit") is .Some(ya) {
+                                    freeze_rows = parse_u64_safe(ya.value(buf), 0u64).to_u32()
                                 }
+                                if token.attr(buf, "xSplit") is .Some(xa) {
+                                    freeze_cols = parse_u64_safe(xa.value(buf), 0u64).to_u32()
+                                }
+                            }
+                        } else if token.named(buf, "col") {
+                            if token.attr(buf, "min") is .Some(mina) {
+                                if token.attr(buf, "width") is .Some(wa) {
+                                    let min_c = parse_u64_safe(mina.value(buf), 1u64)
+                                    let max_c = if token.attr(buf, "max") is .Some(maxa) { parse_u64_safe(maxa.value(buf), min_c) } else { min_c }
+                                    if core.parse_f64_strict(wa.value(buf)) is .Some(w_ch) {
+                                        let px = (w_ch * 7.5).to_f32()
+                                        let c = min_c
+                                        let lim = if max_c > min_c + 64u64 { min_c + 64u64 } else { max_c }
+                                        while c >= 1u64 && c <= lim && c <= core.MAX_COLS.to_u64() {
+                                            col_widths.push(((c - 1u64).to_u32(), px))
+                                            c += 1u64
+                                        }
+                                    }
+                                }
+                            }
+                        } else if token.named(buf, "mergeCell") {
+                            if token.attr(buf, "ref") is .Some(ra) {
+                                if parse_a1_range_ref(ra.value(buf)) is .Some(mr) {
+                                    merges.push(mr)
+                                }
+                            }
+                        } else if token.named(buf, "row") {
+                            if token.attr(buf, "r") is .Some(ra) {
+                                let parsed_r = parse_u64_safe(ra.value(buf), cur_row.to_u64() + 1u64)
                                 if parsed_r > 0u64 && parsed_r <= core.MAX_ROWS.to_u64() {
                                     cur_row = (parsed_r - 1u64).to_u32()
                                 }
@@ -296,6 +620,12 @@ priv fn parse_worksheet_cells(
                             in_is = false
                             in_t = false
                             cell_type = if token.attr(buf, "t") is .Some(ta) { ta.value(buf) } else { "" }
+                            cur_style_idx = if token.attr(buf, "s") is .Some(sa) {
+                                let si = parse_u64_safe(sa.value(buf), 0u64)
+                                if si > 0u64 { .Some(si) } else { .None }
+                            } else {
+                                .None
+                            }
                             if token.attr(buf, "r") is .Some(ra) {
                                 if core.parse_a1(ra.value(buf)) is .Some(cc) {
                                     cur_coord = cc
@@ -319,11 +649,54 @@ priv fn parse_worksheet_cells(
                         }
                     }
                     .EmptyTag => {
-                        if token.named(buf, "row") {
+                        if token.named(buf, "pane") {
+                            let state = if token.attr(buf, "state") is .Some(a) { core.ascii_lower(a.value(buf)) } else { "" }
+                            if state == "frozen" || state == "frozensplit" {
+                                if token.attr(buf, "ySplit") is .Some(ya) {
+                                    freeze_rows = parse_u64_safe(ya.value(buf), 0u64).to_u32()
+                                }
+                                if token.attr(buf, "xSplit") is .Some(xa) {
+                                    freeze_cols = parse_u64_safe(xa.value(buf), 0u64).to_u32()
+                                }
+                            }
+                        } else if token.named(buf, "col") {
+                            if token.attr(buf, "min") is .Some(mina) {
+                                if token.attr(buf, "width") is .Some(wa) {
+                                    let min_c = parse_u64_safe(mina.value(buf), 1u64)
+                                    let max_c = if token.attr(buf, "max") is .Some(maxa) { parse_u64_safe(maxa.value(buf), min_c) } else { min_c }
+                                    if core.parse_f64_strict(wa.value(buf)) is .Some(w_ch) {
+                                        let px = (w_ch * 7.5).to_f32()
+                                        let c = min_c
+                                        let lim = if max_c > min_c + 64u64 { min_c + 64u64 } else { max_c }
+                                        while c >= 1u64 && c <= lim && c <= core.MAX_COLS.to_u64() {
+                                            col_widths.push(((c - 1u64).to_u32(), px))
+                                            c += 1u64
+                                        }
+                                    }
+                                }
+                            }
+                        } else if token.named(buf, "mergeCell") {
+                            if token.attr(buf, "ref") is .Some(ra) {
+                                if parse_a1_range_ref(ra.value(buf)) is .Some(mr) {
+                                    merges.push(mr)
+                                }
+                            }
+                        } else if token.named(buf, "row") {
                             cur_row += 1u32
                             next_col = 0u32
                         } else if token.named(buf, "c") {
-                            next_col += 1u32
+                            let cc = if token.attr(buf, "r") is .Some(ra) {
+                                core.parse_a1(ra.value(buf)) ?? core.CellCoord.new(cur_row, next_col)
+                            } else {
+                                core.CellCoord.new(cur_row, next_col)
+                            }
+                            if token.attr(buf, "s") is .Some(sa) {
+                                let si = parse_u64_safe(sa.value(buf), 0u64)
+                                if si > 0u64 {
+                                    style_refs.push((cc, si))
+                                }
+                            }
+                            next_col = cc.col + 1u32
                         }
                     }
                     .EndTag => {
@@ -339,15 +712,17 @@ priv fn parse_worksheet_cells(
                             in_is = false
                         } else if token.named(buf, "c") {
                             if in_c {
+                                if cur_style_idx is .Some(si) {
+                                    if cur_coord.row < MAX_IMPORT_ROWS && cur_coord.col < MAX_IMPORT_COLS {
+                                        style_refs.push((cur_coord, si))
+                                    }
+                                }
                                 let raw_val = if f_buf.len() > 0u64 {
                                     let f_str = f_buf.to_str() ?? ""
                                     if f_str.trim().starts_with("=") { f_str } else { "=${f_str}" }
                                 } else if cell_type == "s" {
                                     let idx_s = v_buf.to_str() ?? ""
-                                    let idx_res = try { std.num.parse_u64(idx_s.trim())? } catch {
-                                        std.Malformed { .. } => shared.len()
-                                        std.Overflow { .. } => shared.len()
-                                    }
+                                    let idx_res = parse_u64_safe(idx_s, shared.len())
                                     if idx_res < shared.len() {
                                         escape_text_if_formula(shared[idx_res])
                                     } else {
@@ -378,6 +753,7 @@ priv fn parse_worksheet_cells(
                             in_v = false
                             in_is = false
                             in_t = false
+                            cur_style_idx = .None
                         }
                     }
                     .Text => {
@@ -407,10 +783,18 @@ priv fn parse_worksheet_cells(
             }
         }
     }
-    (items, max_row_seen)
+    ParsedSheetData {
+        cells: move items,
+        styles: move style_refs,
+        col_widths: move col_widths,
+        merges: move merges,
+        freeze_rows,
+        freeze_cols,
+        max_row: max_row_seen,
+    }
 }
 
-/// Imports an OOXML `.xlsx` archive into `wb` (replacing its sheets with all sheets in the workbook).
+/// Imports an OOXML `.xlsx` archive into `wb` (data, formulas, styles, column widths, merges, freeze panes).
 /// Pure Blood (`caps: []`), bounded against zip bombs, and XXE-free (`pkg/xml` never loads external entities).
 pub fn import_xlsx_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats fails { IoCodecError } {
     if !is_xlsx_magic(data) {
@@ -421,6 +805,12 @@ pub fn import_xlsx_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats f
 
     let shared: Vec<str> = if read_zip_entry_opt(archive, "xl/sharedStrings.xml", opts) is .Some(ss_bytes) {
         parse_shared_strings(ss_bytes.view_of())
+    } else {
+        []
+    }
+
+    let style_xfs: Vec<core.CellStyle> = if read_zip_entry_opt(archive, "xl/styles.xml", opts) is .Some(st_bytes) {
+        parse_styles_xml(st_bytes.view_of())
     } else {
         []
     }
@@ -454,13 +844,30 @@ pub fn import_xlsx_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats f
     let idx: u64 = 0u64
     while idx < specs.len() {
         if read_zip_entry_opt(archive, specs[idx].path, opts) is .Some(sh_bytes) {
-            let (batch, max_r) = parse_worksheet_cells(sh_bytes.view_of(), shared.view_of())
-            total_cells += batch.len().to_u32()
-            if max_r > total_rows {
-                total_rows = max_r
+            let parsed = parse_worksheet_full(sh_bytes.view_of(), shared.view_of())
+            total_cells += parsed.cells.len().to_u32()
+            if parsed.max_row > total_rows {
+                total_rows = parsed.max_row
             }
-            if batch.len() > 0u64 {
-                next_wb.set_cells_batch(idx, batch.view_of())
+            if parsed.cells.len() > 0u64 {
+                next_wb.set_cells_batch(idx, parsed.cells.view_of())
+            }
+            for sp in parsed.styles {
+                if sp.1 < style_xfs.len() {
+                    let st = style_xfs[sp.1]
+                    if st != (core.CellStyle {}) {
+                        next_wb.set_cell_style(idx, sp.0, st)
+                    }
+                }
+            }
+            for wp in parsed.col_widths {
+                next_wb.set_col_width(idx, wp.0, wp.1)
+            }
+            for mr in parsed.merges {
+                let _ = next_wb.toggle_merge_range(idx, mr)
+            }
+            if parsed.freeze_rows > 0u32 || parsed.freeze_cols > 0u32 {
+                next_wb.set_freeze(idx, parsed.freeze_rows, parsed.freeze_cols)
             }
         }
         idx += 1u64
@@ -478,7 +885,7 @@ pub fn import_xlsx_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats f
     }
 }
 
-// --- OOXML .xlsx Writer ---
+// --- OOXML 2.0 .xlsx Writer (Full Styles, Column Widths, Merges, Freeze Panes) ---
 
 priv struct SharedStringTable {
     items: Vec<str>
@@ -517,15 +924,203 @@ priv fn sort_u32_vec(mut xs: Vec<u32>) {
     }
 }
 
+priv fn num_fmt_ooxml_id(fmt: core.NumFormat) -> u64 {
+    match fmt {
+        .General => 0u64,
+        .Number { decimals: 0u8, thousands: false } => 1u64,
+        .Number { decimals: 2u8, thousands: false } => 2u64,
+        .Number { decimals: 0u8, thousands: true } => 3u64,
+        .Number { decimals: 2u8, thousands: true } => 4u64,
+        .Number { .. } => 4u64,
+        .Percent { decimals: 0u8 } => 9u64,
+        .Percent { decimals: 1u8 } => 168u64,
+        .Percent { .. } => 10u64,
+        .Scientific { .. } => 11u64,
+        .DateTr => 169u64,
+        .CurrencyTry { decimals: 0u8 } => 164u64,
+        .CurrencyTry { .. } => 165u64,
+        .CurrencyUsd { .. } => 166u64,
+        .CurrencyEur { .. } => 167u64,
+    }
+}
+
+priv fn build_styles_xml(table: core.StyleTable) -> std.bytes.Bytes {
+    let fonts: Vec<ParsedFont> = [ParsedFont {}]
+    let fills: Vec<u32> = [core.COLOR_UNSET, core.COLOR_UNSET] // 0 = none, 1 = gray125
+    let borders: Vec<u8> = [0u8]
+
+    let xf_xml = std.bytes.Bytes.new()
+    for st in table.items {
+        // Intern font
+        let pf = ParsedFont { bold: st.bold, italic: st.italic, fg_rgb: st.fg_rgb }
+        let font_id: u64 = 0u64
+        let fi: u64 = 0u64
+        let found_f = false
+        while fi < fonts.len() {
+            if fonts[fi].bold == pf.bold && fonts[fi].italic == pf.italic && fonts[fi].fg_rgb == pf.fg_rgb {
+                font_id = fi
+                found_f = true
+                break
+            }
+            fi += 1u64
+        }
+        if !found_f {
+            font_id = fonts.len()
+            fonts.push(pf)
+        }
+
+        // Intern fill
+        let fill_id: u64 = 0u64
+        if core.has_rgb(st.bg_rgb) {
+            let fli: u64 = 2u64
+            let found_fl = false
+            while fli < fills.len() {
+                if fills[fli] == st.bg_rgb {
+                    fill_id = fli
+                    found_fl = true
+                    break
+                }
+                fli += 1u64
+            }
+            if !found_fl {
+                fill_id = fills.len()
+                fills.push(st.bg_rgb)
+            }
+        }
+
+        // Intern border
+        let border_id: u64 = 0u64
+        if st.border_mask != 0u8 {
+            let bi: u64 = 1u64
+            let found_b = false
+            while bi < borders.len() {
+                if borders[bi] == st.border_mask {
+                    border_id = bi
+                    found_b = true
+                    break
+                }
+                bi += 1u64
+            }
+            if !found_b {
+                border_id = borders.len()
+                borders.push(st.border_mask)
+            }
+        }
+
+        let nfid = num_fmt_ooxml_id(st.num_fmt)
+        let has_align = !(st.align is .Auto) || st.wrap
+        xf_xml.push_str("<xf numFmtId=\"${nfid}\" fontId=\"${font_id}\" fillId=\"${fill_id}\" borderId=\"${border_id}\" xfId=\"0\"")
+        if nfid > 0u64 { xf_xml.push_str(" applyNumberFormat=\"1\"") }
+        if font_id > 0u64 { xf_xml.push_str(" applyFont=\"1\"") }
+        if fill_id > 0u64 { xf_xml.push_str(" applyFill=\"1\"") }
+        if border_id > 0u64 { xf_xml.push_str(" applyBorder=\"1\"") }
+        if has_align {
+            xf_xml.push_str(" applyAlignment=\"1\"><alignment")
+            match st.align {
+                .Left => xf_xml.push_str(" horizontal=\"left\""),
+                .Center => xf_xml.push_str(" horizontal=\"center\""),
+                .Right => xf_xml.push_str(" horizontal=\"right\""),
+                .Auto => (),
+            }
+            if st.wrap { xf_xml.push_str(" wrapText=\"1\"") }
+            xf_xml.push_str("/></xf>")
+        } else {
+            xf_xml.push_str("/>")
+        }
+    }
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
+    out.push_str("<numFmts count=\"6\">")
+    out.push_str("<numFmt numFmtId=\"164\" formatCode=\"&quot;₺&quot;#,##0\"/>")
+    out.push_str("<numFmt numFmtId=\"165\" formatCode=\"&quot;₺&quot;#,##0.00\"/>")
+    out.push_str("<numFmt numFmtId=\"166\" formatCode=\"&quot;$$&quot;#,##0.00\"/>")
+    out.push_str("<numFmt numFmtId=\"167\" formatCode=\"&quot;€&quot;#,##0.00\"/>")
+    out.push_str("<numFmt numFmtId=\"168\" formatCode=\"0.0%\"/>")
+    out.push_str("<numFmt numFmtId=\"169\" formatCode=\"dd.mm.yyyy\"/>")
+    out.push_str("</numFmts>")
+
+    out.push_str("<fonts count=\"${fonts.len()}\">")
+    for pf in fonts {
+        out.push_str("<font>")
+        if pf.bold { out.push_str("<b/>") }
+        if pf.italic { out.push_str("<i/>") }
+        out.push_str("<sz val=\"11\"/>")
+        if core.has_rgb(pf.fg_rgb) {
+            out.push_str("<color rgb=\"${format_hex_argb(pf.fg_rgb)}\"/>")
+        }
+        out.push_str("<name val=\"Calibri\"/></font>")
+    }
+    out.push_str("</fonts>")
+
+    out.push_str("<fills count=\"${fills.len()}\">")
+    out.push_str("<fill><patternFill patternType=\"none\"/></fill>")
+    out.push_str("<fill><patternFill patternType=\"gray125\"/></fill>")
+    let fli: u64 = 2u64
+    while fli < fills.len() {
+        out.push_str("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"${format_hex_argb(fills[fli])}\"/></patternFill></fill>")
+        fli += 1u64
+    }
+    out.push_str("</fills>")
+
+    out.push_str("<borders count=\"${borders.len()}\">")
+    for bm in borders {
+        out.push_str("<border>")
+        if (bm & core.BORDER_LEFT) != 0u8 { out.push_str("<left style=\"thin\"><color auto=\"1\"/></left>") } else { out.push_str("<left/>") }
+        if (bm & core.BORDER_RIGHT) != 0u8 { out.push_str("<right style=\"thin\"><color auto=\"1\"/></right>") } else { out.push_str("<right/>") }
+        if (bm & core.BORDER_TOP) != 0u8 { out.push_str("<top style=\"thin\"><color auto=\"1\"/></top>") } else { out.push_str("<top/>") }
+        if (bm & core.BORDER_BOTTOM) != 0u8 { out.push_str("<bottom style=\"thin\"><color auto=\"1\"/></bottom>") } else { out.push_str("<bottom/>") }
+        out.push_str("<diagonal/></border>")
+    }
+    out.push_str("</borders>")
+
+    out.push_str("<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>")
+    out.push_str("<cellXfs count=\"${table.items.len()}\">")
+    out.push_bytes(xf_xml.view_of())
+    out.push_str("</cellXfs></styleSheet>")
+    out
+}
+
 priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedStringTable) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
-    out.push_str("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>")
+    out.push_str("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
+
+    // Freeze panes (<sheetViews>)
+    let fr = wb.sheets[sheet_idx].freeze_rows
+    let fc = wb.sheets[sheet_idx].freeze_cols
+    if fr > 0u32 || fc > 0u32 {
+        let tl = core.format_a1(core.CellCoord.new(fr, fc))
+        out.push_str("<sheetViews><sheetView workbookViewId=\"0\"><pane")
+        if fc > 0u32 { out.push_str(" xSplit=\"${fc}\"") }
+        if fr > 0u32 { out.push_str(" ySplit=\"${fr}\"") }
+        out.push_str(" topLeftCell=\"${tl}\" state=\"frozen\"/></sheetView></sheetViews>")
+    }
+
+    // Custom column widths (<cols>)
+    let wkeys = wb.sheets[sheet_idx].col_widths.keys()
+    if wkeys.len() > 0u64 {
+        sort_u32_vec(mut wkeys)
+        out.push_str("<cols>")
+        for c in wkeys {
+            let px = wb.sheets[sheet_idx].col_widths.get_cloned(c) ?? core.DEFAULT_COL_WIDTH
+            let w_ch = core.format_number(px.to_f64() / 7.5)
+            let c1 = c + 1u32
+            out.push_str("<col min=\"${c1}\" max=\"${c1}\" width=\"${w_ch}\" customWidth=\"1\"/>")
+        }
+        out.push_str("</cols>")
+    }
+
+    out.push_str("<sheetData>")
 
     let row_cols: std.SecureMap<u32, Vec<u32>> = std.SecureMap.with_key<u32, Vec<u32>>(core.make_sip_key(0x4242u64))
     let row_nums: Vec<u32> = []
-    let keys = wb.sheets[sheet_idx].cells.keys()
-    for packed in keys {
+    let seen_coords: std.SecureMap<u64, bool> = std.SecureMap.with_key<u64, bool>(core.make_sip_key(0x4343u64))
+
+    let cell_keys = wb.sheets[sheet_idx].cells.keys()
+    for packed in cell_keys {
+        seen_coords.insert(packed, true)
         let c = core.CellCoord.unpack(packed)
         if row_cols.remove(c.row) is .Some(cols) {
             cols.push(c.col)
@@ -534,6 +1129,22 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
             row_nums.push(c.row)
             let cols: Vec<u32> = [c.col]
             row_cols.insert(c.row, move cols)
+        }
+    }
+    // Also include styled-but-empty cells so visual formatting persists across round-trips
+    let style_keys = wb.sheets[sheet_idx].cell_styles.keys()
+    for packed in style_keys {
+        if !seen_coords.contains(packed) {
+            seen_coords.insert(packed, true)
+            let c = core.CellCoord.unpack(packed)
+            if row_cols.remove(c.row) is .Some(cols) {
+                cols.push(c.col)
+                row_cols.insert(c.row, move cols)
+            } else {
+                row_nums.push(c.row)
+                let cols: Vec<u32> = [c.col]
+                row_cols.insert(c.row, move cols)
+            }
         }
     }
     sort_u32_vec(mut row_nums)
@@ -549,40 +1160,43 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
                 let a1 = core.format_a1(coord)
                 let raw = wb.get_raw(sheet_idx, coord)
                 let val = wb.get_value(sheet_idx, coord)
+                let sid = wb.sheets[sheet_idx].cell_styles.get_cloned(coord.pack()) ?? 0u32
+                let s_attr = if sid > 0u32 { " s=\"${sid}\"" } else { "" }
+
                 if raw.trim().starts_with("=") {
                     let trimmed = raw.trim()
                     let expr = trimmed[1u64..trimmed.len()].clone()
                     match val {
                         .Number { v } => {
-                            out.push_str("<c r=\"${a1}\"><f>")
+                            out.push_str("<c r=\"${a1}\"${s_attr}><f>")
                             xml.escape_text(mut out, expr)
                             out.push_str("</f><v>")
                             out.push_str(core.format_number(v))
                             out.push_str("</v></c>")
                         }
                         .Bool { b } => {
-                            out.push_str("<c r=\"${a1}\" t=\"b\"><f>")
+                            out.push_str("<c r=\"${a1}\"${s_attr} t=\"b\"><f>")
                             xml.escape_text(mut out, expr)
                             out.push_str("</f><v>")
                             out.push_str(if b { "1" } else { "0" })
                             out.push_str("</v></c>")
                         }
                         .Text { s } => {
-                            out.push_str("<c r=\"${a1}\" t=\"str\"><f>")
+                            out.push_str("<c r=\"${a1}\"${s_attr} t=\"str\"><f>")
                             xml.escape_text(mut out, expr)
                             out.push_str("</f><v>")
                             xml.escape_text(mut out, s)
                             out.push_str("</v></c>")
                         }
                         .Error { e } => {
-                            out.push_str("<c r=\"${a1}\" t=\"e\"><f>")
+                            out.push_str("<c r=\"${a1}\"${s_attr} t=\"e\"><f>")
                             xml.escape_text(mut out, expr)
                             out.push_str("</f><v>")
                             xml.escape_text(mut out, e.code())
                             out.push_str("</v></c>")
                         }
                         .Empty => {
-                            out.push_str("<c r=\"${a1}\"><f>")
+                            out.push_str("<c r=\"${a1}\"${s_attr}><f>")
                             xml.escape_text(mut out, expr)
                             out.push_str("</f></c>")
                         }
@@ -590,27 +1204,31 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
                 } else {
                     match val {
                         .Number { v } => {
-                            out.push_str("<c r=\"${a1}\"><v>")
+                            out.push_str("<c r=\"${a1}\"${s_attr}><v>")
                             out.push_str(core.format_number(v))
                             out.push_str("</v></c>")
                         }
                         .Bool { b } => {
-                            out.push_str("<c r=\"${a1}\" t=\"b\"><v>")
+                            out.push_str("<c r=\"${a1}\"${s_attr} t=\"b\"><v>")
                             out.push_str(if b { "1" } else { "0" })
                             out.push_str("</v></c>")
                         }
                         .Text { s } => {
                             let si = sst.intern(s)
-                            out.push_str("<c r=\"${a1}\" t=\"s\"><v>")
+                            out.push_str("<c r=\"${a1}\"${s_attr} t=\"s\"><v>")
                             out.push_u64(si)
                             out.push_str("</v></c>")
                         }
                         .Error { e } => {
-                            out.push_str("<c r=\"${a1}\" t=\"e\"><v>")
+                            out.push_str("<c r=\"${a1}\"${s_attr} t=\"e\"><v>")
                             xml.escape_text(mut out, e.code())
                             out.push_str("</v></c>")
                         }
-                        .Empty => (),
+                        .Empty => {
+                            if sid > 0u32 {
+                                out.push_str("<c r=\"${a1}\"${s_attr}/>")
+                            }
+                        }
                     }
                 }
             }
@@ -618,7 +1236,21 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
         }
     }
 
-    out.push_str("</sheetData></worksheet>")
+    out.push_str("</sheetData>")
+
+    // Merged cells (<mergeCells>)
+    let merges = wb.sheets[sheet_idx].merges.view_of()
+    if merges.len() > 0u64 {
+        out.push_str("<mergeCells count=\"${merges.len()}\">")
+        for m in merges {
+            let norm = m.normalized()
+            let r_str = core.format_range(norm)
+            out.push_str("<mergeCell ref=\"${r_str}\"/>")
+        }
+        out.push_str("</mergeCells>")
+    }
+
+    out.push_str("</worksheet>")
     out
 }
 
@@ -700,20 +1332,8 @@ priv fn build_workbook_rels_xml(sheet_count: u64) -> std.bytes.Bytes {
     out
 }
 
-priv fn build_styles_xml() -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.new()
-    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
-    out.push_str("<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
-    out.push_str("<fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>")
-    out.push_str("<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>")
-    out.push_str("<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>")
-    out.push_str("<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>")
-    out.push_str("<cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs>")
-    out.push_str("</styleSheet>")
-    out
-}
-
-/// Serializes the entire multi-sheet `Workbook` into a standard OOXML `.xlsx` ZIP archive.
+/// Serializes the entire multi-sheet `Workbook` into a standard OOXML 2.0 `.xlsx` ZIP archive
+/// preserving styles, number formats, column widths, merged cells, and freeze panes.
 pub fn export_xlsx_bytes(wb: core.Workbook) -> Vec<u8> fails { IoCodecError } {
     let archive = zip.Archive.new()
     let sst = SharedStringTable.new()
@@ -731,7 +1351,7 @@ pub fn export_xlsx_bytes(wb: core.Workbook) -> Vec<u8> fails { IoCodecError } {
     let rrels = build_root_rels_xml()
     let wbx = build_workbook_xml(wb)
     let wrels = build_workbook_rels_xml(sheet_count)
-    let styles = build_styles_xml()
+    let styles = build_styles_xml(wb.styles)
     let ss_xml = build_shared_strings_xml(sst)
 
     try { archive.put("[Content_Types].xml", ct.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
