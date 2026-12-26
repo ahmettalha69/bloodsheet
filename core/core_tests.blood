@@ -1,0 +1,187 @@
+namespace core
+
+test "coord a1 roundtrip and absolute refs" {
+    assert col_to_letters(0u32) == "A"
+    assert col_to_letters(25u32) == "Z"
+    assert col_to_letters(26u32) == "AA"
+    assert col_to_letters(701u32) == "ZZ"
+    assert col_to_letters(702u32) == "AAA"
+
+    let c1 = parse_a1("A1")
+    assert c1 == .Some(CellCoord { row: 0u32, col: 0u32 })
+    let c2 = parse_a1("$$AA$$10")
+    assert c2 == .Some(CellCoord { row: 9u32, col: 26u32 })
+    let c3 = parse_a1("b5")
+    assert c3 == .Some(CellCoord { row: 4u32, col: 1u32 })
+    assert format_a1(CellCoord { row: 9u32, col: 26u32 }) == "AA10"
+    assert parse_a1("A0") is .None
+    assert parse_a1("123") is .None
+
+    // Deterministic round-trip sweep across columns and rows
+    let col: u32 = 0u32
+    while col < 800u32 {
+        let coord = CellCoord { row: col * 3u32, col }
+        let txt = format_a1(coord)
+        assert parse_a1(txt) == .Some(coord)
+        col += 17u32
+    }
+}
+
+test "number formatting and literal parsing" {
+    assert format_number(0.0) == "0"
+    assert format_number(-0.0) == "0"
+    assert format_number(42.0) == "42"
+    assert format_number(-1234.0) == "-1234"
+    assert format_number(0.1 + 0.2) == "0.3"
+    assert format_number(3.14159) == "3.14159"
+
+    assert parse_literal("") is .Empty
+    assert parse_literal("42.5") == .Number { v: 42.5 }
+    assert parse_literal("TRUE") == .Bool { b: true }
+    assert parse_literal("DOĞRU") == .Bool { b: true }
+    assert parse_literal("İstanbul") == .Text { s: "İstanbul" }
+    assert parse_literal("'123") == .Text { s: "123" }
+}
+
+test "formula precedence math logic text and lookup functions" {
+    let wb = Workbook.new()
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "10")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "20")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "30")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "Elma")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "Armut")
+    wb.set_cell(0u64, CellCoord.new(2u32, 1u32), "Kiraz")
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "=2+3*4")
+    assert wb.get_display(0u64, CellCoord.new(0u32, 2u32)) == "14"
+
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "=2^3^2")
+    assert wb.get_display(0u64, CellCoord.new(1u32, 2u32)) == "512"
+
+    wb.set_cell(0u64, CellCoord.new(2u32, 2u32), "=SUM(A1:A3)")
+    assert wb.get_display(0u64, CellCoord.new(2u32, 2u32)) == "60"
+
+    wb.set_cell(0u64, CellCoord.new(3u32, 2u32), "=AVERAGE(A1:A3)")
+    assert wb.get_display(0u64, CellCoord.new(3u32, 2u32)) == "20"
+
+    wb.set_cell(0u64, CellCoord.new(4u32, 2u32), "=IF(AND(A1<A2, NOT(FALSE)), MAX(A1:A3), MIN(A1:A3))")
+    assert wb.get_display(0u64, CellCoord.new(4u32, 2u32)) == "30"
+
+    wb.set_cell(0u64, CellCoord.new(5u32, 2u32), "=IFERROR(10/0, 99)")
+    assert wb.get_display(0u64, CellCoord.new(5u32, 2u32)) == "99"
+
+    wb.set_cell(0u64, CellCoord.new(6u32, 2u32), "=ROUND(SQRT(2), 3)")
+    assert wb.get_display(0u64, CellCoord.new(6u32, 2u32)) == "1.414"
+
+    wb.set_cell(0u64, CellCoord.new(7u32, 2u32), "=CONCAT(UPPER(TRIM(\"  blood \")), \"-\", LEN(\"Şubat\"))")
+    assert wb.get_display(0u64, CellCoord.new(7u32, 2u32)) == "BLOOD-5"
+
+    wb.set_cell(0u64, CellCoord.new(8u32, 2u32), "=VLOOKUP(20, A1:B3, 2, FALSE)")
+    assert wb.get_display(0u64, CellCoord.new(8u32, 2u32)) == "Armut"
+
+    wb.set_cell(0u64, CellCoord.new(9u32, 2u32), "=XLOOKUP(\"Kiraz\", B1:B3, A1:A3, 0)")
+    assert wb.get_display(0u64, CellCoord.new(9u32, 2u32)) == "30"
+
+    wb.set_cell(0u64, CellCoord.new(10u32, 2u32), "=TOPLA(A1:A3)")
+    assert wb.get_display(0u64, CellCoord.new(10u32, 2u32)) == "60"
+}
+
+test "dag transitive recalc and cycle detection with recovery" {
+    let wb = Workbook.new()
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "5")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "=A1*2")
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "=B1+7")
+    assert wb.get_display(0u64, CellCoord.new(0u32, 2u32)) == "17"
+
+    // Mutate A1 -> B1 and C1 update incrementally
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "10")
+    assert wb.get_display(0u64, CellCoord.new(0u32, 1u32)) == "20"
+    assert wb.get_display(0u64, CellCoord.new(0u32, 2u32)) == "27"
+
+    // Introduce cycle A1 -> C1 -> B1 -> A1
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "=C1+1")
+    assert wb.get_display(0u64, CellCoord.new(0u32, 0u32)) == "#CYCLE!"
+    assert wb.get_display(0u64, CellCoord.new(0u32, 1u32)) == "#CYCLE!"
+    assert wb.get_display(0u64, CellCoord.new(0u32, 2u32)) == "#CYCLE!"
+
+    // Break cycle -> everything recovers cleanly
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "3")
+    assert wb.get_display(0u64, CellCoord.new(0u32, 1u32)) == "6"
+    assert wb.get_display(0u64, CellCoord.new(0u32, 2u32)) == "13"
+}
+
+test "undo redo multisheet sort and tsv clipboard" {
+    let wb = Workbook.with_sample_data()
+    // Verify cross-sheet reference on Özet!B2 == Satışlar!E8
+    let total_sales = wb.get_display(0u64, CellCoord.new(7u32, 4u32))
+    assert total_sales == "189030"
+    assert wb.get_display(1u64, CellCoord.new(1u32, 1u32)) == "189030"
+    assert wb.get_display(1u64, CellCoord.new(3u32, 1u32)) == "226836"
+
+    // Edit + Undo + Redo
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "20")
+    assert wb.get_display(0u64, CellCoord.new(1u32, 4u32)) == "49000"
+    assert wb.undo()
+    assert wb.get_display(0u64, CellCoord.new(1u32, 4u32)) == "34300"
+    assert wb.redo()
+    assert wb.get_display(0u64, CellCoord.new(1u32, 4u32)) == "49000"
+
+    // Sort simple table on new sheet
+    let sh = wb.add_sheet("Sırala")
+    wb.set_cell(sh, CellCoord.new(0u32, 0u32), "Ad")
+    wb.set_cell(sh, CellCoord.new(0u32, 1u32), "Puan")
+    wb.set_cell(sh, CellCoord.new(1u32, 0u32), "Zeynep")
+    wb.set_cell(sh, CellCoord.new(1u32, 1u32), "30")
+    wb.set_cell(sh, CellCoord.new(2u32, 0u32), "Ahmet")
+    wb.set_cell(sh, CellCoord.new(2u32, 1u32), "90")
+    wb.set_cell(sh, CellCoord.new(3u32, 0u32), "Buse")
+    wb.set_cell(sh, CellCoord.new(3u32, 1u32), "60")
+
+    wb.sort_by_col(sh, 1u32, SortOptions { ascending: true, has_header: true })
+    assert wb.get_display(sh, CellCoord.new(0u32, 0u32)) == "Ad"
+    assert wb.get_display(sh, CellCoord.new(1u32, 0u32)) == "Zeynep"
+    assert wb.get_display(sh, CellCoord.new(2u32, 0u32)) == "Buse"
+    assert wb.get_display(sh, CellCoord.new(3u32, 0u32)) == "Ahmet"
+
+    // TSV copy & paste
+    let tsv = wb.copy_tsv(sh, CellRange { start: CellCoord.new(1u32, 0u32), end: CellCoord.new(2u32, 1u32) })
+    assert tsv == "Zeynep\t30\nBuse\t60"
+    let pasted = wb.paste_tsv(sh, CellCoord.new(5u32, 0u32), tsv)
+    assert pasted == 4u32
+    assert wb.get_display(sh, CellCoord.new(6u32, 1u32)) == "60"
+
+    // Selection stats
+    let st = wb.selection_stats(sh, CellRange { start: CellCoord.new(1u32, 1u32), end: CellCoord.new(3u32, 1u32) })
+    assert st.numeric_count == 3u64
+    assert format_number(st.sum) == "180"
+    assert format_number(st.avg) == "60"
+}
+
+test "row insert delete self cycle and error codes" {
+    let wb = Workbook.new()
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "100")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "200")
+    wb.insert_row(0u64, 1u32)
+    assert wb.get_display(0u64, CellCoord.new(0u32, 0u32)) == "100"
+    assert wb.get_display(0u64, CellCoord.new(1u32, 0u32)) == ""
+    assert wb.get_display(0u64, CellCoord.new(2u32, 0u32)) == "200"
+
+    wb.delete_row(0u64, 1u32)
+    assert wb.get_display(0u64, CellCoord.new(1u32, 0u32)) == "200"
+
+    // Self-cycle & error handling
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "=B1+1")
+    assert wb.get_display(0u64, CellCoord.new(0u32, 1u32)) == "#CYCLE!"
+
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "=1/0")
+    assert wb.get_display(0u64, CellCoord.new(1u32, 1u32)) == "#DIV/0!"
+
+    wb.set_cell(0u64, CellCoord.new(2u32, 1u32), "=UNKNOWNFN(1)")
+    assert wb.get_display(0u64, CellCoord.new(2u32, 1u32)) == "#NAME?"
+
+    wb.set_cell(0u64, CellCoord.new(3u32, 1u32), "=YokSayfa!A1")
+    assert wb.get_display(0u64, CellCoord.new(3u32, 1u32)) == "#REF!"
+
+    wb.set_cell(0u64, CellCoord.new(4u32, 1u32), "=ABS(-5)+FLOOR(3.9)+CEIL(1.1)+POWER(2,3)+COUNT(A1:A2)+COUNTA(A1:A2)")
+    assert wb.get_display(0u64, CellCoord.new(4u32, 1u32)) == "22"
+}

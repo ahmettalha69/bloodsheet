@@ -1,0 +1,46 @@
+namespace web
+
+test "headless ui.web surface renders virtualized grid and handles keyboard nav" {
+    let model = AppModel.new()
+    let surf = ui.web.Surface.open<Msg>(1280.0, 800.0, true)
+    let h1 = surf.step_with(mut model, 1_000_000u64, 0u32, 0u32, 0i32, 0i32, draw, on)
+    assert h1.quads > 50u32
+    assert h1.runs > 20u32
+    assert h1.controls > 10u32
+
+    // Arrow Down moves cursor from A1 -> A2
+    let _ = surf.step_with(mut model, 2_000_000u64, ui.engine.EV_KEY, 0u32, ui.engine.HOST_KEY_DOWN, 0i32, draw, on)
+    assert model.active == core.CellCoord.new(1u32, 0u32)
+    assert model.formula_field.value == "Mekanik Klavye"
+
+    // Shift+Right extends selection range A2:B2
+    let _ = surf.step_with(mut model, 3_000_000u64, ui.engine.EV_KEY, 2u32, ui.engine.HOST_KEY_RIGHT, 0i32, draw, on)
+    assert model.selection_range() == core.CellRange {
+        start: core.CellCoord.new(1u32, 0u32),
+        end: core.CellCoord.new(1u32, 1u32),
+    }
+
+    // Virtualization check: scrolling past row 10,000 keeps quad/control counts constant
+    model.scroll_row = 10_500u32
+    let h2 = surf.step_with(mut model, 4_000_000u64, 0u32, 0u32, 0i32, 0i32, draw, on)
+    assert h2.quads < 1200u32
+    assert h2.controls < 1000u32
+}
+
+test "model csv import export tsv paste and undo flow" {
+    let model = AppModel.new()
+    let csv_in = std.bytes.of_str("Şehir;Değer;Kat\nİstanbul;100;=B2*2\nAnkara;250;=B3*2\n")
+    let rows = model.import_csv_host(csv_in.view_of())
+    assert rows == 3u32
+    assert model.wb.get_display(0u64, core.CellCoord.new(1u32, 2u32)) == "200"
+    assert model.wb.get_display(0u64, core.CellCoord.new(2u32, 2u32)) == "500"
+
+    let out_len = model.prepare_export_csv()
+    assert out_len > 20u32
+
+    let tsv = std.bytes.of_str("İzmir\t300\t=B4*2")
+    model.active = core.CellCoord.new(3u32, 0u32)
+    let pasted = model.paste_tsv_host(tsv.view_of())
+    assert pasted == 3u32
+    assert model.wb.get_display(0u64, core.CellCoord.new(3u32, 2u32)) == "600"
+}

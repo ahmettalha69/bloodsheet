@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none';">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f131a">
+<title>BloodSheet</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0f131a;
+    color: #e6ebf2;
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+
+  #surface {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    touch-action: none;
+    outline: none;
+  }
+  #surface:focus { outline: none; }
+
+  #surface > :is(canvas, #access, #access-overlay),
+  :is(#access, #access-overlay) button {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  #surface > canvas { display: block; }
+
+  :is(#access, #access-overlay) button {
+    margin: 0;
+    background: none;
+    border: 0;
+    padding: 0;
+    color: transparent;
+    border-radius: 6px;
+  }
+  :is(#access, #access-overlay) button:focus-visible {
+    outline: 1.5px solid #dee2e7;
+    outline-offset: -5px;
+    border-radius: 12px;
+  }
+
+  :is(#access, #access-overlay) input {
+    position: absolute;
+    top: 0;
+    left: 0;
+    margin: 0;
+    pointer-events: auto;
+    user-select: text;
+    -webkit-user-select: text;
+    touch-action: auto;
+    background: transparent;
+    border: 0;
+    padding: 0 10px;
+    font: 13px/1.2 system-ui, -apple-system, sans-serif;
+    color: #e8edf5;
+    caret-color: #8ab8ff;
+    border-radius: 6px;
+    min-width: 0;
+    box-sizing: border-box;
+    outline: none;
+    letter-spacing: normal;
+  }
+  #access input, #access-overlay input {
+    color: #e8edf5;
+    caret-color: #fb7185;
+    font: 13px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  html.theme-light, html.theme-light body {
+    background: #ffffff;
+    color: #0f172a;
+  }
+  html.theme-light #access input, html.theme-light #access-overlay input {
+    color: #0f172a;
+    caret-color: #be123c;
+  }
+  #access input::selection, #access-overlay input::selection {
+    background: rgba(225, 29, 72, 0.32);
+    color: #ffffff;
+  }
+  :is(#access, #access-overlay):not(.blood-focus) input:focus-visible,
+  :is(#access, #access-overlay).no-shapes input:focus-visible {
+    outline: 1.5px solid #dee2e7;
+    outline-offset: 2px;
+  }
+  @media (forced-colors: none) {
+    :is(#access, #access-overlay).blood-focus:not(.no-shapes) button:focus-visible { outline: none; }
+  }
+  @media (forced-colors: active) {
+    :is(#access, #access-overlay) input:focus { outline: 2px solid Highlight; }
+  }
+  :is(#access, #access-overlay).pointer-focus :is(input, button):focus { outline: none; }
+
+  #drop-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    background: rgba(8, 12, 19, 0.72);
+    pointer-events: none;
+  }
+  #drop-overlay .drop-card {
+    padding: 20px 28px;
+    border-radius: 14px;
+    border: 1.5px dashed rgba(217, 58, 74, 0.9);
+    background: rgba(20, 26, 36, 0.94);
+    color: #e8edf5;
+    font-size: 15px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    text-align: center;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  }
+
+  #error {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: 50;
+    max-width: min(720px, calc(100vw - 32px));
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: rgba(64, 20, 26, 0.96);
+    color: #ffd9dd;
+    border: 1px solid rgba(226, 72, 86, 0.55);
+    font-size: 13px;
+    line-height: 1.4;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+</style>
+</head>
+<body>
+<div id="surface" data-capture-scroll="true">
+  <canvas id="back" aria-hidden="true"></canvas>
+  <canvas id="labels" aria-hidden="true"></canvas>
+  <div id="access"></div>
+</div>
+<input type="file" id="csv-file-input" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values" hidden>
+<div id="drop-overlay" hidden>
+  <div class="drop-card">CSV / TSV dosyasını bırakın (tamamen yerel)</div>
+</div>
+<div id="error" role="alert" hidden></div>
+<script type="module" src="app_host.js"></script>
+</body>
+</html>

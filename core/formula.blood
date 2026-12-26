@@ -1,0 +1,567 @@
+namespace core
+
+pub const MAX_PARSE_DEPTH: u32 = 64u32
+pub const MAX_AST_NODES: u64 = 1024u64
+pub const MAX_RANGE_CELLS: u64 = 10_000u64
+
+@derive(Copy, Eq, Show)
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Pow,
+    Concat,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+@derive(Copy, Eq, Show)
+pub enum UnaryOp {
+    Neg,
+    Pos,
+}
+
+@derive(Eq, Show)
+pub struct CellRef {
+    pub sheet: Option<str>
+    pub coord: CellCoord
+}
+
+@derive(Eq, Show)
+pub struct RangeRef {
+    pub sheet: Option<str>
+    pub range: CellRange
+}
+
+@derive(Eq, Show)
+pub enum ExprNode {
+    Number { v: f64 },
+    Text { s: str },
+    Bool { b: bool },
+    Error { e: CellError },
+    Cell { target: CellRef },
+    Range { target: RangeRef },
+    Unary { op: UnaryOp, rhs: u32 },
+    Binary { op: BinOp, lhs: u32, rhs: u32 },
+    Call { name: str, args: Vec<u32> },
+}
+
+@derive(Eq, Show)
+pub struct FormulaAst {
+    pub nodes: Vec<ExprNode>
+    pub root: u32
+}
+
+@derive(Eq, Show)
+pub enum DepRef {
+    Cell { target: CellRef },
+    Range { target: RangeRef },
+}
+
+@derive(Eq, Show)
+priv enum TokenKind {
+    Number { v: f64 },
+    Text { s: str },
+    Ident { s: str },
+    QuotedSheet { s: str },
+    LParen,
+    RParen,
+    Comma,
+    Semi,
+    Colon,
+    Bang,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Caret,
+    Amp,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eof,
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 36u8 || b >= 128u8
+}
+
+priv fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || (b >= 48u8 && b <= 57u8) || b == 46u8
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn tokenize(src: str) -> Vec<TokenKind> fails { CellError } {
+    let toks: Vec<TokenKind> = []
+    let n = src.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = src.byte(i)
+        if is_space(b) {
+            i += 1u64
+            continue
+        }
+        if is_digit(b) || (b == 46u8 && i + 1u64 < n && is_digit(src.byte(i + 1u64))) {
+            let start = i
+            let seen_dot = false
+            while i < n {
+                let c = src.byte(i)
+                if is_digit(c) {
+                    i += 1u64
+                } else if c == 46u8 && !seen_dot {
+                    seen_dot = true
+                    i += 1u64
+                } else {
+                    break
+                }
+            }
+            if i < n && (src.byte(i) == 101u8 || src.byte(i) == 69u8) {
+                i += 1u64
+                if i < n && (src.byte(i) == 43u8 || src.byte(i) == 45u8) {
+                    i += 1u64
+                }
+                let exp_start = i
+                while i < n && is_digit(src.byte(i)) {
+                    i += 1u64
+                }
+                if i == exp_start {
+                    fail .Parse
+                }
+            }
+            let num_str = src[start..i].clone()
+            let .Some(v) = parse_f64_strict(num_str) else { fail .Parse }
+            toks.push(.Number { v })
+            continue
+        }
+        if b == 34u8 {
+            i += 1u64
+            let buf = std.bytes.Bytes.new()
+            let closed = false
+            while i < n {
+                let c = src.byte(i)
+                if c == 34u8 {
+                    if i + 1u64 < n && src.byte(i + 1u64) == 34u8 {
+                        buf.push_byte(34u8)
+                        i += 2u64
+                    } else {
+                        i += 1u64
+                        closed = true
+                        break
+                    }
+                } else {
+                    buf.push_byte(c)
+                    i += 1u64
+                }
+            }
+            if !closed {
+                fail .Parse
+            }
+            let s = buf.to_str() ?? ""
+            toks.push(.Text { s })
+            continue
+        }
+        if b == 39u8 {
+            i += 1u64
+            let buf = std.bytes.Bytes.new()
+            let closed = false
+            while i < n {
+                let c = src.byte(i)
+                if c == 39u8 {
+                    if i + 1u64 < n && src.byte(i + 1u64) == 39u8 {
+                        buf.push_byte(39u8)
+                        i += 2u64
+                    } else {
+                        i += 1u64
+                        closed = true
+                        break
+                    }
+                } else {
+                    buf.push_byte(c)
+                    i += 1u64
+                }
+            }
+            if !closed {
+                fail .Parse
+            }
+            let s = buf.to_str() ?? ""
+            toks.push(.QuotedSheet { s })
+            continue
+        }
+        if is_ident_start(b) {
+            let start = i
+            i += 1u64
+            while i < n && is_ident_cont(src.byte(i)) {
+                i += 1u64
+            }
+            toks.push(.Ident { s: src[start..i].clone() })
+            continue
+        }
+        if b == 40u8 { toks.push(.LParen); i += 1u64; continue }
+        if b == 41u8 { toks.push(.RParen); i += 1u64; continue }
+        if b == 44u8 { toks.push(.Comma); i += 1u64; continue }
+        if b == 59u8 { toks.push(.Semi); i += 1u64; continue }
+        if b == 58u8 { toks.push(.Colon); i += 1u64; continue }
+        if b == 33u8 {
+            if i + 1u64 < n && src.byte(i + 1u64) == 61u8 {
+                toks.push(.Ne)
+                i += 2u64
+            } else {
+                toks.push(.Bang)
+                i += 1u64
+            }
+            continue
+        }
+        if b == 43u8 { toks.push(.Plus); i += 1u64; continue }
+        if b == 45u8 { toks.push(.Minus); i += 1u64; continue }
+        if b == 42u8 { toks.push(.Star); i += 1u64; continue }
+        if b == 47u8 { toks.push(.Slash); i += 1u64; continue }
+        if b == 94u8 { toks.push(.Caret); i += 1u64; continue }
+        if b == 38u8 { toks.push(.Amp); i += 1u64; continue }
+        if b == 61u8 { toks.push(.Eq); i += 1u64; continue }
+        if b == 60u8 {
+            if i + 1u64 < n && src.byte(i + 1u64) == 62u8 {
+                toks.push(.Ne)
+                i += 2u64
+            } else if i + 1u64 < n && src.byte(i + 1u64) == 61u8 {
+                toks.push(.Le)
+                i += 2u64
+            } else {
+                toks.push(.Lt)
+                i += 1u64
+            }
+            continue
+        }
+        if b == 62u8 {
+            if i + 1u64 < n && src.byte(i + 1u64) == 61u8 {
+                toks.push(.Ge)
+                i += 2u64
+            } else {
+                toks.push(.Gt)
+                i += 1u64
+            }
+            continue
+        }
+        fail .Parse
+    }
+    toks.push(.Eof)
+    toks
+}
+
+priv struct Parser {
+    toks: Vec<TokenKind>
+    pos: u64 = 0u64
+    nodes: Vec<ExprNode>
+}
+
+priv fn clone_tok(t: TokenKind) -> TokenKind {
+    match t {
+        .Number { v } => .Number { v },
+        .Text { s } => .Text { s: s.clone() },
+        .Ident { s } => .Ident { s: s.clone() },
+        .QuotedSheet { s } => .QuotedSheet { s: s.clone() },
+        .LParen => .LParen,
+        .RParen => .RParen,
+        .Comma => .Comma,
+        .Semi => .Semi,
+        .Colon => .Colon,
+        .Bang => .Bang,
+        .Plus => .Plus,
+        .Minus => .Minus,
+        .Star => .Star,
+        .Slash => .Slash,
+        .Caret => .Caret,
+        .Amp => .Amp,
+        .Eq => .Eq,
+        .Ne => .Ne,
+        .Lt => .Lt,
+        .Le => .Le,
+        .Gt => .Gt,
+        .Ge => .Ge,
+        .Eof => .Eof,
+    }
+}
+
+priv fn Parser.peek(p: Parser) -> TokenKind {
+    if p.pos < p.toks.len() {
+        clone_tok(p.toks[p.pos])
+    } else {
+        .Eof
+    }
+}
+
+priv fn Parser.peek_at(p: Parser, offset: u64) -> TokenKind {
+    let idx = p.pos + offset
+    if idx < p.toks.len() {
+        clone_tok(p.toks[idx])
+    } else {
+        .Eof
+    }
+}
+
+priv fn Parser.bump(mut p: Parser) {
+    if p.pos < p.toks.len() {
+        p.pos += 1u64
+    }
+}
+
+priv fn Parser.emit(mut p: Parser, move node: ExprNode) -> u32 fails { CellError } {
+    if p.nodes.len() >= MAX_AST_NODES {
+        fail .Parse
+    }
+    let idx = p.nodes.len().to_u32()
+    p.nodes.push(move node)
+    idx
+}
+
+priv fn parse_expr(mut p: Parser, depth: u32) -> u32 fails { CellError } {
+    if depth >= MAX_PARSE_DEPTH {
+        fail .Parse
+    }
+    parse_cmp(mut p, depth + 1u32)?
+}
+
+priv fn parse_cmp(mut p: Parser, depth: u32) -> u32 fails { CellError } {
+    let lhs = parse_concat(mut p, depth)?
+    while true {
+        let op: Option<BinOp> = match p.peek() {
+            .Eq => .Some(.Eq),
+            .Ne => .Some(.Ne),
+            .Lt => .Some(.Lt),
+            .Le => .Some(.Le),
+            .Gt => .Some(.Gt),
+            .Ge => .Some(.Ge),
+            _ => .None,
+        }
+        let .Some(bin_op) = op else { break }
+        p.bump()
+        let rhs = parse_concat(mut p, depth)?
+        lhs = p.emit(.Binary { op: bin_op, lhs, rhs })?
+    }
+    lhs
+}
+
+priv fn parse_concat(mut p: Parser, depth: u32) -> u32 fails { CellError } {
+    let lhs = parse_add(mut p, depth)?
+    while p.peek() is .Amp {
+        p.bump()
+        let rhs = parse_add(mut p, depth)?
+        lhs = p.emit(.Binary { op: .Concat, lhs, rhs })?
+    }
+    lhs
+}
+
+priv fn parse_add(mut p: Parser, depth: u32) -> u32 fails { CellError } {
+    let lhs = parse_mul(mut p, depth)?
+    while true {
+        let op: Option<BinOp> = match p.peek() {
+            .Plus => .Some(.Add),
+            .Minus => .Some(.Sub),
+            _ => .None,
+        }
+        let .Some(bin_op) = op else { break }
+        p.bump()
+        let rhs = parse_mul(mut p, depth)?
+        lhs = p.emit(.Binary { op: bin_op, lhs, rhs })?
+    }
+    lhs
+}
+
+priv fn parse_mul(mut p: Parser, depth: u32) -> u32 fails { CellError } {
+    let lhs = parse_unary(mut p, depth)?
+    while true {
+        let op: Option<BinOp> = match p.peek() {
+            .Star => .Some(.Mul),
+            .Slash => .Some(.Div),
+            _ => .None,
+        }
+        let .Some(bin_op) = op else { break }
+        p.bump()
+        let rhs = parse_unary(mut p, depth)?
+        lhs = p.emit(.Binary { op: bin_op, lhs, rhs })?
+    }
+    lhs
+}
+
+priv fn parse_unary(mut p: Parser, depth: u32) -> u32 fails { CellError } {
+    if depth >= MAX_PARSE_DEPTH {
+        fail .Parse
+    }
+    match p.peek() {
+        .Minus => {
+            p.bump()
+            let rhs = parse_unary(mut p, depth + 1u32)?
+            p.emit(.Unary { op: .Neg, rhs })?
+        }
+        .Plus => {
+            p.bump()
+            let rhs = parse_unary(mut p, depth + 1u32)?
+            p.emit(.Unary { op: .Pos, rhs })?
+        }
+        _ => parse_pow(mut p, depth)?,
+    }
+}
+
+priv fn parse_pow(mut p: Parser, depth: u32) -> u32 fails { CellError } {
+    let lhs = parse_primary(mut p, depth)?
+    if p.peek() is .Caret {
+        p.bump()
+        let rhs = parse_unary(mut p, depth + 1u32)?
+        return p.emit(.Binary { op: .Pow, lhs, rhs })?
+    }
+    lhs
+}
+
+priv fn parse_ref_or_range(mut p: Parser, move sheet: Option<str>, first_ident: str) -> u32 fails { CellError } {
+    let .Some(start_coord) = parse_a1(first_ident) else { fail .Name }
+    if p.peek() is .Colon {
+        p.bump()
+        match p.peek() {
+            .Ident { s: second } => {
+                p.bump()
+                let .Some(end_coord) = parse_a1(second) else { fail .Ref }
+                let range = CellRange { start: start_coord, end: end_coord }.normalized()
+                return p.emit(.Range { target: RangeRef { sheet: move sheet, range } })?
+            }
+            _ => fail .Parse,
+        }
+    }
+    p.emit(.Cell { target: CellRef { sheet: move sheet, coord: start_coord } })?
+}
+
+priv fn parse_primary(mut p: Parser, depth: u32) -> u32 fails { CellError } {
+    if depth >= MAX_PARSE_DEPTH {
+        fail .Parse
+    }
+    match p.peek() {
+        .Number { v } => {
+            p.bump()
+            p.emit(.Number { v })?
+        }
+        .Text { s } => {
+            p.bump()
+            p.emit(.Text { s: s.clone() })?
+        }
+        .LParen => {
+            p.bump()
+            let inner = parse_expr(mut p, depth + 1u32)?
+            if !(p.peek() is .RParen) {
+                fail .Parse
+            }
+            p.bump()
+            inner
+        }
+        .QuotedSheet { s: sheet_name } => {
+            p.bump()
+            if !(p.peek() is .Bang) {
+                fail .Parse
+            }
+            p.bump()
+            match p.peek() {
+                .Ident { s: cell_ident } => {
+                    p.bump()
+                    parse_ref_or_range(mut p, .Some(sheet_name.clone()), cell_ident)?
+                }
+                _ => fail .Ref,
+            }
+        }
+        .Ident { s: ident } => {
+            if p.peek_at(1u64) is .Bang {
+                p.bump()
+                p.bump()
+                match p.peek() {
+                    .Ident { s: cell_ident } => {
+                        p.bump()
+                        return parse_ref_or_range(mut p, .Some(ident.clone()), cell_ident)?
+                    }
+                    _ => fail .Ref,
+                }
+            }
+            if p.peek_at(1u64) is .LParen {
+                p.bump()
+                p.bump()
+                let args: Vec<u32> = []
+                if !(p.peek() is .RParen) {
+                    while true {
+                        let arg_id = parse_expr(mut p, depth + 1u32)?
+                        args.push(arg_id)
+                        if p.peek() is .Comma || p.peek() is .Semi {
+                            p.bump()
+                        } else {
+                            break
+                        }
+                    }
+                }
+                if !(p.peek() is .RParen) {
+                    fail .Parse
+                }
+                p.bump()
+                return p.emit(.Call { name: ascii_upper(ident), args })?
+            }
+            p.bump()
+            let up = ascii_upper(ident)
+            if up == "TRUE" || ident == "DOĞRU" || ident == "doğru" {
+                return p.emit(.Bool { b: true })?
+            }
+            if up == "FALSE" || ident == "YANLIŞ" || ident == "yanlış" {
+                return p.emit(.Bool { b: false })?
+            }
+            parse_ref_or_range(mut p, .None, ident)?
+        }
+        _ => fail .Parse,
+    }
+}
+
+/// Parses a formula string (with or without leading `=`).
+pub fn parse_formula(raw: str) -> FormulaAst fails { CellError } {
+    let trimmed = raw.trim()
+    let body = if trimmed.starts_with("=") {
+        trimmed[1u64..trimmed.len()].clone()
+    } else {
+        trimmed
+    }
+    if body.trim().is_empty() {
+        fail .Parse
+    }
+    let toks = tokenize(body)?
+    let p = Parser { toks, pos: 0u64, nodes: [] }
+    let root = parse_expr(mut p, 0u32)?
+    if !(p.peek() is .Eof) {
+        fail .Parse
+    }
+    FormulaAst { nodes: p.nodes, root }
+}
+
+priv fn clone_opt_str(o: Option<str>) -> Option<str> {
+    match o {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+}
+
+/// Extracts all direct cell and range references from a parsed formula AST.
+pub fn collect_deps(ast: FormulaAst) -> Vec<DepRef> {
+    let deps: Vec<DepRef> = []
+    for node in ast.nodes {
+        match node {
+            .Cell { target } => deps.push(.Cell { target: CellRef { sheet: clone_opt_str(target.sheet), coord: target.coord } }),
+            .Range { target } => deps.push(.Range { target: RangeRef { sheet: clone_opt_str(target.sheet), range: target.range } }),
+            _ => (),
+        }
+    }
+    deps
+}

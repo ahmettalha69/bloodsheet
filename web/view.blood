@@ -1,0 +1,421 @@
+namespace web
+
+priv struct Palette {
+    bg: ui.Color
+    toolbar_bg: ui.Color
+    formula_bg: ui.Color
+    header_bg: ui.Color
+    header_active_bg: ui.Color
+    cell_bg: ui.Color
+    cell_alt_bg: ui.Color
+    cell_sel_bg: ui.Color
+    cell_active_bg: ui.Color
+    border: ui.Color
+    grid_line: ui.Color
+    accent: ui.Color
+    text: ui.Color
+    muted: ui.Color
+    num_text: ui.Color
+    err_text: ui.Color
+    badge_bg: ui.Color
+    badge_text: ui.Color
+    btn_bg: ui.Color
+    btn_hover: ui.Color
+    btn_pressed: ui.Color
+}
+
+priv fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            bg: ui.Color.from_rgb(0x0f131au32, 1.0),
+            toolbar_bg: ui.Color.from_rgb(0x151b26u32, 1.0),
+            formula_bg: ui.Color.from_rgb(0x111722u32, 1.0),
+            header_bg: ui.Color.from_rgb(0x1a2230u32, 1.0),
+            header_active_bg: ui.Color.from_rgb(0x311926u32, 1.0),
+            cell_bg: ui.Color.from_rgb(0x0f131au32, 1.0),
+            cell_alt_bg: ui.Color.from_rgb(0x121821u32, 1.0),
+            cell_sel_bg: ui.Color.from_rgb(0x2a1824u32, 1.0),
+            cell_active_bg: ui.Color.from_rgb(0x341928u32, 1.0),
+            border: ui.Color.from_rgb(0x283244u32, 1.0),
+            grid_line: ui.Color.from_rgb(0x1e2636u32, 1.0),
+            accent: ui.Color.from_rgb(0xe11d48u32, 1.0),
+            text: ui.Color.from_rgb(0xe6ebf2u32, 1.0),
+            muted: ui.Color.from_rgb(0x8e9bb0u32, 1.0),
+            num_text: ui.Color.from_rgb(0x93c5fdu32, 1.0),
+            err_text: ui.Color.from_rgb(0xfb7185u32, 1.0),
+            badge_bg: ui.Color.from_rgb(0x102b22u32, 1.0),
+            badge_text: ui.Color.from_rgb(0x34d399u32, 1.0),
+            btn_bg: ui.Color.from_rgb(0x1e2736u32, 1.0),
+            btn_hover: ui.Color.from_rgb(0x293548u32, 1.0),
+            btn_pressed: ui.Color.from_rgb(0x334155u32, 1.0),
+        }
+    } else {
+        Palette {
+            bg: ui.Color.from_rgb(0xffffffu32, 1.0),
+            toolbar_bg: ui.Color.from_rgb(0xf3f6fau32, 1.0),
+            formula_bg: ui.Color.from_rgb(0xf8fafcu32, 1.0),
+            header_bg: ui.Color.from_rgb(0xedf1f7u32, 1.0),
+            header_active_bg: ui.Color.from_rgb(0xfde8eeu32, 1.0),
+            cell_bg: ui.Color.from_rgb(0xffffffu32, 1.0),
+            cell_alt_bg: ui.Color.from_rgb(0xf9fbfdu32, 1.0),
+            cell_sel_bg: ui.Color.from_rgb(0xfef2f5u32, 1.0),
+            cell_active_bg: ui.Color.from_rgb(0xfde2e9u32, 1.0),
+            border: ui.Color.from_rgb(0xcbd5e1u32, 1.0),
+            grid_line: ui.Color.from_rgb(0xe2e8f0u32, 1.0),
+            accent: ui.Color.from_rgb(0xbe123cu32, 1.0),
+            text: ui.Color.from_rgb(0x0f172au32, 1.0),
+            muted: ui.Color.from_rgb(0x64748bu32, 1.0),
+            num_text: ui.Color.from_rgb(0x1d4ed8u32, 1.0),
+            err_text: ui.Color.from_rgb(0xbe123cu32, 1.0),
+            badge_bg: ui.Color.from_rgb(0xdcfce7u32, 1.0),
+            badge_text: ui.Color.from_rgb(0x15803du32, 1.0),
+            btn_bg: ui.Color.from_rgb(0xe2e8f0u32, 1.0),
+            btn_hover: ui.Color.from_rgb(0xcbd5e1u32, 1.0),
+            btn_pressed: ui.Color.from_rgb(0x94a3b8u32, 1.0),
+        }
+    }
+}
+
+priv fn tool_btn(mut v: ui.View<Msg>, key: str, label: str, st: ui.StyleId, move msg: Msg) {
+    v.button_styled(key, label, st, move msg)
+}
+
+priv fn register_shortcuts(mut v: ui.View<Msg>) {
+    let none_mod = ui.Mods {}
+    let shift_mod = ui.Mods { shift: true }
+    let cmd_mod = ui.Mods { cmd: true }
+    let cmd_shift = ui.Mods { cmd: true, shift: true }
+
+    // Navigation
+    v.key(.Up, none_mod, .MoveCursor { dr: -1i32, dc: 0i32, extend: false })
+    v.key(.Down, none_mod, .MoveCursor { dr: 1i32, dc: 0i32, extend: false })
+    v.key(.Left, none_mod, .MoveCursor { dr: 0i32, dc: -1i32, extend: false })
+    v.key(.Right, none_mod, .MoveCursor { dr: 0i32, dc: 1i32, extend: false })
+
+    // Range selection with Shift+Arrows
+    v.key(.Up, shift_mod, .MoveCursor { dr: -1i32, dc: 0i32, extend: true })
+    v.key(.Down, shift_mod, .MoveCursor { dr: 1i32, dc: 0i32, extend: true })
+    v.key(.Left, shift_mod, .MoveCursor { dr: 0i32, dc: -1i32, extend: true })
+    v.key(.Right, shift_mod, .MoveCursor { dr: 0i32, dc: 1i32, extend: true })
+
+    // Tab / Shift+Tab / Enter / Page / Home / End
+    v.key(.Tab, none_mod, .MoveCursor { dr: 0i32, dc: 1i32, extend: false })
+    v.key(.Tab, shift_mod, .MoveCursor { dr: 0i32, dc: -1i32, extend: false })
+    v.key(.Enter, none_mod, .CommitFormula)
+    v.key(.Escape, none_mod, .CancelFormula)
+    v.key(.PageDown, none_mod, .PageMove { dir: 1i32 })
+    v.key(.PageUp, none_mod, .PageMove { dir: -1i32 })
+    v.key(.Home, none_mod, .JumpHome)
+    v.key(.End, none_mod, .JumpEnd)
+    v.key(.Delete, none_mod, .ClearSelection)
+    v.key(.Backspace, none_mod, .ClearSelection)
+    v.key(.F { n: 2u8 }, none_mod, .FocusFormula)
+
+    // Primary shortcuts (Ctrl/Cmd)
+    v.key(.Char { ch: 'z' }, cmd_mod, .Undo)
+    v.key(.Char { ch: 'y' }, cmd_mod, .Redo)
+    v.key(.Char { ch: 'z' }, cmd_shift, .Redo)
+    v.key(.Char { ch: 'o' }, cmd_mod, .RequestOpenCsv)
+    v.key(.Char { ch: 's' }, cmd_mod, .RequestSaveCsv)
+}
+
+pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
+    register_shortcuts(mut v)
+
+    let vw = v.width()
+    let vh = v.height()
+    let (vis_rows, vis_cols) = calc_visible_dims(vw, vh)
+    let pal = palette(s.dark_theme)
+    let sel_range = s.selection_range()
+
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg), snap_children: true })
+    let toolbar_st = v.style(ui.Style {
+        bg: .Some(pal.toolbar_bg),
+        pad: ui.Insets.xy(10.0, 6.0),
+        border_w: 1.0,
+        border: .Some(pal.border),
+    })
+    let formula_bar_st = v.style(ui.Style {
+        bg: .Some(pal.formula_bg),
+        pad: ui.Insets.xy(10.0, 4.0),
+        border_w: 1.0,
+        border: .Some(pal.border),
+    })
+    let footer_st = v.style(ui.Style {
+        bg: .Some(pal.toolbar_bg),
+        pad: ui.Insets.xy(10.0, 4.0),
+        border_w: 1.0,
+        border: .Some(pal.border),
+    })
+
+    let brand_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_BOLD),
+        color: .Some(pal.accent),
+    })
+    let badge_st = v.style(ui.Style {
+        bg: .Some(pal.badge_bg),
+        color: .Some(pal.badge_text),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+        pad: ui.Insets.xy(8.0, 3.0),
+        radius: 10.0,
+    })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(pal.btn_bg),
+        hover_bg: .Some(pal.btn_hover),
+        pressed_bg: .Some(pal.btn_pressed),
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        pad: ui.Insets.xy(11.0, 5.0),
+        radius: 6.0,
+    })
+    let accent_btn_st = v.style(ui.Style {
+        bg: .Some(pal.accent),
+        hover_bg: .Some(pal.accent.with_alpha(0.88)),
+        pressed_bg: .Some(pal.accent.with_alpha(0.75)),
+        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+        pad: ui.Insets.xy(10.0, 5.0),
+        radius: 6.0,
+    })
+    let ref_box_st = v.style(ui.Style {
+        bg: .Some(pal.header_bg),
+        border_w: 1.0,
+        border: .Some(pal.accent),
+        radius: 5.0,
+        pad: ui.Insets.xy(8.0, 4.0),
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.5, ui.FACE_MONO),
+    })
+    let fx_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_BOLD),
+        color: .Some(pal.muted),
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(pal.cell_bg),
+        border_w: 1.0,
+        border: .Some(if s.formula_dirty { pal.accent } else { pal.border }),
+        radius: 5.0,
+        color: .Some(pal.text),
+        font: ui.Font.sized(13.0, ui.FACE_MONO),
+    })
+
+    // Grid cell styles (interned once per frame — zero per-cell allocations!)
+    let hdr_st = v.style(ui.Style {
+        bg: .Some(pal.header_bg),
+        border_w: 0.5,
+        border: .Some(pal.border),
+        pad: ui.Insets.xy(6.0, 4.0),
+        color: .Some(pal.muted),
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+        text_align: .Some(.Center),
+        clip_children: true,
+    })
+    let hdr_active_st = v.style(ui.Style {
+        bg: .Some(pal.header_active_bg),
+        border_w: 1.0,
+        border: .Some(pal.accent),
+        pad: ui.Insets.xy(6.0, 4.0),
+        color: .Some(pal.text),
+        font: ui.Font.sized(11.5, ui.FACE_BOLD),
+        text_align: .Some(.Center),
+        clip_children: true,
+    })
+    let cell_plain_st = v.style(ui.Style {
+        bg: .Some(pal.cell_bg),
+        border_w: 0.5,
+        border: .Some(pal.grid_line),
+        pad: ui.Insets.xy(6.0, 4.0),
+        clip_children: true,
+    })
+    let cell_alt_st = v.style(ui.Style {
+        bg: .Some(pal.cell_alt_bg),
+        border_w: 0.5,
+        border: .Some(pal.grid_line),
+        pad: ui.Insets.xy(6.0, 4.0),
+        clip_children: true,
+    })
+    let cell_sel_st = v.style(ui.Style {
+        bg: .Some(pal.cell_sel_bg),
+        border_w: 0.5,
+        border: .Some(pal.accent.with_alpha(0.45)),
+        pad: ui.Insets.xy(6.0, 4.0),
+        clip_children: true,
+    })
+    let cell_active_st = v.style(ui.Style {
+        bg: .Some(pal.cell_active_bg),
+        border_w: 2.0,
+        border: .Some(pal.accent),
+        pad: ui.Insets.xy(5.0, 3.0),
+        clip_children: true,
+    })
+    let txt_left_st = v.style(ui.Style {
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR),
+        skip_text_measure: true,
+    })
+    let txt_num_st = v.style(ui.Style {
+        color: .Some(pal.num_text),
+        font: ui.Font.sized(12.5, ui.FACE_TABULAR_MONO),
+        text_align: .Some(.Right),
+        skip_text_measure: true,
+    })
+    let txt_err_st = v.style(ui.Style {
+        color: .Some(pal.err_text),
+        font: ui.Font.sized(12.0, ui.FACE_BOLD),
+        skip_text_measure: true,
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.muted),
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR),
+    })
+    let stat_st = v.style(ui.Style {
+        color: .Some(pal.text),
+        font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO),
+    })
+    let tab_idle_st = v.style(ui.Style {
+        bg: .Some(pal.btn_bg),
+        hover_bg: .Some(pal.btn_hover),
+        color: .Some(pal.muted),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        pad: ui.Insets.xy(10.0, 4.0),
+        radius: 5.0,
+    })
+    let tab_active_st = v.style(ui.Style {
+        bg: .Some(pal.accent),
+        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+        pad: ui.Insets.xy(10.0, 4.0),
+        radius: 5.0,
+    })
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        // 1. Top Toolbar
+        v.row("toolbar", ui.Box { w: .Fill, h: .Fixed(TOOLBAR_H), gap: 6.0, align: .Center, style: toolbar_st }) { mut v =>
+            v.text("brand", "BloodSheet", brand_st)
+            v.text("sec-badge", "Yerel · 0 Ağ", badge_st)
+            v.spacer("sp1", .Fixed(6.0), .Fixed(1.0))
+            tool_btn(mut v, "open-csv", "Aç CSV", accent_btn_st, .RequestOpenCsv)
+            tool_btn(mut v, "save-csv", "Kaydet CSV", btn_st, .RequestSaveCsv)
+            tool_btn(mut v, "undo", "Geri Al", btn_st, .Undo)
+            tool_btn(mut v, "redo", "İleri Al", btn_st, .Redo)
+            tool_btn(mut v, "sort-asc", "A-Z", btn_st, .SortCol { ascending: true })
+            tool_btn(mut v, "sort-desc", "Z-A", btn_st, .SortCol { ascending: false })
+            tool_btn(mut v, "ins-row", "+Satır", btn_st, .InsertRow)
+            tool_btn(mut v, "del-row", "-Satır", btn_st, .DeleteRow)
+            tool_btn(mut v, "sample", "Örnek", btn_st, .LoadSample)
+            tool_btn(mut v, "blank", "Yeni", btn_st, .NewBlank)
+            v.space()
+            tool_btn(mut v, "theme", if s.dark_theme { "Açık Tema" } else { "Koyu Tema" }, btn_st, .ToggleTheme)
+        }
+
+        // 2. Formula Bar
+        v.row("formula-bar", ui.Box { w: .Fill, h: .Fixed(FORMULA_H), gap: 8.0, align: .Center, style: formula_bar_st }) { mut v =>
+            let sel_label = core.format_range(sel_range)
+            v.text_box("cell-ref", sel_label, .Fixed(82.0), .Fixed(26.0), ref_box_st)
+            v.text("fx", "fx", fx_st)
+            v.text_field(
+                "formula-input",
+                "Formül veya değer",
+                s.formula_field,
+                ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: field_st },
+                |move ch| .FormulaChange { change: move ch },
+            )
+            tool_btn(mut v, "apply-f", "Uygula", accent_btn_st, .CommitFormula)
+            tool_btn(mut v, "cancel-f", "İptal", btn_st, .CancelFormula)
+        }
+
+        // 3. Virtualized Grid Viewport (fixed window ~vis_rows x vis_cols)
+        let grid_st = v.style(ui.Style { clip_children: true })
+        v.col("grid", ui.Box { w: .Fill, h: .Fill, style: grid_st }) { mut v =>
+            // Column headers
+            v.row("col-headers", ui.Box { w: .Fill, h: .Fixed(HEADER_H) }) { mut v =>
+                v.text_box("corner", "#", .Fixed(ROW_HEADER_W), .Fixed(HEADER_H), hdr_st)
+                let vc: u32 = 0u32
+                while vc < vis_cols {
+                    let col = s.scroll_col + vc
+                    let is_col_active = col >= sel_range.start.col && col <= sel_range.end.col
+                    let st = if is_col_active { hdr_active_st } else { hdr_st }
+                    v.col_ix(vc.to_u64(), ui.Box { w: .Fixed(CELL_W), h: .Fixed(HEADER_H), style: st }) { mut v =>
+                        v.on_click(.SelectCell { row: s.scroll_row, col })
+                        v.text("ch", core.col_to_letters(col), st)
+                    }
+                    vc += 1u32
+                }
+            }
+
+            // Visible rows
+            let vr: u32 = 0u32
+            while vr < vis_rows {
+                let row = s.scroll_row + vr
+                let is_row_active = row >= sel_range.start.row && row <= sel_range.end.row
+                let row_hdr_st = if is_row_active { hdr_active_st } else { hdr_st }
+                v.row_ix(vr.to_u64(), ui.Box { w: .Fill, h: .Fixed(CELL_H) }) { mut v =>
+                    v.col("rh", ui.Box { w: .Fixed(ROW_HEADER_W), h: .Fixed(CELL_H), style: row_hdr_st }) { mut v =>
+                        v.on_click(.SelectCell { row, col: s.scroll_col })
+                        v.text("rn", "${row + 1u32}", row_hdr_st)
+                    }
+                    let vc: u32 = 0u32
+                    while vc < vis_cols {
+                        let col = s.scroll_col + vc
+                        let coord = core.CellCoord.new(row, col)
+                        let is_active = coord == s.active
+                        let in_sel = sel_range.contains(coord)
+                        let cst = if is_active {
+                            cell_active_st
+                        } else if in_sel {
+                            cell_sel_st
+                        } else if (row & 1u32) == 1u32 {
+                            cell_alt_st
+                        } else {
+                            cell_plain_st
+                        }
+                        let val = s.wb.get_value(s.wb.active_sheet, coord)
+                        let disp = val.display()
+                        let tst = match val {
+                            .Number { .. } => txt_num_st,
+                            .Error { .. } => txt_err_st,
+                            _ => txt_left_st,
+                        }
+                        v.col_ix(vc.to_u64(), ui.Box { w: .Fixed(CELL_W), h: .Fixed(CELL_H), style: cst }) { mut v =>
+                            v.on_click(.SelectCell { row, col })
+                            if !disp.is_empty() {
+                                v.text_box("v", disp, .Fill, .Fill, tst)
+                            }
+                        }
+                        vc += 1u32
+                    }
+                }
+                vr += 1u32
+            }
+        }
+
+        // 4. Bottom Sheet Tabs + Navigation + Live Summary Stats
+        v.row("footer", ui.Box { w: .Fill, h: .Fixed(FOOTER_H), gap: 6.0, align: .Center, style: footer_st }) { mut v =>
+            let sh_i: u64 = 0u64
+            while sh_i < s.wb.sheet_count() {
+                let is_cur = sh_i == s.wb.active_sheet
+                let nm = s.wb.sheets[sh_i].name.clone()
+                v.col_ix(sh_i, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    tool_btn(mut v, "sh-tab", nm, if is_cur { tab_active_st } else { tab_idle_st }, .SelectSheet { idx: sh_i })
+                }
+                sh_i += 1u64
+            }
+            tool_btn(mut v, "add-sheet", "+", btn_st, .AddSheet)
+            v.spacer("sp-nav", .Fixed(8.0), .Fixed(1.0))
+            tool_btn(mut v, "sc-up", "▲", btn_st, .ScrollBy { dr: -10i32, dc: 0i32 })
+            tool_btn(mut v, "sc-dn", "▼", btn_st, .ScrollBy { dr: 10i32, dc: 0i32 })
+            tool_btn(mut v, "sc-lt", "◀", btn_st, .ScrollBy { dr: 0i32, dc: -3i32 })
+            tool_btn(mut v, "sc-rt", "▶", btn_st, .ScrollBy { dr: 0i32, dc: 3i32 })
+            v.text("status", s.status_msg, muted_st)
+            v.space()
+            let stats = s.wb.selection_stats(s.wb.active_sheet, sel_range)
+            if stats.numeric_count > 0u64 {
+                let sum_s = core.format_number(stats.sum)
+                let avg_s = core.format_number(stats.avg)
+                v.text("stats", "Adet: ${stats.count} · Toplam: ${sum_s} · Ort: ${avg_s}", stat_st)
+            } else {
+                v.text("stats", "Adet: ${stats.count} · Satır ${s.scroll_row + 1u32}", muted_st)
+            }
+        }
+    }
+}

@@ -1,0 +1,5 @@
+namespace io
+
+pub fn codec_ready() -> bool {
+    core.version().len() > 0u64
+}

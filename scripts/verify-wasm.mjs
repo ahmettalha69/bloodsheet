@@ -1,0 +1,196 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import assert from 'node:assert/strict'
+import {
+  ABI_VERSION, HEADER_WORDS, HEADER_BYTES, HEADER, STRIDE, EV, EDIT_OP, A11Y, ROLE,
+} from '../host/vendor/abi.js'
+
+const wasmPath = resolve('dist/surface.wasm')
+const bytes = readFileSync(wasmPath)
+const { module, instance } = await WebAssembly.instantiate(bytes, {})
+const e = instance.exports
+
+// 1. Zero Wasm imports (strict sandbox isolation)
+assert.equal(WebAssembly.Module.imports(module).length, 0, 'Wasm module must have zero imports')
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder('utf-8')
+
+function alloc(n) {
+  const ptr = e.blood_alloc(n, 16) >>> 0
+  assert(ptr > 0, `blood_alloc(${n}) failed`)
+  return ptr
+}
+
+function readHeader(ptr) {
+  const dv = new DataView(e.memory.buffer, ptr, HEADER_BYTES)
+  return {
+    abi: dv.getUint32(HEADER.abi, true),
+    flags: dv.getUint32(HEADER.flags, true),
+    quads: dv.getUint32(HEADER.quads, true),
+    runs: dv.getUint32(HEADER.runs, true),
+    controls: dv.getUint32(HEADER.controls, true),
+    textBytes: dv.getUint32(HEADER.textBytes, true),
+    nameBytes: dv.getUint32(HEADER.nameBytes, true),
+    focus: dv.getBigUint64(HEADER.focus, true),
+    focusRev: dv.getBigUint64(HEADER.focusRev, true),
+  }
+}
+
+function readControls(handle, h) {
+  const cPtr = alloc(Math.max(1, h.controls) * STRIDE.control)
+  const nPtr = alloc(Math.max(1, h.nameBytes))
+  try {
+    const nc = e.read_surface_controls(handle, cPtr, h.controls) >>> 0
+    const nn = e.read_surface_names(handle, nPtr, h.nameBytes) >>> 0
+    const out = []
+    for (let i = 0; i < nc; i++) {
+      const p = cPtr + i * STRIDE.control
+      const dv = new DataView(e.memory.buffer, p, STRIDE.control)
+      const lat = dv.getUint32(A11Y.labelAt, true), llen = dv.getUint32(A11Y.labelLen, true)
+      const vat = dv.getUint32(A11Y.valueAt, true), vlen = dv.getUint32(A11Y.valueLen, true)
+      out.push({
+        id: dv.getBigUint64(A11Y.id, true),
+        role: dv.getUint8(A11Y.role),
+        name: decoder.decode(new Uint8Array(e.memory.buffer, nPtr + lat, Math.min(llen, nn))),
+        value: decoder.decode(new Uint8Array(e.memory.buffer, nPtr + vat, Math.min(vlen, nn))),
+      })
+    }
+    return out
+  } finally {
+    e.blood_free(cPtr, Math.max(1, h.controls) * STRIDE.control)
+    e.blood_free(nPtr, Math.max(1, h.nameBytes))
+  }
+}
+
+function readText(handle, h) {
+  if (!h.textBytes) return ''
+  const ptr = alloc(h.textBytes)
+  try {
+    const got = e.read_surface_text(handle, ptr, h.textBytes) >>> 0
+    return decoder.decode(new Uint8Array(e.memory.buffer, ptr, got))
+  } finally {
+    e.blood_free(ptr, h.textBytes)
+  }
+}
+
+function withBytes(str, fn) {
+  const raw = encoder.encode(str)
+  const ptr = alloc(Math.max(1, raw.length))
+  try {
+    new Uint8Array(e.memory.buffer, ptr, raw.length).set(raw)
+    return fn(ptr, raw.length)
+  } finally {
+    e.blood_free(ptr, Math.max(1, raw.length))
+  }
+}
+
+function copyOut(lenFn, copyFn, handle) {
+  const n = lenFn(handle) >>> 0
+  if (n === 0) return ''
+  const ptr = alloc(n)
+  try {
+    const got = copyFn(handle, ptr, n) >>> 0
+    return decoder.decode(new Uint8Array(e.memory.buffer, ptr, Math.min(got, n)))
+  } finally {
+    e.blood_free(ptr, n)
+  }
+}
+
+if (typeof e.__wasm_call_ctors === 'function') e.__wasm_call_ctors()
+const handle = e.open_surface(1280, 800, 1)
+assert(handle !== 0n, 'open_surface failed')
+
+const hdrPtr = alloc(HEADER_BYTES)
+let ts = 1_000_000n
+function step(kind = 0, mods = 0, a = 0, b = 0) {
+  ts += 1_000_000n
+  const ok = e.step_surface(handle, ts, kind, mods, a, b, hdrPtr, HEADER_WORDS)
+  assert(ok > 0, `step_surface(${kind}, ${mods}, ${a}, ${b}) failed`)
+  return readHeader(hdrPtr)
+}
+
+try {
+  // 2. Initial frame renders sample workbook with bounded virtualized nodes
+  const h0 = step(0, 0, 0, 0)
+  assert.equal(h0.abi, ABI_VERSION)
+  assert(h0.quads > 100 && h0.quads < 1200, `expected bounded quads, got ${h0.quads}`)
+  assert(h0.runs > 30, `expected text runs, got ${h0.runs}`)
+  const text0 = readText(handle, h0)
+  assert(text0.includes('BloodSheet'), 'missing brand')
+  assert(text0.includes('Mekanik Klavye'), 'missing sample data')
+  assert(text0.includes('189030'), 'missing evaluated =SUM(E2:E6)')
+
+  // 3. Keyboard navigation (ArrowDown -> A2) + Formula bar TextField value check
+  const h1 = step(EV.key, 0, 63233, 0) // HOST_KEY_DOWN
+  const ctrls1 = readControls(handle, h1)
+  const formulaCtrl = ctrls1.find(c => c.role === ROLE.textField)
+  assert(formulaCtrl, 'missing formula TextField control')
+  assert.equal(formulaCtrl.value, 'Mekanik Klavye')
+
+  // 4. Focus formula bar via F2, edit cell with Turkish characters, commit with Enter
+  const hFocus = step(EV.key, 0, 63237, 0) // HOST_KEY_F2 focuses formula bar
+  assert.equal(hFocus.focus, formulaCtrl.id, 'F2 should focus formula bar TextField')
+  const curBytes = encoder.encode(formulaCtrl.value).length
+  const editOk = withBytes('Şubat Çalışan', (ptr, len) =>
+    e.edit_surface(handle, formulaCtrl.id, ts + 500n, hFocus.focusRev, EDIT_OP.paste, 0, curBytes, ptr, len)
+  )
+  assert(editOk, 'edit_surface Turkish text failed')
+  const h2 = step(EV.key, 0, 13, 0) // Enter commits A2 and moves to A3
+  const text2 = readText(handle, h2)
+  assert(text2.includes('Şubat Çalışan'), 'Turkish cell edit not rendered')
+
+  // 5. Undo (Ctrl+Z) reverts A2 back to Mekanik Klavye, Redo (Ctrl+Y) restores Şubat Çalışan
+  const hUndo = step(EV.key, 1, 'z'.codePointAt(0), 0)
+  assert(readText(handle, hUndo).includes('Mekanik Klavye'), 'Undo failed')
+  const hRedo = step(EV.key, 1, 'y'.codePointAt(0), 0)
+  assert(readText(handle, hRedo).includes('Şubat Çalışan'), 'Redo failed')
+
+  // 6. Pending host action check (Ctrl+S -> ACTION_SAVE_CSV = 2)
+  step(EV.key, 1, 's'.codePointAt(0), 0)
+  assert.equal(e.sheet_take_pending_action(handle) >>> 0, 2, 'Ctrl+S should queue ACTION_SAVE_CSV')
+  assert.equal(e.sheet_take_pending_action(handle) >>> 0, 0, 'pending action should clear after take')
+
+  // 7. Theme toggle export
+  assert.equal(e.sheet_is_dark_theme(handle) >>> 0, 1, 'default theme should be dark')
+
+  // 8. CSV import (Turkish semicolon + BOM + cycle + formula) & CSV export round-trip
+  const bomCsv = '\uFEFFÜrün;Değer;Sonuç;Döngü\r\nİstanbul;100;=B2*3;=D2+1\r\nİzmir;250;=IF(B3>200,"Yüksek","Normal");42\r\n'
+  const importedRows = withBytes(bomCsv, (ptr, len) => e.sheet_import_csv(handle, ptr, len) >>> 0)
+  assert.equal(importedRows, 3, 'expected 3 imported CSV rows')
+  const hCsv = step(0, 0, 0, 0)
+  const csvScreen = readText(handle, hCsv)
+  assert(csvScreen.includes('İstanbul'), 'missing imported Turkish city')
+  assert(csvScreen.includes('300'), 'missing evaluated formula =B2*3')
+  assert(csvScreen.includes('Yüksek'), 'missing evaluated =IF')
+  assert(csvScreen.includes('#CYCLE!'), 'missing #CYCLE! detection')
+
+  const exported = copyOut(e.sheet_export_csv_len, e.sheet_export_csv_copy, handle)
+  assert(exported.includes('İstanbul') && exported.includes('=B2*3'), 'CSV export missing expected content')
+
+  // 9. TSV clipboard copy & paste
+  const tsv = copyOut(e.sheet_copy_selection_tsv_len, e.sheet_copy_selection_tsv_copy, handle)
+  assert.equal(tsv, 'Ürün')
+  const pastedCount = withBytes('Bursa\t500\t=B1+10', (ptr, len) => e.sheet_paste_tsv(handle, ptr, len) >>> 0)
+  assert.equal(pastedCount, 3)
+
+  // 10. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
+  for (let i = 0; i < 600; i++) {
+    step(EV.key, 0, 63277, 0) // HOST_KEY_PAGE_DOWN (~20 rows per press => row 12,000+)
+  }
+  const hDeep = step(0, 0, 0, 0)
+  assert(hDeep.quads < 1200, `10k+ scroll broke virtualization: quads=${hDeep.quads}`)
+  const deepText = readText(handle, hDeep)
+  assert(/Satır 1[0-9]{4}/.test(deepText), `expected 10,000+ row indicator visible, got tail: ${deepText.slice(-80)}`)
+
+  console.log('ALL WASM INTEGRATION CHECKS PASSED:', {
+    imports: 0,
+    wasmBytes: bytes.length,
+    initialQuads: h0.quads,
+    deepRowQuads: hDeep.quads,
+    importedRows,
+  })
+} finally {
+  e.blood_free(hdrPtr, HEADER_BYTES)
+  e.close_surface(handle)
+}

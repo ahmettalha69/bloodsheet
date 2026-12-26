@@ -1,0 +1,230 @@
+namespace core
+
+pub const MAX_ROWS: u32 = 1_048_576u32
+pub const MAX_COLS: u32 = 16_384u32
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct CellCoord {
+    pub row: u32
+    pub col: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct CellRange {
+    pub start: CellCoord
+    pub end: CellCoord
+}
+
+pub fn CellCoord.new(row: u32, col: u32) -> CellCoord {
+    CellCoord { row, col }
+}
+
+pub fn CellCoord.pack(c: CellCoord) -> u64 {
+    (c.row.to_u64() << 32u64) | c.col.to_u64()
+}
+
+pub fn CellCoord.unpack(bits: u64) -> CellCoord {
+    let row = (bits >> 32u64).to_u32()
+    let col = (bits & 0xffff_ffffu64).to_u32()
+    CellCoord { row, col }
+}
+
+pub fn pack_sheet_cell(sheet_idx: u32, coord: CellCoord) -> u64 {
+    // 12-bit sheet index (up to 4095 sheets), 20-bit row (up to 1,048,575), 16-bit col (up to 65,535)
+    ((sheet_idx.to_u64() & 0xfffu64) << 36u64)
+        | ((coord.row.to_u64() & 0xfffffu64) << 16u64)
+        | (coord.col.to_u64() & 0xffffu64)
+}
+
+pub fn unpack_sheet_idx(key: u64) -> u32 {
+    ((key >> 36u64) & 0xfffu64).to_u32()
+}
+
+pub fn unpack_sheet_coord(key: u64) -> CellCoord {
+    let row = ((key >> 16u64) & 0xfffffu64).to_u32()
+    let col = (key & 0xffffu64).to_u32()
+    CellCoord { row, col }
+}
+
+pub fn CellRange.normalized(r: CellRange) -> CellRange {
+    let r0 = if r.start.row <= r.end.row { r.start.row } else { r.end.row }
+    let r1 = if r.start.row >= r.end.row { r.start.row } else { r.end.row }
+    let c0 = if r.start.col <= r.end.col { r.start.col } else { r.end.col }
+    let c1 = if r.start.col >= r.end.col { r.start.col } else { r.end.col }
+    CellRange {
+        start: CellCoord { row: r0, col: c0 },
+        end: CellCoord { row: r1, col: c1 },
+    }
+}
+
+pub fn CellRange.contains(r: CellRange, c: CellCoord) -> bool {
+    let n = r.normalized()
+    c.row >= n.start.row && c.row <= n.end.row && c.col >= n.start.col && c.col <= n.end.col
+}
+
+pub fn CellRange.cell_count(r: CellRange) -> u64 {
+    let n = r.normalized()
+    let rows = (n.end.row - n.start.row).to_u64() + 1u64
+    let cols = (n.end.col - n.start.col).to_u64() + 1u64
+    rows * cols
+}
+
+@overflow(wrap)
+priv fn splitmix64(x: u64) -> u64 {
+    let z = x + 0x9e37_79b9_7f4a_7c15u64
+    z = (z ^ (z >> 30u64)) * 0xbf58_476d_1ce4_e5b9u64
+    z = (z ^ (z >> 27u64)) * 0x94d0_49bb_1331_11ebu64
+    z ^ (z >> 31u64)
+}
+
+/// Pure-Blood keyed SipHash seed without host intrinsics so `core` stays deterministic in VM tests.
+@overflow(wrap)
+pub fn make_sip_key(salt: u64) -> std.crypto.SipKey {
+    let a = splitmix64(salt ^ 0x243f_6a88_85a3_08d3u64)
+    let b = splitmix64(a ^ (salt * 0x517c_c1b7_2722_0a95u64) ^ 0x1319_8a2e_0370_7344u64)
+    let bytes: [u8; 16] = [
+        (a & 0xffu64).to_u8(),
+        ((a >> 8u64) & 0xffu64).to_u8(),
+        ((a >> 16u64) & 0xffu64).to_u8(),
+        ((a >> 24u64) & 0xffu64).to_u8(),
+        ((a >> 32u64) & 0xffu64).to_u8(),
+        ((a >> 40u64) & 0xffu64).to_u8(),
+        ((a >> 48u64) & 0xffu64).to_u8(),
+        ((a >> 56u64) & 0xffu64).to_u8(),
+        (b & 0xffu64).to_u8(),
+        ((b >> 8u64) & 0xffu64).to_u8(),
+        ((b >> 16u64) & 0xffu64).to_u8(),
+        ((b >> 24u64) & 0xffu64).to_u8(),
+        ((b >> 32u64) & 0xffu64).to_u8(),
+        ((b >> 40u64) & 0xffu64).to_u8(),
+        ((b >> 48u64) & 0xffu64).to_u8(),
+        ((b >> 56u64) & 0xffu64).to_u8(),
+    ]
+    std.crypto.SipKey.from_bytes(bytes)
+}
+
+pub fn col_to_letters(col: u32) -> str {
+    let rev: Vec<u8> = []
+    let n: u64 = col.to_u64() + 1u64
+    while n > 0u64 {
+        let rem = (n - 1u64) % 26u64
+        rev.push((65u64 + rem).to_u8())
+        n = (n - 1u64) / 26u64
+    }
+    let out = std.bytes.Bytes.with_capacity(rev.len())
+    let i = rev.len()
+    while i > 0u64 {
+        i -= 1u64
+        out.push_byte(rev[i])
+    }
+    out.to_str() ?? "A"
+}
+
+pub fn letters_to_col(s: str) -> Option<u32> {
+    let n = s.len()
+    if n == 0u64 || n > 4u64 {
+        return .None
+    }
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        let d: u64 = if b >= 65u8 && b <= 90u8 {
+            (b - 65u8).to_u64() + 1u64
+        } else if b >= 97u8 && b <= 122u8 {
+            (b - 97u8).to_u64() + 1u64
+        } else {
+            return .None
+        }
+        acc = acc * 26u64 + d
+        if acc > MAX_COLS.to_u64() {
+            return .None
+        }
+        i += 1u64
+    }
+    if acc == 0u64 {
+        return .None
+    }
+    .Some((acc - 1u64).to_u32())
+}
+
+pub fn format_a1(c: CellCoord) -> str {
+    let letters = col_to_letters(c.col)
+    let row_1 = c.row.to_u64() + 1u64
+    "${letters}${row_1}"
+}
+
+pub fn format_range(r: CellRange) -> str {
+    let n = r.normalized()
+    if n.start == n.end {
+        format_a1(n.start)
+    } else {
+        let a = format_a1(n.start)
+        let b = format_a1(n.end)
+        "${a}:${b}"
+    }
+}
+
+pub fn parse_a1(s: str) -> Option<CellCoord> {
+    let n = s.len()
+    if n < 2u64 {
+        return .None
+    }
+    let i: u64 = 0u64
+    if s.byte(i) == 36u8 {
+        i += 1u64
+    }
+    let col_start = i
+    while i < n {
+        let b = s.byte(i)
+        if (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) {
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    if i == col_start || i >= n {
+        return .None
+    }
+    let col_str = s[col_start..i].clone()
+    let .Some(col) = letters_to_col(col_str) else { return .None }
+    if i < n && s.byte(i) == 36u8 {
+        i += 1u64
+    }
+    if i >= n {
+        return .None
+    }
+    let row_acc: u64 = 0u64
+    let digits: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            row_acc = row_acc * 10u64 + (b - 48u8).to_u64()
+            digits += 1u64
+            if row_acc > MAX_ROWS.to_u64() {
+                return .None
+            }
+            i += 1u64
+        } else {
+            return .None
+        }
+    }
+    if digits == 0u64 || row_acc == 0u64 {
+        return .None
+    }
+    .Some(CellCoord { row: (row_acc - 1u64).to_u32(), col })
+}
+
+pub fn parse_range(s: str) -> Option<CellRange> {
+    let trimmed = s.trim()
+    let colon = try { trimmed.find(":")? } catch { std.NotFound { .. } => trimmed.len() }
+    if colon == trimmed.len() {
+        let .Some(c) = parse_a1(trimmed) else { return .None }
+        return .Some(CellRange { start: c, end: c })
+    }
+    let left = trimmed[0u64..colon].clone()
+    let right = trimmed[(colon + 1u64)..trimmed.len()].clone()
+    let .Some(a) = parse_a1(left) else { return .None }
+    let .Some(b) = parse_a1(right) else { return .None }
+    .Some(CellRange { start: a, end: b }.normalized())
+}

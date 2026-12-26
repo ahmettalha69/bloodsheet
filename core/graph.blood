@@ -1,0 +1,150 @@
+namespace core
+
+pub struct RecalcPlan {
+    pub order: Vec<u64>
+    pub cyclic: Vec<u64>
+}
+
+pub struct DepGraph {
+    priv deps: std.SecureMap<u64, Vec<u64>>
+    priv rev: std.SecureMap<u64, Vec<u64>>
+}
+
+pub fn DepGraph.new(salt: u64) -> DepGraph {
+    DepGraph {
+        deps: std.SecureMap.with_key<u64, Vec<u64>>(make_sip_key(salt)),
+        rev: std.SecureMap.with_key<u64, Vec<u64>>(make_sip_key(salt ^ 0x9999_5555u64)),
+    }
+}
+
+pub fn DepGraph.clear(mut g: DepGraph) {
+    g.deps.clear()
+    g.rev.clear()
+}
+
+priv fn remove_u64_from_vec(xs: Vec<u64>, target: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for x in xs {
+        if x != target {
+            out.push(x)
+        }
+    }
+    out
+}
+
+priv fn dedup_u64(xs: Vec<u64>) -> Vec<u64> {
+    let seen: std.SecureMap<u64, bool> = std.SecureMap.with_key<u64, bool>(make_sip_key(0x1234u64))
+    let out: Vec<u64> = []
+    for x in xs {
+        if !seen.contains(x) {
+            seen.insert(x, true)
+            out.push(x)
+        }
+    }
+    out
+}
+
+pub fn DepGraph.remove_cell(mut g: DepGraph, cell: u64) {
+    if g.deps.remove(cell) is .Some(old_deps) {
+        for dep in old_deps {
+            if g.rev.remove(dep) is .Some(dependents) {
+                let kept = remove_u64_from_vec(dependents, cell)
+                if kept.len() > 0u64 {
+                    g.rev.insert(dep, move kept)
+                }
+            }
+        }
+    }
+}
+
+pub fn DepGraph.set_deps(mut g: DepGraph, cell: u64, move raw_deps: Vec<u64>) {
+    g.remove_cell(cell)
+    let unique = dedup_u64(raw_deps)
+    if unique.len() == 0u64 {
+        return
+    }
+    for dep in unique {
+        if g.rev.remove(dep) is .Some(existing) {
+            existing.push(cell)
+            g.rev.insert(dep, move existing)
+        } else {
+            let v: Vec<u64> = [cell]
+            g.rev.insert(dep, move v)
+        }
+    }
+    g.deps.insert(cell, move unique)
+}
+
+/// Computes an incremental topological evaluation order starting from `seeds`.
+/// Cells involved in or blocked by a cycle are returned in `plan.cyclic`.
+pub fn DepGraph.plan_recalc(g: DepGraph, seeds: [u64]) -> RecalcPlan {
+    let visited: std.SecureMap<u64, bool> = std.SecureMap.with_key<u64, bool>(make_sip_key(0x5a5au64))
+    let bfs: Vec<u64> = []
+    for s in seeds {
+        if !visited.contains(s) {
+            visited.insert(s, true)
+            bfs.push(s)
+        }
+    }
+    let head: u64 = 0u64
+    while head < bfs.len() {
+        let cur = bfs[head]
+        head += 1u64
+        if g.rev.get_view(cur) is .Some(dependents) {
+            for next in dependents.view_of() {
+                if !visited.contains(next) {
+                    visited.insert(next, true)
+                    bfs.push(next)
+                }
+            }
+        }
+    }
+
+    let indeg: std.SecureMap<u64, u64> = std.SecureMap.with_key<u64, u64>(make_sip_key(0xa5a5u64))
+    let ready: Vec<u64> = []
+    for u in bfs {
+        let deg: u64 = 0u64
+        if g.deps.get_view(u) is .Some(u_deps) {
+            for d in u_deps.view_of() {
+                if visited.contains(d) {
+                    deg += 1u64
+                }
+            }
+        }
+        indeg.insert(u, deg)
+        if deg == 0u64 {
+            ready.push(u)
+        }
+    }
+
+    let order: Vec<u64> = []
+    let qhead: u64 = 0u64
+    while qhead < ready.len() {
+        let u = ready[qhead]
+        qhead += 1u64
+        order.push(u)
+        if g.rev.get_view(u) is .Some(dependents) {
+            for v in dependents.view_of() {
+                if indeg.get_cloned(v) is .Some(cur_deg) {
+                    if cur_deg > 0u64 {
+                        let next_deg = cur_deg - 1u64
+                        indeg.insert(v, next_deg)
+                        if next_deg == 0u64 {
+                            ready.push(v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let cyclic: Vec<u64> = []
+    for u in bfs {
+        let rem = indeg.get_cloned(u) ?? 0u64
+        if rem > 0u64 {
+            cyclic.push(u)
+        }
+    }
+
+    RecalcPlan { order, cyclic }
+}

@@ -1,0 +1,1646 @@
+import {
+  EV, A11Y_ACT, ROLE, A11Y_FLAG, CTRL_OVERLAY, EDIT_OP, STRIDE,
+  ABI_VERSION, HEADER_WORDS, HEADER_BYTES, MAX_EDIT_BYTES,
+  FLAG_RING, FLAG_QUIT, FLAG_HAS_FOCUS_VALUE, FLAG_MODAL,
+  SURFACE_VISIBLE, SURFACE_OVERLAY,
+  HEADER, A11Y, SURFACE, decodeWakeup,
+} from './abi.js'
+import { bindEditor } from './editor.js'
+import { load, renderer, readRuns } from './render.js'
+import { formatTrap } from './trap.js'
+
+export const MAX_TIMEOUT_MS = 2_147_483_647
+
+export function clampTimeoutMs(delayMs) {
+  if (typeof delayMs !== 'number' || Number.isNaN(delayMs) || delayMs <= 0) return 0
+  if (!Number.isFinite(delayMs) || delayMs >= MAX_TIMEOUT_MS) return MAX_TIMEOUT_MS
+  return Math.ceil(delayMs)
+}
+
+const MAX_I32 = 0x7fffffff
+const MAX_U64 = 0xffffffffffffffffn
+const MAX_U64_MS = Number(MAX_U64) / 1e6
+const EMPTY_U8 = new Uint8Array(0)
+const encoder = new TextEncoder()
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
+
+const KEY_CODES = Object.freeze({
+  Tab: 9,
+  Enter: 13,
+  Escape: 27,
+  ' ': 32,
+  Backspace: 127,
+  ArrowUp: 63232,
+  ArrowDown: 63233,
+  ArrowLeft: 63234,
+  ArrowRight: 63235,
+  F1: 63236,
+  F2: 63237,
+  F3: 63238,
+  F4: 63239,
+  F5: 63240,
+  F6: 63241,
+  F7: 63242,
+  F8: 63243,
+  F9: 63244,
+  F10: 63245,
+  F11: 63246,
+  F12: 63247,
+  Insert: 63271,
+  Delete: 63272,
+  Home: 63273,
+  End: 63275,
+  PageUp: 63276,
+  PageDown: 63277,
+})
+
+function applyOverlayBoxStyle(el) {
+  el.style.position = 'absolute'
+  el.style.inset = '0'
+  el.style.width = '100%'
+  el.style.height = '100%'
+  el.style.pointerEvents = 'none'
+}
+
+// Mounts `#overlay`, `#overlay-labels`, and `#access-overlay` directly after `#access` so
+// opaque overlays paint above base HTML inputs while overlay-owned controls stay visible
+// above `#overlay-labels` and `pointer-events: none` keeps uncovered controls interactive.
+export function ensureOverlayCanvases(surface, access) {
+  const createdIds = []
+  const placeAfter = (id, tag, ariaHidden, after) => {
+    let c = document.getElementById(id)
+    if (!c) {
+      c = document.createElement(tag)
+      c.id = id
+      createdIds.push(id)
+    }
+    if (ariaHidden) c.setAttribute('aria-hidden', 'true')
+    applyOverlayBoxStyle(c)
+    const next = after?.parentNode === surface ? after.nextSibling : null
+    if (next !== c) {
+      if (next) surface.insertBefore(c, next)
+      else if (c.parentNode !== surface || c.nextSibling !== null) surface.appendChild(c)
+    }
+    return c
+  }
+  const overlayBack = placeAfter('overlay', 'canvas', true, access)
+  const overlayLabels = placeAfter('overlay-labels', 'canvas', true, overlayBack)
+  const accessOverlay = placeAfter('access-overlay', 'div', false, overlayLabels)
+  return { overlayBack, overlayLabels, accessOverlay, createdIds }
+}
+
+// Converts milliseconds to a non-negative u64 nanosecond timestamp.
+// Non-finite (`NaN`, `±Infinity`) and non-positive values clamp to `0n` instead of wrapping.
+function msToNs(now) {
+  if (typeof now !== 'number' || !Number.isFinite(now) || now <= 0) return 0n
+  if (now >= MAX_U64_MS) return MAX_U64
+  const ns = BigInt(Math.round(now * 1e6))
+  return ns <= 0n ? 0n : ns > MAX_U64 ? MAX_U64 : ns
+}
+
+function toBasisU64(basis, fallback) {
+  if (basis === undefined || basis === null) return fallback
+  if (typeof basis === 'bigint') {
+    if (basis < 0n || basis > MAX_U64) throw RangeError(`Invalid edit basis (${basis})`)
+    return basis
+  }
+  if (typeof basis === 'number' && Number.isSafeInteger(basis) && basis >= 0) return BigInt(basis)
+  throw RangeError(`Invalid edit basis (${basis})`)
+}
+
+// Instantiates the `ui.web` ABI v2 surface and exposes both the standard protocol
+// (`edit`, `step`, `close`) and the BloodSheet sheet bridge on the same Wasm instance.
+async function openWindow(bytes, width, height, reduced) {
+  const { module, instance: { exports: e } } = await WebAssembly.instantiate(bytes, {})
+  if (WebAssembly.Module.imports(module).length) throw Error('Unexpected imports')
+  let dead = false
+  let lastFocus = 0n
+  let lastFocusRev = 0n
+
+  // Only a genuine Wasm trap (`WebAssembly.RuntimeError`) poisons the instance as dead;
+  // JS-side validation or allocation errors leave the surface usable.
+  function guard(fn) {
+    if (dead) throw Error('Blood Wasm surface trapped and must be reopened')
+    try {
+      return fn()
+    } catch (err) {
+      if (err instanceof WebAssembly.RuntimeError) {
+        dead = true
+        throw formatTrap(e, err)
+      }
+      throw err
+    }
+  }
+
+  function alloc(bytesLen) {
+    if (!Number.isSafeInteger(bytesLen) || bytesLen <= 0 || bytesLen > MAX_I32) {
+      throw RangeError(`Wasm allocation size exceeds 32-bit limit (${bytesLen} bytes)`)
+    }
+    const ptr = e.blood_alloc(bytesLen, 16) >>> 0
+    if (!ptr) throw Error(`Wasm allocation failed (${bytesLen} bytes)`)
+    if (ptr + bytesLen > e.memory.buffer.byteLength) {
+      throw RangeError(`Wasm allocation out of bounds (${bytesLen} bytes at ${ptr})`)
+    }
+    return ptr
+  }
+
+  function makePlane(stride, readFn) {
+    return { stride, readFn, ptr: 0, cap: 0 }
+  }
+
+  function ensurePlane(plane, count) {
+    if (!Number.isSafeInteger(count) || count < 0 || count > 0xffffffff) {
+      throw RangeError(`Invalid plane count (${count})`)
+    }
+    if (count <= plane.cap) return
+    let next = plane.cap > 0 ? plane.cap : 16
+    while (next < count) next *= 2
+    let bytesLen = next * plane.stride
+    if (!Number.isSafeInteger(bytesLen) || bytesLen > MAX_I32) {
+      const exact = count * plane.stride
+      if (!Number.isSafeInteger(exact) || exact > MAX_I32) {
+        throw RangeError(`Plane byte size exceeds 32-bit limit (${count} * ${plane.stride})`)
+      }
+      next = count
+      bytesLen = exact
+    }
+    if (plane.ptr) {
+      e.blood_free(plane.ptr, plane.cap * plane.stride)
+      plane.ptr = 0
+      plane.cap = 0
+    }
+    const ptr = alloc(bytesLen)
+    plane.ptr = ptr
+    plane.cap = next
+  }
+
+  // Returns the number of valid items written into `plane.ptr` (in `0..count`).
+  // `read_surface_*` copies only when `cap >= n` and returns `n` (or `0` on failure),
+  // so `got > plane.cap` means zero items were copied and stale heap bytes must stay hidden.
+  function pull(plane, count) {
+    if (count === 0) return 0
+    ensurePlane(plane, count)
+    const got = plane.readFn(handle, plane.ptr, plane.cap) >>> 0
+    if (got > plane.cap) return 0
+    return got < count ? got : count
+  }
+
+  if (typeof e.__wasm_call_ctors === 'function') guard(() => e.__wasm_call_ctors())
+  const handle = guard(() => e.open_surface(width, height, reduced ? 1 : 0))
+  if (!handle) throw Error('Failed to open window')
+
+  let headerPtr
+  try {
+    headerPtr = guard(() => alloc(HEADER_BYTES))
+  } catch (err) {
+    if (!dead && typeof e.close_surface === 'function') {
+      try { e.close_surface(handle) } catch {}
+    }
+    throw err
+  }
+  const planes = {
+    quads: makePlane(STRIDE.quad, e.read_surface_quads),
+    tris: makePlane(STRIDE.tri, e.read_surface_tris),
+    icons: makePlane(STRIDE.icon, e.read_surface_icons),
+    runs: makePlane(STRIDE.run, e.read_surface_runs),
+    glyphs: makePlane(STRIDE.glyph, e.read_surface_glyphs),
+    strokes: makePlane(STRIDE.stroke, e.read_surface_strokes),
+    images: makePlane(STRIDE.image, e.read_surface_images),
+    clips: makePlane(STRIDE.clip, e.read_surface_clips),
+    text: makePlane(1, e.read_surface_text),
+    controls: makePlane(STRIDE.control, e.read_surface_controls),
+    names: makePlane(1, e.read_surface_names),
+    surfaces: makePlane(STRIDE.surface, e.read_surface_surfaces),
+    input: makePlane(1, null),
+  }
+
+  // Zero-copy view directly into Wasm linear memory. Valid only until the next `step()`,
+  // `edit()`, or `close()` call, which may reuse the buffer or detach `memory.buffer` on
+  // `memory.grow`. Callers keeping bytes across frames must copy with `.slice()`.
+  function viewBytes(plane, count) {
+    if (count === 0 || !plane.ptr) return EMPTY_U8
+    return new Uint8Array(e.memory.buffer, plane.ptr, count * plane.stride)
+  }
+
+  function readControls(buffer, count, nameBytes) {
+    const controls = []
+    for (let i = 0; i < count; i++) {
+      const p = planes.controls.ptr + i * STRIDE.control
+      const d = new DataView(buffer, p, STRIDE.control)
+      const at = d.getUint32(A11Y.labelAt, true), len = d.getUint32(A11Y.labelLen, true)
+      const vat = d.getUint32(A11Y.valueAt, true), vlen = d.getUint32(A11Y.valueLen, true)
+      if (at + len > nameBytes || vat + vlen > nameBytes) throw Error('Invalid name range')
+      const flags = d.getUint8(A11Y.flags)
+      controls.push({
+        id: d.getBigUint64(A11Y.id, true),
+        role: d.getUint8(A11Y.role),
+        flags,
+        overlay: !!(flags & CTRL_OVERLAY),
+        posInSet: d.getUint32(A11Y.posInSet, true),
+        setSize: d.getUint32(A11Y.setSize, true),
+        value: decoder.decode(new Uint8Array(buffer, planes.names.ptr + vat, vlen)),
+        name: decoder.decode(new Uint8Array(buffer, planes.names.ptr + at, len)),
+        rect: new Float32Array(buffer, p + A11Y.x, 4).slice(),
+      })
+    }
+    return controls
+  }
+
+  function readSurfaces(buffer, count) {
+    const out = []
+    for (let i = 0; i < count; i++) {
+      const p = planes.surfaces.ptr + i * STRIDE.surface
+      const d = new DataView(buffer, p, STRIDE.surface)
+      const flags = d.getUint32(SURFACE.flags, true)
+      out.push({
+        slotId: d.getUint32(SURFACE.slotId, true),
+        visible: !!(flags & SURFACE_VISIBLE),
+        overlay: !!(flags & SURFACE_OVERLAY),
+        rect: [d.getFloat32(SURFACE.x, true), d.getFloat32(SURFACE.y, true), d.getFloat32(SURFACE.w, true), d.getFloat32(SURFACE.h, true)],
+        radii: [d.getFloat32(SURFACE.tl, true), d.getFloat32(SURFACE.tr, true), d.getFloat32(SURFACE.br, true), d.getFloat32(SURFACE.bl, true)],
+        clip: [d.getFloat32(SURFACE.clipX, true), d.getFloat32(SURFACE.clipY, true), d.getFloat32(SURFACE.clipW, true), d.getFloat32(SURFACE.clipH, true)],
+      })
+    }
+    return out
+  }
+
+  // Calls a Blood `[u8]` parameter with a temporary Wasm allocation, always freeing in `finally`.
+  function withBytes(bytes, fn) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+    return guard(() => {
+      const len = view.length
+      if (len === 0) return fn(0, 0)
+      if (!Number.isSafeInteger(len) || len > MAX_I32) {
+        throw RangeError(`Wasm byte slice exceeds 32-bit limit (${len} bytes)`)
+      }
+      const ptr = alloc(len)
+      try {
+        new Uint8Array(e.memory.buffer, ptr, len).set(view)
+        return fn(ptr, len)
+      } finally {
+        e.blood_free(ptr, len)
+      }
+    })
+  }
+
+  // Copies a Blood-owned `[u8]` out via `<prefix>_len` + `<prefix>_copy`, returning a stable copy.
+  function copyOut(lenFnName, copyFnName) {
+    const lenFn = e[lenFnName]
+    const copyFn = e[copyFnName]
+    if (typeof lenFn !== 'function' || typeof copyFn !== 'function') return null
+    return guard(() => {
+      const total = lenFn(handle) >>> 0
+      if (total === 0) return EMPTY_U8
+      if (total > MAX_I32) throw RangeError(`Wasm copy size exceeds 32-bit limit (${total} bytes)`)
+      const ptr = alloc(total)
+      try {
+        const got = copyFn(handle, ptr, total) >>> 0
+        const n = got < total ? got : total
+        const buffer = e.memory.buffer
+        if (ptr + n > buffer.byteLength) throw RangeError('Wasm copy out of bounds')
+        return new Uint8Array(buffer, ptr, n).slice()
+      } finally {
+        e.blood_free(ptr, total)
+      }
+    })
+  }
+
+  return {
+    get dead() { return dead },
+    exports: e,
+    handle,
+    hasExport(name) { return typeof e[name] === 'function' },
+    importCsv(bytes) {
+      const fn = e.sheet_import_csv
+      if (typeof fn !== 'function') return null
+      return withBytes(bytes, (ptr, len) => fn(handle, ptr, len) >>> 0)
+    },
+    exportCsv() {
+      return copyOut('sheet_export_csv_len', 'sheet_export_csv_copy')
+    },
+    takePendingAction() {
+      const fn = e.sheet_take_pending_action
+      if (typeof fn !== 'function') return 0
+      return guard(() => fn(handle) >>> 0)
+    },
+    copySelectionTsv() {
+      return copyOut('sheet_copy_selection_tsv_len', 'sheet_copy_selection_tsv_copy')
+    },
+    pasteTsv(bytes) {
+      const fn = e.sheet_paste_tsv
+      if (typeof fn !== 'function') return null
+      return withBytes(bytes, (ptr, len) => fn(handle, ptr, len) >>> 0)
+    },
+    activeName() {
+      const bytes = copyOut('sheet_active_name_len', 'sheet_active_name_copy')
+      return bytes ? decoder.decode(bytes) : ''
+    },
+    isDarkTheme() {
+      const fn = e.sheet_is_dark_theme
+      if (typeof fn !== 'function') return true
+      return guard(() => (fn(handle) >>> 0) !== 0)
+    },
+    edit(now, id, command, anchor, caret, data = '', basis = undefined) {
+      const payload = encoder.encode(data)
+      if (payload.length > MAX_EDIT_BYTES) return false
+      const nowNs = msToNs(now)
+      const basisRev = toBasisU64(basis, id === lastFocus ? lastFocusRev : 0n)
+      return guard(() => {
+        ensurePlane(planes.input, Math.max(payload.length, 1))
+        if (payload.length > 0) new Uint8Array(e.memory.buffer, planes.input.ptr, payload.length).set(payload)
+        return !!e.edit_surface(
+          handle, id, nowNs, basisRev, command, anchor, caret,
+          planes.input.ptr, payload.length,
+        )
+      })
+    },
+    close() {
+      if (dead) return
+      dead = true
+      e.close_surface(handle)
+      e.blood_free(headerPtr, HEADER_BYTES)
+      for (const plane of Object.values(planes)) {
+        if (plane.ptr) {
+          e.blood_free(plane.ptr, plane.cap * plane.stride)
+          plane.ptr = 0
+          plane.cap = 0
+        }
+      }
+    },
+    // Returns the stepped frame snapshot. Borrowed `Uint8Array` plane views are invalidated
+    // (or detached if Wasm linear memory grows) on the next `step()`, `edit()`, or `close()`.
+    step(now, kind = 0, mods = 0, a = 0, b = 0) {
+      const nowNs = msToNs(now)
+      return guard(() => {
+        const ok = e.step_surface(
+          handle, nowNs, kind, mods, a, b, headerPtr, HEADER_WORDS,
+        )
+        if (!ok) throw Error('Surface rejected frame')
+        const hv = new DataView(e.memory.buffer, headerPtr, HEADER_BYTES)
+        const abi = hv.getUint32(HEADER.abi, true)
+        if (abi !== ABI_VERSION) throw Error(`Unsupported ui_web ABI version ${abi}`)
+        const flags = hv.getUint32(HEADER.flags, true)
+        const wantQuads = hv.getUint32(HEADER.quads, true)
+        const wantTris = hv.getUint32(HEADER.tris, true)
+        const wantIcons = hv.getUint32(HEADER.icons, true)
+        const wantRuns = hv.getUint32(HEADER.runs, true)
+        const wantGlyphs = hv.getUint32(HEADER.glyphs, true)
+        const wantStrokes = hv.getUint32(HEADER.strokes, true)
+        const wantImages = hv.getUint32(HEADER.images, true)
+        const wantClips = hv.getUint32(HEADER.clips, true)
+        const wantText = hv.getUint32(HEADER.textBytes, true)
+        const wantCtrl = hv.getUint32(HEADER.controls, true)
+        const wantNames = hv.getUint32(HEADER.nameBytes, true)
+        const wantSurf = hv.getUint32(HEADER.surfaces, true)
+        const focus = hv.getBigUint64(HEADER.focus, true)
+        const deadlineNs = hv.getBigUint64(HEADER.deadlineNs, true)
+        const anchor = hv.getUint32(HEADER.selectionAnchor, true)
+        const caret = hv.getUint32(HEADER.selectionCaret, true)
+        const glassLayers = hv.getUint32(HEADER.glassLayers, true)
+        const glyphLayers = hv.getUint32(HEADER.glyphLayers, true)
+        const focusRev = hv.getBigUint64(HEADER.focusRev, true)
+        const hasFocusValue = !(flags & FLAG_QUIT) && !!(flags & FLAG_HAS_FOCUS_VALUE)
+        const focusValueAt = hasFocusValue ? hv.getUint32(HEADER.focusValueAt, true) : 0
+        const focusValueLen = hasFocusValue ? hv.getUint32(HEADER.focusValueLen, true) : 0
+
+        const nq = pull(planes.quads, wantQuads)
+        const nt = pull(planes.tris, wantTris)
+        const ni = pull(planes.icons, wantIcons)
+        const nr = pull(planes.runs, wantRuns)
+        const ng = pull(planes.glyphs, wantGlyphs)
+        const ns = pull(planes.strokes, wantStrokes)
+        const nim = pull(planes.images, wantImages)
+        const nc = pull(planes.clips, wantClips)
+        const ntext = pull(planes.text, wantText)
+        const nctrl = pull(planes.controls, wantCtrl)
+        const nnames = pull(planes.names, wantNames)
+        const nsurf = pull(planes.surfaces, wantSurf)
+
+        // Refresh memory.buffer after any blood_alloc that may have called memory.grow.
+        const buffer = e.memory.buffer
+        const clips = viewBytes(planes.clips, nc)
+        const controls = readControls(buffer, nctrl, nnames)
+        const surfaces = readSurfaces(buffer, nsurf)
+        const runs = readRuns(buffer, planes.runs.ptr, nr, planes.text.ptr, ntext, clips, nc)
+        let focusValue = null
+        if (hasFocusValue) {
+          if (focusValueAt + focusValueLen > ntext) throw Error('Invalid focus value range')
+          focusValue = focusValueLen > 0
+            ? decoder.decode(new Uint8Array(buffer, planes.text.ptr + focusValueAt, focusValueLen))
+            : ''
+        }
+        lastFocus = focus
+        lastFocusRev = focusRev
+        return {
+          abi,
+          quit: !!(flags & FLAG_QUIT),
+          selection: [anchor, caret],
+          controls,
+          surfaces,
+          ring: !!(flags & FLAG_RING),
+          modal: !(flags & FLAG_QUIT) && !!(flags & FLAG_MODAL),
+          wakeup: decodeWakeup(flags, deadlineNs),
+          focus,
+          focusRev,
+          focusValue,
+          glassLayers,
+          glyphLayers,
+          memoryBytes: buffer.byteLength,
+          quads: viewBytes(planes.quads, nq), count: nq,
+          tris: viewBytes(planes.tris, nt), triCount: nt,
+          icons: viewBytes(planes.icons, ni), iconCount: ni,
+          glyphs: viewBytes(planes.glyphs, ng), glyphCount: ng,
+          strokes: viewBytes(planes.strokes, ns), strokeCount: ns,
+          images: viewBytes(planes.images, nim), imageCount: nim,
+          clips, clipCount: nc,
+          text: viewBytes(planes.text, ntext), textBytes: ntext,
+          names: viewBytes(planes.names, nnames), nameBytes: nnames,
+          runBytes: viewBytes(planes.runs, nr),
+          runs,
+        }
+      })
+    },
+  }
+}
+
+const ev = { resize: EV.resize, move: EV.move, down: EV.down, up: EV.up, scroll: EV.scroll, key: EV.key, cancel: EV.blur, access: EV.a11yAction }
+const press = A11Y_ACT.press, focus = A11Y_ACT.focus
+const el = id => document.getElementById(id)
+const posFinite = v => Number.isFinite(v) && v > 0 ? v : 0
+const clampI32 = v => v > 0x7fffffff ? 0x7fffffff : v < -0x80000000 ? -0x80000000 : (Math.round(v) || 0)
+const isInputElement = node => !!node && (typeof HTMLInputElement !== 'undefined' ? node instanceof HTMLInputElement : node.tagName === 'INPUT')
+const isEditableTarget = node => isInputElement(node) || (!!node && (node.tagName === 'TEXTAREA' || !!node.isContentEditable))
+const isTextTarget = node => isEditableTarget(node) || (!!node && node.tagName === 'SELECT')
+const f32Scratch = new Float32Array(1)
+const u32Scratch = new Uint32Array(f32Scratch.buffer)
+
+// Dual 32-bit FNV-1a snapshot of the rendered frame's geometry, text, and metadata planes,
+// evaluated only around synchronous `EV.scroll` steps when `captureScroll` is false so unconsumed
+// wheel/page-key events fall through to the host page without changing the ABI v2 wire contract.
+function frameDigest(frame) {
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  const mix = v => {
+    const x = v >>> 0
+    h1 = Math.imul(h1 ^ x, 0x01000193) >>> 0
+    h2 = Math.imul(h2 ^ ((x >>> 16) | (x << 16)), 0x85ebca6b) >>> 0
+  }
+  const mixF32 = v => { f32Scratch[0] = v; mix(u32Scratch[0]) }
+  const mixBytes = (view, count, stride) => {
+    const n = (count || 0) * stride
+    mix(n)
+    if (!n || !view) return
+    const len = Math.min(n, view.byteLength)
+    const u8 = view instanceof Uint8Array ? view : new Uint8Array(view.buffer, view.byteOffset, len)
+    let i = 0
+    for (; i + 4 <= len; i += 4) {
+      mix(u8[i] | (u8[i + 1] << 8) | (u8[i + 2] << 16) | (u8[i + 3] << 24))
+    }
+    for (; i < len; i++) mix(u8[i])
+  }
+  const mixStr = s => {
+    if (!s) { mix(0); return }
+    mix(s.length)
+    for (let i = 0; i < s.length; i++) mix(s.charCodeAt(i))
+  }
+  mixBytes(frame.quads, frame.count, STRIDE.quad)
+  mixBytes(frame.tris, frame.triCount, STRIDE.tri)
+  mixBytes(frame.icons, frame.iconCount, STRIDE.icon)
+  mixBytes(frame.glyphs, frame.glyphCount, STRIDE.glyph)
+  mixBytes(frame.strokes, frame.strokeCount, STRIDE.stroke)
+  mixBytes(frame.images, frame.imageCount, STRIDE.image)
+  mixBytes(frame.clips, frame.clipCount, STRIDE.clip)
+  mixBytes(frame.text, frame.textBytes, 1)
+  mixBytes(frame.names, frame.nameBytes, 1)
+  mixBytes(frame.runBytes, frame.runBytes ? frame.runBytes.byteLength : 0, 1)
+  const runs = frame.runs
+  mix(runs ? runs.length : 0)
+  if (runs) {
+    for (let i = 0; i < runs.length; i++) {
+      const r = runs[i]
+      mixF32(r.x); mixF32(r.y); mixF32(r.w); mixF32(r.h)
+      if (r.bounds) { mix(1); mixF32(r.bounds[0]); mixF32(r.bounds[1]); mixF32(r.bounds[2]); mixF32(r.bounds[3]) } else mix(0)
+      if (r.radii) { mix(1); mixF32(r.radii[0]); mixF32(r.radii[1]); mixF32(r.radii[2]); mixF32(r.radii[3]) } else mix(0)
+      mixF32(r.size); mix(r.face); mix(r.align); mix(r.overlay ? 1 : 0)
+      mixStr(r.ink); mixStr(r.text)
+    }
+  }
+  const ctrls = frame.controls
+  mix(ctrls ? ctrls.length : 0)
+  if (ctrls) {
+    for (let i = 0; i < ctrls.length; i++) {
+      const c = ctrls[i]
+      mix(Number(c.id & 0xffffffffn)); mix(Number((c.id >> 32n) & 0xffffffffn))
+      mix(c.role); mix(c.flags); mix(c.posInSet || 0); mix(c.setSize || 0)
+      mixF32(c.rect[0]); mixF32(c.rect[1]); mixF32(c.rect[2]); mixF32(c.rect[3])
+      mixStr(c.name); mixStr(c.value)
+    }
+  }
+  mix(frame.modal ? 1 : 0)
+  const surfs = frame.surfaces
+  mix(surfs ? surfs.length : 0)
+  if (surfs) {
+    for (let i = 0; i < surfs.length; i++) {
+      const s = surfs[i]
+      mix(s.slotId); mix((s.visible ? 1 : 0) | (s.overlay ? 2 : 0))
+      mixF32(s.rect[0]); mixF32(s.rect[1]); mixF32(s.rect[2]); mixF32(s.rect[3])
+      mixF32(s.clip[0]); mixF32(s.clip[1]); mixF32(s.clip[2]); mixF32(s.clip[3])
+      if (s.radii) { mix(1); mixF32(s.radii[0]); mixF32(s.radii[1]); mixF32(s.radii[2]); mixF32(s.radii[3]) } else mix(0)
+    }
+  }
+  mix(frame.wakeup?.kind === 'now' ? 2 : frame.wakeup?.kind === 'at' ? 1 : 0)
+  return `${h1}:${h2}`
+}
+
+// The DOM is a keyboard and accessibility surface split between base (`#access`) and overlay
+// (`#access-overlay`) containers. Pointer hits are resolved inside Window.input, even when
+// controls cross in the middle of a spring.
+function semantics(access, accessOverlay, send, commit, getPointerMode = null) {
+  const containers = accessOverlay ? [access, accessOverlay] : [access]
+  const nodes = new Map()
+  const pendingMoves = new Map()
+  const pendingBlurDrops = new Map()
+  const parked = new Set()
+  let syncing = false, destroyed = false, lastFocus = 0n, syncedFocus = 0n, blurring = null
+  let lastSyncOwned = false, hadExternalBlur = false
+  let modalOpen = false, modalReturnId = 0n, modalReturnEl = null
+  let prevAccessInert = false, prevAccessAriaHidden = null
+  let prevOverlayRole = null, prevOverlayAriaModal = null, prevOverlayTabIndex = null, prevOverlayAriaLabel = null
+  const restoreModalAttrs = () => {
+    if (!modalOpen || !accessOverlay) return
+    modalOpen = false
+    access.inert = !!prevAccessInert
+    if (prevAccessAriaHidden === null) access.removeAttribute?.('aria-hidden')
+    else access.setAttribute?.('aria-hidden', prevAccessAriaHidden)
+    if (prevOverlayRole === null) accessOverlay.removeAttribute?.('role')
+    else accessOverlay.setAttribute?.('role', prevOverlayRole)
+    if (prevOverlayAriaModal === null) accessOverlay.removeAttribute?.('aria-modal')
+    else accessOverlay.setAttribute?.('aria-modal', prevOverlayAriaModal)
+    if (prevOverlayTabIndex === null) accessOverlay.removeAttribute?.('tabindex')
+    else accessOverlay.setAttribute?.('tabindex', prevOverlayTabIndex)
+    if (prevOverlayAriaLabel === null) accessOverlay.removeAttribute?.('aria-label')
+    else accessOverlay.setAttribute?.('aria-label', prevOverlayAriaLabel)
+  }
+  const action = (kind, id) => send(ev.access, kind, Number(id & 0xffffffffn), Number(id >> 32n))
+  const inAccess = target => !!target && containers.some(c => c.contains(target))
+  const setClass = (name, on) => { for (const c of containers) c.classList.toggle(name, on) }
+  const parkNode = b => {
+    b.dataset.offscreen = '1'
+    b.style.position = 'fixed'
+    b.style.left = '-9999px'
+    b.style.top = '-9999px'
+    b.style.width = '1px'
+    b.style.height = '1px'
+    b.style.opacity = '0'
+    b.style.pointerEvents = 'none'
+    b.style.overflow = 'hidden'
+    b.style.transform = ''
+  }
+  const unparkNode = b => {
+    delete b.dataset.offscreen
+    b.style.position = ''
+    b.style.left = ''
+    b.style.top = ''
+    b.style.width = ''
+    b.style.height = ''
+    b.style.opacity = ''
+    b.style.pointerEvents = ''
+    b.style.overflow = ''
+  }
+  const clearBlurDrop = b => {
+    const entry = pendingBlurDrops.get(b)
+    if (!entry) return undefined
+    pendingBlurDrops.delete(b)
+    if (entry.timer !== null && typeof clearTimeout === 'function') clearTimeout(entry.timer)
+    return entry.id
+  }
+  const dropNode = (id, b) => {
+    parked.delete(id)
+    pendingMoves.delete(id)
+    clearBlurDrop(b)
+    if (nodes.get(id) === b) nodes.delete(id)
+    b.remove()
+  }
+  const scheduleBlurDrop = (id, b) => {
+    if (!inAccess(b)) {
+      const shouldClear = !syncing && lastFocus === id && !inAccess(document.activeElement)
+      dropNode(id, b)
+      if (shouldClear) action(focus, 0n)
+      return
+    }
+    clearBlurDrop(b)
+    // Keep `b` attached until `focusout` bubbles to `#access` / `#access-overlay` so an
+    // external blur emits `action(focus, 0n)` before detaching; sweep on a macrotask (not a
+    // microtask, which browsers run between `blur` and `focusout` while `activeElement` is
+    // `body`) if a synthetic `blur` fires without a matching `focusout`.
+    const entry = { id, timer: null }
+    pendingBlurDrops.set(b, entry)
+    if (typeof setTimeout === 'function') {
+      entry.timer = setTimeout(() => {
+        entry.timer = null
+        if (destroyed || pendingBlurDrops.get(b) !== entry) return
+        pendingBlurDrops.delete(b)
+        if (!syncing && parked.has(id) && nodes.get(id) === b && !b.isComposing?.() && document.activeElement !== b) {
+          const shouldClear = lastFocus === id && !inAccess(document.activeElement)
+          dropNode(id, b)
+          if (shouldClear) action(focus, 0n)
+        }
+      }, 0)
+    }
+  }
+  const dropParked = (id, b) => {
+    if (blurring === b) {
+      scheduleBlurDrop(id, b)
+      return
+    }
+    const shouldClear = !syncing && lastFocus === id && !inAccess(document.activeElement)
+    dropNode(id, b)
+    if (shouldClear) action(focus, 0n)
+  }
+
+  function insertPreservingFocus(b, host, ref) {
+    const wasFocused = document.activeElement === b
+    let saved = null, savedScroll = null
+    if (wasFocused) {
+      if (typeof b.setSelectionRange === 'function' && b.selectionStart != null && b.selectionEnd != null) {
+        saved = { start: b.selectionStart, end: b.selectionEnd, dir: b.selectionDirection }
+      }
+      if (typeof b.scrollLeft === 'number') savedScroll = b.scrollLeft
+    }
+    b.setReparenting?.(true)
+    try {
+      host.insertBefore(b, ref)
+      if (wasFocused) {
+        b.focus({ preventScroll: true })
+        if (saved) b.setSelectionRange(saved.start, saved.end, saved.dir)
+        if (savedScroll !== null) b.scrollLeft = savedScroll
+      }
+    } finally {
+      b.setReparenting?.(false)
+    }
+  }
+
+  function flushPendingMove(id, b) {
+    const pending = pendingMoves.get(id)
+    if (!pending || destroyed || nodes.get(id) !== b || b.isComposing?.()) return
+    pendingMoves.delete(id)
+    const { host, idx } = pending
+    const ref = host.children[idx] ?? null
+    if (b.parentNode === host && (ref === b || b.nextSibling === ref)) return
+    const prevSyncing = syncing
+    syncing = true
+    try {
+      insertPreservingFocus(b, host, ref === b ? b.nextSibling : ref)
+    } finally {
+      syncing = prevSyncing
+    }
+  }
+
+  function create(id, input) {
+    const b = document.createElement(input ? 'input' : 'button')
+    if (input) {
+      b.syncEditor = bindEditor(
+        b,
+        id,
+        (cid, op, anchor, caret, text, basis) => {
+          if (destroyed || nodes.get(id) !== b) return
+          return commit(cid, op, anchor, caret, text, basis)
+        },
+        () => {
+          if (destroyed || nodes.get(id) !== b) return
+          if (parked.has(id) && !b.isComposing?.() && (document.activeElement !== b || lastFocus !== id)) {
+            dropParked(id, b)
+            return
+          }
+          flushPendingMove(id, b)
+        },
+      )
+      const prevBlur = b.onblur
+      b.onblur = e => {
+        const prevBlurring = blurring
+        blurring = b
+        try {
+          prevBlur?.(e)
+        } finally {
+          blurring = prevBlurring
+        }
+        if (!syncing && parked.has(id) && nodes.get(id) === b && !b.isComposing?.() && !pendingBlurDrops.has(b)) {
+          scheduleBlurDrop(id, b)
+        }
+      }
+    } else b.type = 'button'
+    b.dataset.id = id.toString(16).padStart(16, '0')
+    b.onfocus = () => {
+      if (syncing) return
+      hadExternalBlur = false
+      clearBlurDrop(b)
+      for (const pid of [...parked]) {
+        if (pid === id) continue
+        const pb = nodes.get(pid)
+        if (pb && !pb.isComposing?.()) dropNode(pid, pb)
+      }
+      setClass('pointer-focus', !!(getPointerMode && getPointerMode()))
+      action(focus, id)
+      if (input && !b.readOnly) {
+        const end = encoder.encode(b.value).length
+        commit(id, EDIT_OP.select, end, end, '', b.syncEditor.rev())
+      }
+    }
+    if (!input) b.onclick = () => action(press, id)
+    nodes.set(id, b)
+    return b
+  }
+
+  const onFocusOut = e => {
+    const target = e.target
+    const dropId = target ? clearBlurDrop(target) : undefined
+    if (!syncing && !inAccess(e.relatedTarget) && e.relatedTarget !== access.parentNode) {
+      hadExternalBlur = true
+    }
+    const emitClear = !syncing && !inAccess(e.relatedTarget) && (dropId === undefined || lastFocus === dropId)
+    if (dropId !== undefined && !syncing && parked.has(dropId) && !target.isComposing?.() && nodes.get(dropId) === target) {
+      dropNode(dropId, target)
+    }
+    if (emitClear) action(focus, 0n)
+  }
+  for (const c of containers) c.addEventListener('focusout', onFocusOut)
+
+  const sync = (frame, pointerDown) => {
+    const prevSyncing = syncing
+    syncing = true
+    let clearedParkedFocus = false
+    let restoredFocusId = 0n
+    const active = document.activeElement
+    const prevFocus = lastFocus
+    const nextFocus = frame.focus ?? 0n
+    const surfaceEl = access.parentNode
+    const isSurfaceOwned = node => !!node && (inAccess(node) || (surfaceEl != null && node === surfaceEl))
+    const activeWasOwned = isSurfaceOwned(active)
+    const activeWasInBase = !!(active && access.contains(active))
+    const activeWasInAccess = inAccess(active)
+    const activeComposing = !!(activeWasInAccess && active.isComposing?.())
+    // Capture the active control's ID before control reconciliation drops occluded/removed nodes.
+    let activeId = 0n
+    if (activeWasInAccess) {
+      for (const [id, b] of nodes) {
+        if (b === active) { activeId = id; break }
+      }
+    }
+    if (activeWasOwned) hadExternalBlur = false
+    try {
+      lastFocus = nextFocus
+      const pointerFocus = !!(pointerDown || frame.pointerFocus || (getPointerMode && getPointerMode()))
+      setClass('blood-focus', !!frame.ring && !pointerFocus)
+      if (pointerFocus) setClass('pointer-focus', true)
+      else if (getPointerMode || frame.pointerFocus === false || frame.ring || !frame.focus) setClass('pointer-focus', false)
+      const live = new Set()
+      let baseIx = 0, ovIx = 0
+      for (const c of frame.controls) {
+        live.add(c.id)
+        const isOverlay = !!(c.flags & CTRL_OVERLAY)
+        const host = (isOverlay && accessOverlay) ? accessOverlay : access
+        const idx = host === accessOverlay ? ovIx++ : baseIx++
+        const input = c.role === ROLE.textField
+        let b = nodes.get(c.id)
+        if (b && input !== isInputElement(b)) { dropNode(c.id, b); b = null }
+        b ??= create(c.id, input)
+        if (parked.delete(c.id)) {
+          clearBlurDrop(b)
+          unparkNode(b)
+        }
+        const [x, y, w, h] = c.rect
+        b.style.transform = `translate3d(${x}px,${y}px,0)`
+        b.style.width = `${w}px`
+        b.style.height = `${h}px`
+        const disabled = !!(c.flags & A11Y_FLAG.disabled)
+        if (b.disabled !== disabled) b.disabled = disabled
+        const readOnly = !!(c.flags & A11Y_FLAG.readOnly)
+        if (input) {
+          if (b.readOnly !== readOnly) b.readOnly = readOnly
+        }
+        if (b.ariaLabel !== c.name) b.ariaLabel = c.name
+        if (input) b.syncEditor(c, frame)
+        const isPlainButton = !input && c.role !== ROLE.switch
+        if (isPlainButton && (c.flags & A11Y_FLAG.selectable)) b.ariaPressed = String(!!(c.flags & A11Y_FLAG.selected))
+        else b.removeAttribute('aria-pressed')
+        // Only emit aria-expanded="true" on plain buttons: the 6-bit A11Y_FLAG ABI has no EXPANDABLE
+        // bit, and ARIA 1.2 disallows aria-expanded on textbox/switch (and aria-posinset/aria-setsize
+        // on button/switch/checkbox/textbox; posInSet/setSize stay decoded for Phase 1 set roles).
+        if (isPlainButton && (c.flags & A11Y_FLAG.expanded)) b.setAttribute('aria-expanded', 'true')
+        else b.removeAttribute('aria-expanded')
+        b.removeAttribute('aria-posinset')
+        b.removeAttribute('aria-setsize')
+        const isMixedSwitch = c.role === ROLE.switch && c.value === 'mixed'
+        if (c.role === ROLE.switch) {
+          const wantRole = isMixedSwitch ? 'checkbox' : 'switch'
+          const checked = isMixedSwitch ? 'mixed' : String(!!(c.flags & A11Y_FLAG.checked))
+          if (b.role !== wantRole) b.role = wantRole
+          if (b.ariaChecked !== checked) b.ariaChecked = checked
+        } else if (b.role) {
+          b.removeAttribute('role')
+          b.removeAttribute('aria-checked')
+        }
+        const desc = !input && c.value && c.value !== c.name && !isMixedSwitch ? c.value : ''
+        if (desc) b.setAttribute('aria-description', desc)
+        else b.removeAttribute('aria-description')
+        const ref = host.children[idx] ?? null
+        if (b.parentNode === host && (ref === b || b.nextSibling === ref)) {
+          pendingMoves.delete(c.id)
+        } else if (b.parentNode && typeof host.moveBefore === 'function' && b.isConnected && host.isConnected && (!b.getRootNode || !host.getRootNode || b.getRootNode() === host.getRootNode())) {
+          pendingMoves.delete(c.id)
+          b.setReparenting?.(true)
+          try {
+            host.moveBefore(b, ref === b ? b.nextSibling : ref)
+          } finally {
+            b.setReparenting?.(false)
+          }
+        } else if (b.parentNode && b.isComposing?.()) {
+          pendingMoves.set(c.id, { host, idx })
+        } else {
+          pendingMoves.delete(c.id)
+          insertPreservingFocus(b, host, ref === b ? b.nextSibling : ref)
+        }
+      }
+      for (const [id, b] of nodes) {
+        if (live.has(id)) continue
+        if (isInputElement(b) && frame.focus === id && frame.focusValue === null) {
+          if (!b.readOnly) b.readOnly = true
+          b.cancelComposition?.(false)
+        }
+        const composing = !!b.isComposing?.()
+        if (isEditableTarget(b) && (composing || (document.activeElement === b && frame.focus === id))) {
+          pendingMoves.delete(id)
+          if (!parked.has(id)) {
+            parked.add(id)
+            parkNode(b)
+          }
+          if (frame.focus === id && frame.focusValue !== undefined && frame.focusValue !== null) {
+            if (b.readOnly) b.readOnly = false
+            b.syncEditor({ value: frame.focusValue }, frame)
+          }
+          continue
+        }
+        if (parked.has(id) && !composing && frame.focus === id && !inAccess(document.activeElement)) {
+          clearedParkedFocus = true
+        }
+        dropNode(id, b)
+      }
+      const activeStillComposing = !!(activeWasInAccess && active.isComposing?.())
+      const wantModal = !!(frame.modal && accessOverlay)
+      let modalJustOpened = false
+      let modalRestoreTarget = null
+      let modalRestoreId = 0n
+      if (wantModal && !modalOpen) {
+        modalOpen = true
+        modalJustOpened = true
+        prevAccessInert = !!access.inert
+        prevAccessAriaHidden = access.getAttribute?.('aria-hidden') ?? null
+        prevOverlayRole = accessOverlay.getAttribute?.('role') ?? null
+        prevOverlayAriaModal = accessOverlay.getAttribute?.('aria-modal') ?? null
+        prevOverlayTabIndex = accessOverlay.getAttribute?.('tabindex') ?? null
+        prevOverlayAriaLabel = accessOverlay.getAttribute?.('aria-label') ?? null
+        modalReturnId = 0n
+        modalReturnEl = null
+        if (active && (activeWasInBase || (surfaceEl != null && active === surfaceEl))) {
+          modalReturnEl = active
+          modalReturnId = activeId
+        } else if (activeWasInAccess) {
+          modalReturnEl = surfaceEl ?? null
+        }
+        access.inert = true
+        access.setAttribute?.('aria-hidden', 'true')
+        accessOverlay.setAttribute?.('role', 'dialog')
+        accessOverlay.setAttribute?.('aria-modal', 'true')
+        if (prevOverlayAriaLabel === null && accessOverlay.getAttribute?.('aria-labelledby') == null) {
+          accessOverlay.setAttribute?.('aria-label', 'Dialog')
+        }
+      } else if (!wantModal && modalOpen) {
+        restoreModalAttrs()
+        const savedId = modalReturnId
+        const savedEl = modalReturnEl
+        modalReturnId = 0n
+        modalReturnEl = null
+        const body = typeof document !== 'undefined' ? document.body : null
+        const docEl = typeof document !== 'undefined' ? document.documentElement : null
+        const canRestore = !activeStillComposing && (
+          activeWasOwned || (lastSyncOwned && !hadExternalBlur && (active == null || active === body || active === docEl))
+        )
+        if (canRestore && (nextFocus === 0n || nextFocus === savedId)) {
+          const byId = savedId !== 0n && !parked.has(savedId) ? nodes.get(savedId) ?? null : null
+          let cand = savedId !== 0n ? byId : savedEl
+          if (!cand || cand.dataset?.offscreen === '1' || cand.disabled || cand.isConnected === false || !isSurfaceOwned(cand)) {
+            cand = surfaceEl ?? null
+          }
+          if (cand && typeof cand.focus === 'function') {
+            modalRestoreTarget = cand
+            if (byId && cand === byId) modalRestoreId = savedId
+          }
+        }
+      }
+
+      const focusMoved = nextFocus !== prevFocus
+      if (focusMoved) syncedFocus = 0n
+      const target = nextFocus !== 0n && !parked.has(nextFocus) ? nodes.get(nextFocus) ?? null : null
+      const targetUsable = !!(target && !target.disabled && (!modalOpen || !access.contains(target)))
+      const effectiveComposing = activeStillComposing && !(modalOpen && activeWasInBase)
+      const focusDom = el => {
+        if (!el || typeof el.focus !== 'function') return
+        el.setReparenting?.(true)
+        try {
+          el.focus({ preventScroll: true })
+        } finally {
+          el.setReparenting?.(false)
+        }
+      }
+      const focusOverlayFallback = () => {
+        if (!accessOverlay) return
+        const firstOv = [...(accessOverlay.children ?? [])].find(ch => !ch.disabled && !ch.dataset?.offscreen && typeof ch.focus === 'function')
+        if (firstOv) {
+          if (document.activeElement !== firstOv) focusDom(firstOv)
+          for (const [id, b] of nodes) {
+            if (b === firstOv) { syncedFocus = id; if (nextFocus !== id) restoredFocusId = id; break }
+          }
+        } else if (typeof accessOverlay.focus === 'function') {
+          if (prevOverlayTabIndex === null) accessOverlay.setAttribute?.('tabindex', '-1')
+          if (document.activeElement !== accessOverlay) focusDom(accessOverlay)
+        } else if (surfaceEl && document.activeElement !== surfaceEl) {
+          focusDom(surfaceEl)
+        }
+      }
+      if (pointerDown) {
+        if (targetUsable) {
+          target.focus({ preventScroll: true })
+          syncedFocus = nextFocus
+        } else if (modalJustOpened && activeWasInBase) {
+          focusOverlayFallback()
+        }
+      } else if (!effectiveComposing) {
+        if (targetUsable && syncedFocus !== nextFocus && activeWasOwned) {
+          if (document.activeElement !== target) focusDom(target)
+          syncedFocus = nextFocus
+        } else if (targetUsable && document.activeElement === target) {
+          syncedFocus = nextFocus
+        } else if (modalJustOpened && activeWasOwned && (!accessOverlay.contains(active) || active.isConnected === false)) {
+          focusOverlayFallback()
+        } else if (modalRestoreTarget && document.activeElement !== modalRestoreTarget) {
+          focusDom(modalRestoreTarget)
+          if (modalRestoreId !== 0n) {
+            syncedFocus = modalRestoreId
+            if (nextFocus === 0n) restoredFocusId = modalRestoreId
+          }
+        } else if (focusMoved && nextFocus === 0n && activeWasInAccess) {
+          if (modalOpen) focusOverlayFallback()
+          else if (surfaceEl && typeof surfaceEl.focus === 'function') focusDom(surfaceEl)
+          else active.blur?.()
+        } else if (modalOpen && activeWasOwned && (!accessOverlay.contains(document.activeElement) || document.activeElement?.isConnected === false)) {
+          focusOverlayFallback()
+        }
+      }
+      lastSyncOwned = isSurfaceOwned(document.activeElement)
+    } finally {
+      syncing = prevSyncing
+    }
+    if (clearedParkedFocus && !destroyed && !syncing) action(focus, 0n)
+    else if (restoredFocusId !== 0n && !destroyed && !syncing) action(focus, restoredFocusId)
+  }
+  sync.destroy = () => {
+    destroyed = true
+    restoreModalAttrs()
+    lastSyncOwned = false
+    hadExternalBlur = false
+    modalReturnId = 0n
+    modalReturnEl = null
+    for (const c of containers) c.removeEventListener('focusout', onFocusOut)
+    for (const b of [...pendingBlurDrops.keys()]) clearBlurDrop(b)
+    for (const id of [...parked]) nodes.get(id)?.remove()
+    parked.clear()
+    pendingMoves.clear()
+    nodes.clear()
+  }
+  return sync
+}
+
+function showError(message) {
+  const errEl = document.getElementById('error')
+  if (!errEl) return
+  errEl.hidden = false
+  errEl.textContent = message
+}
+
+function fail(err) {
+  showError(err?.message ?? String(err))
+}
+
+export async function start(opts = {}) {
+  const surface = el('surface'), access = el('access'), back = el('back'), labelsEl = el('labels')
+  const missing = [
+    ['#surface', surface],
+    ['#access', access],
+    ['#back', back],
+    ['#labels', labelsEl],
+  ].filter(([, node]) => !node).map(([id]) => id)
+  if (missing.length) {
+    throw Error(`Missing required surface element: ${missing.join(', ')}`)
+  }
+  const captureScroll = opts?.captureScroll !== undefined
+    ? !!opts.captureScroll : surface.dataset.captureScroll === 'true'
+  const fixedHeight = surface.dataset.height && surface.dataset.height !== 'auto'
+    ? posFinite(Number(surface.dataset.height)) : 0
+  if (fixedHeight > 0) surface.style.height = `${fixedHeight}px`
+  const ink = labelsEl.getContext('2d')
+  const { overlayBack, overlayLabels, accessOverlay, createdIds: createdOverlayIds } = ensureOverlayCanvases(surface, access)
+  const overlayInk = overlayLabels.getContext('2d')
+
+  let startupLoss = null
+  let runtimeReady = false
+  const onDeviceLost = err => {
+    if (!runtimeReady) {
+      startupLoss ??= err
+      return
+    }
+    failRuntime(err, true)
+  }
+  const [wasmRes, renRes] = await Promise.allSettled([
+    load('surface.wasm').then(r => r.arrayBuffer()),
+    renderer(back, onDeviceLost, overlayBack),
+  ])
+  let destroyRenderer = renRes.status === 'fulfilled' ? (renRes.value[2] ?? (() => {})) : () => {}
+  if (wasmRes.status === 'rejected') { destroyRenderer(); throw wasmRes.reason }
+  if (renRes.status === 'rejected') { throw renRes.reason }
+  if (startupLoss) { destroyRenderer(); throw startupLoss }
+  const bytes = wasmRes.value
+  const [kind, draw] = renRes.value
+  let ui
+  let width = 0, height = fixedHeight || posFinite(surface.clientHeight) || 134
+  let scale = 1, sendSeq = 0, raf = 0, timer = 0, pointer = null, pointerCaptured = false
+  let detachWindowPointer = null, observer = null, sync = null, tornDown = false
+  let lastInputWasPointer = false, lastFrame = null, lastStepNow = 0, lastInterleaved = false
+  let draining = false, dragDepth = 0
+  const cleanups = []
+
+  try {
+    ui = await openWindow(bytes, posFinite(surface.clientWidth), height, matchMedia('(prefers-reduced-motion: reduce)').matches)
+  } catch (err) {
+    destroyRenderer()
+    throw err
+  }
+  if (startupLoss) {
+    destroyRenderer()
+    try { ui?.close() } catch {}
+    throw startupLoss
+  }
+  runtimeReady = true
+
+  function clearSchedule() {
+    if (raf) { cancelAnimationFrame(raf); raf = 0 }
+    if (timer) { clearTimeout(timer); timer = 0 }
+  }
+
+  function paint(frame) {
+    lastInterleaved = !!draw(frame, width, height, scale, { baseInk: ink, overlayInk, showShapes: true, showLabels: true })
+  }
+
+  function releasePointer() {
+    if (detachWindowPointer) {
+      const detach = detachWindowPointer
+      detachWindowPointer = null
+      detach()
+    }
+    if (pointer === null) return
+    const id = pointer
+    const wasCaptured = pointerCaptured
+    pointer = null
+    pointerCaptured = false
+    if (!wasCaptured || typeof surface.releasePointerCapture !== 'function') return
+    try {
+      if (typeof surface.hasPointerCapture !== 'function' || surface.hasPointerCapture(id)) {
+        surface.releasePointerCapture(id)
+      }
+    } catch {}
+  }
+
+  function teardown() {
+    if (tornDown) return
+    tornDown = true
+    lastFrame = null
+    lastInterleaved = false
+    releasePointer()
+    observer?.disconnect()
+    clearSchedule()
+    sync?.destroy()
+    while (cleanups.length) cleanups.pop()()
+    destroyRenderer()
+    while (access.firstChild) access.firstChild.remove()
+    while (accessOverlay.firstChild) accessOverlay.firstChild.remove()
+    for (const id of createdOverlayIds) el(id)?.remove()
+    try { ui?.close() } catch {}
+  }
+
+  function failRuntime(err, forceTeardown = false) {
+    lastFrame = null
+    lastInterleaved = false
+    if (forceTeardown || ui?.dead) teardown()
+    else clearSchedule()
+    fail(err)
+  }
+
+  function handleOpError(err) {
+    if (!err) return
+    if (ui && ui.dead) failRuntime(err, true)
+    else showError(err?.message ?? String(err))
+  }
+
+  function send(type = 0, mods = 0, a = 0, b = 0, now = performance.now()) {
+    if (tornDown || ui.dead) return null
+    const mySeq = ++sendSeq
+    let frame
+    lastFrame = null
+    lastInterleaved = false
+    try {
+      if (type === ev.key) lastInputWasPointer = false
+      lastStepNow = now
+      frame = ui.step(now, type, mods, a, b)
+      if (frame.quit) {
+        teardown()
+        return null
+      }
+      lastFrame = frame
+      frame.pointerFocus = lastInputWasPointer
+      paint(frame)
+      sync(frame, type === ev.down)
+      document.documentElement.classList.toggle('theme-light', !ui.isDarkTheme())
+    } catch (err) {
+      failRuntime(err, sendSeq === 1)
+      return null
+    }
+    if (tornDown || ui.dead) return null
+    if (sendSeq !== mySeq) return lastFrame
+    clearSchedule()
+    if (frame.wakeup.kind === 'now') {
+      raf = requestAnimationFrame(() => { raf = 0; send() })
+    } else if (frame.wakeup.kind === 'at') {
+      const waitMs = clampTimeoutMs(frame.wakeup.deadline - performance.now())
+      timer = setTimeout(() => { timer = 0; send() }, waitMs)
+    }
+    drainPendingActions()
+    return frame
+  }
+
+  function repaintIfInterleaved() {
+    if (!lastInterleaved || !lastFrame || tornDown || ui.dead || !(width > 0 && height > 0)) return
+    try {
+      paint(lastFrame)
+    } catch (err) {
+      failRuntime(err)
+    }
+  }
+
+  // Reuses the same timestamp for the preceding `EV.move` and `EV.scroll` so `route_event_tick`
+  // never injects a `Tick` between them; an unconsumed scroll leaves `FrameBuffers` untouched.
+  function dispatchScroll(movePt, sx, sy) {
+    const now = movePt ? performance.now() : lastStepNow
+    if (movePt && !send(ev.move, 0, movePt[0], movePt[1], now)) return false
+    if (tornDown || ui.dead) return false
+    const before = !captureScroll && lastFrame ? frameDigest(lastFrame) : null
+    const after = send(ev.scroll, 0, sx, sy, now)
+    if (!after) return false
+    return captureScroll || (before !== null && frameDigest(after) !== before)
+  }
+
+  function resize() {
+    if (tornDown || ui.dead) return
+    const nextW = posFinite(surface.clientWidth)
+    const nextH = fixedHeight || posFinite(surface.clientHeight)
+    const rawDpr = typeof devicePixelRatio === 'number' ? posFinite(devicePixelRatio) : 0
+    const nextS = Math.min(rawDpr || 1, 3)
+    if (!nextW || !nextH || (nextW === width && nextH === height && nextS === scale)) return
+    width = nextW
+    height = nextH
+    scale = nextS
+    for (const canvas of surface.querySelectorAll('canvas')) {
+      canvas.width = Math.round(width * scale)
+      canvas.height = Math.round(height * scale)
+    }
+    send(ev.resize, 0, Math.round(width * 16), Math.round(height * 16))
+  }
+
+  function readPoint(e) {
+    const box = surface.getBoundingClientRect()
+    const bw = posFinite(box?.width)
+    const bh = posFinite(box?.height)
+    if (!bw || !bh) return null
+    const x = Math.round(16 * (e.clientX - box.left) * width / bw)
+    const y = Math.round(16 * (e.clientY - box.top) * height / bh)
+    return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null
+  }
+
+  function point(type, e) {
+    const pt = readPoint(e)
+    if (!pt) return false
+    send(type, 0, pt[0], pt[1])
+    return true
+  }
+
+  function clearPointerFocus() {
+    lastInputWasPointer = false
+    access.classList.remove('pointer-focus')
+    accessOverlay.classList.remove('pointer-focus')
+  }
+
+  async function copySelectionToClipboard() {
+    if (tornDown || ui.dead) return
+    let bytes
+    try {
+      bytes = ui.copySelectionTsv()
+    } catch (err) {
+      handleOpError(err)
+      return
+    }
+    if (!bytes) return
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+        showError('Panoya erişim bu ortamda kullanılamıyor.')
+        return
+      }
+      await navigator.clipboard.writeText(decoder.decode(bytes))
+    } catch (err) {
+      showError(`Panoya kopyalanamadı: ${err?.message ?? String(err)}`)
+    }
+  }
+
+  async function pasteClipboardToSheet() {
+    if (tornDown || ui.dead) return
+    if (!ui.hasExport('sheet_paste_tsv')) return
+    let text
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+        showError('Panoya erişim bu ortamda kullanılamıyor.')
+        return
+      }
+      text = await navigator.clipboard.readText()
+    } catch (err) {
+      showError(`Panodan okunamadı: ${err?.message ?? String(err)}`)
+      return
+    }
+    if (tornDown || ui.dead || typeof text !== 'string') return
+    if (text.length === 0) return
+    try {
+      ui.pasteTsv(encoder.encode(text))
+    } catch (err) {
+      handleOpError(err)
+      return
+    }
+    send()
+  }
+
+  function saveCsv() {
+    if (tornDown || ui.dead) return
+    let bytes
+    try {
+      bytes = ui.exportCsv()
+    } catch (err) {
+      handleOpError(err)
+      return
+    }
+    if (!bytes) return
+    let name = ''
+    try {
+      name = ui.activeName()
+    } catch (err) {
+      handleOpError(err)
+      return
+    }
+    let fileName = String(name || 'bloodsheet').trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/^\.+/, '')
+    if (!fileName) fileName = 'bloodsheet'
+    if (!/\.csv$/i.test(fileName)) fileName += '.csv'
+    const blob = new Blob([bytes], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = fileName
+    a.rel = 'noopener'
+    a.style.display = 'none'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1500)
+  }
+
+  async function importFile(file) {
+    if (!file || tornDown || ui.dead) return
+    if (!ui.hasExport('sheet_import_csv')) {
+      showError('Bu derleme CSV içe aktarmayı desteklemiyor.')
+      return
+    }
+    let bytes
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer())
+    } catch (err) {
+      showError(`Dosya okunamadı: ${err?.message ?? String(err)}`)
+      return
+    }
+    if (tornDown || ui.dead) return
+    try {
+      ui.importCsv(bytes)
+    } catch (err) {
+      handleOpError(err)
+      return
+    }
+    send()
+  }
+
+  function openCsvPicker() {
+    const input = el('csv-file-input')
+    if (!input) return
+    input.value = ''
+    input.click()
+  }
+
+  function drainPendingActions() {
+    if (draining || tornDown || ui.dead) return
+    if (!ui.hasExport('sheet_take_pending_action')) return
+    draining = true
+    try {
+      for (let i = 0; i < 16; i++) {
+        let action
+        try {
+          action = ui.takePendingAction()
+        } catch (err) {
+          handleOpError(err)
+          break
+        }
+        if (!action) break
+        if (action === 1) openCsvPicker()
+        else if (action === 2) saveCsv()
+        else if (action === 3) void copySelectionToClipboard()
+        else if (action === 4) void pasteClipboardToSheet()
+      }
+    } finally {
+      draining = false
+    }
+  }
+
+  const isRootTarget = node => !node || node === window || node === document
+    || (document.body != null && node === document.body)
+    || (document.documentElement != null && node === document.documentElement)
+  const inSurface = node => !!node && typeof node.nodeType === 'number'
+    && (node === surface || surface.contains(node) || access.contains(node) || accessOverlay.contains(node))
+  const isSheetInput = node => isInputElement(node) && !node.hidden && node.id !== 'csv-file-input'
+  const modsFor = e => ((e.ctrlKey || e.metaKey) ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0)
+
+  function onWindowKeyDown(e) {
+    if (tornDown || ui.dead) return
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
+    const active = document.activeElement
+    const inInput = isSheetInput(e.target) || isSheetInput(active)
+    const mods = modsFor(e)
+    if (inInput) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        clearPointerFocus()
+        send(ev.key, mods, 27)
+        surface.focus?.({ preventScroll: true })
+        return
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        clearPointerFocus()
+        send(ev.key, mods, 13)
+        surface.focus?.({ preventScroll: true })
+        return
+      }
+      return
+    }
+    const activeOk = !active || active === document.body || active === document.documentElement || inSurface(active)
+    const targetOk = inSurface(e.target) || isRootTarget(e.target)
+    if (!activeOk || !targetOk) return
+
+    const primary = e.ctrlKey || e.metaKey
+    const keyName = typeof e.key === 'string' ? e.key : ''
+    const lower = keyName.length === 1 ? keyName.toLowerCase() : ''
+    if (primary && !e.altKey && !e.shiftKey && lower === 'c') {
+      e.preventDefault()
+      clearPointerFocus()
+      if (!e.repeat) void copySelectionToClipboard()
+      return
+    }
+    if (primary && !e.altKey && !e.shiftKey && lower === 'v') {
+      e.preventDefault()
+      clearPointerFocus()
+      if (!e.repeat) void pasteClipboardToSheet()
+      return
+    }
+
+    let code = KEY_CODES[keyName]
+    if (code === undefined && e.code === 'Space') code = 32
+    if (code !== undefined) {
+      e.preventDefault()
+      clearPointerFocus()
+      send(ev.key, mods, code)
+      return
+    }
+    if (keyName.length > 0 && [...keyName].length === 1) {
+      e.preventDefault()
+      clearPointerFocus()
+      const cp = primary ? keyName.toLowerCase().codePointAt(0) : keyName.codePointAt(0)
+      send(ev.key, mods, cp)
+    }
+  }
+
+  const listen = (target, type, fn, opts) => {
+    if (!target) return
+    target.addEventListener(type, fn, opts)
+    cleanups.push(() => target.removeEventListener(type, fn, opts))
+  }
+
+  try {
+    const hasTabIndex = (typeof surface.getAttribute === 'function'
+      ? surface.getAttribute('tabindex')
+      : surface.attrs?.tabindex) != null
+    const addAttrOnce = (node, name, val) => {
+      const had = (typeof node.getAttribute === 'function' ? node.getAttribute(name) : node.attrs?.[name]) != null
+      if (!had && typeof node.setAttribute === 'function') {
+        node.setAttribute(name, val)
+        cleanups.push(() => node.removeAttribute?.(name))
+      }
+    }
+    if (!hasTabIndex && typeof surface.setAttribute === 'function') {
+      surface.setAttribute('tabindex', '-1')
+      cleanups.push(() => surface.removeAttribute?.('tabindex'))
+    }
+    addAttrOnce(back, 'aria-hidden', 'true')
+    addAttrOnce(labelsEl, 'aria-hidden', 'true')
+    for (const c of [access, accessOverlay]) {
+      addAttrOnce(c, 'translate', 'no')
+      if (c.classList && !c.classList.contains('notranslate')) {
+        c.classList.add('notranslate')
+        cleanups.push(() => c.classList.remove('notranslate'))
+      }
+    }
+
+    sync = semantics(access, accessOverlay, send, (id, op, anchor, caret, text, basis) => {
+      if (tornDown || ui.dead) return false
+      lastFrame = null
+      lastInterleaved = false
+      try {
+        const ok = ui.edit(performance.now(), id, op, anchor, caret, text, basis)
+        send()
+        drainPendingActions()
+        return ok
+      } catch (err) {
+        failRuntime(err)
+        return false
+      }
+    }, () => lastInputWasPointer)
+
+    const onPointerUp = e => {
+      if (pointer === null || pointer !== e.pointerId) return
+      releasePointer()
+      if (!point(ev.up, e)) send(ev.cancel)
+    }
+    const onPointerCancel = e => {
+      if (pointer === null || pointer !== e.pointerId) return
+      releasePointer()
+      send(ev.cancel)
+    }
+    listen(surface, 'pointerdown', e => {
+      if (tornDown) return
+      lastInputWasPointer = true
+      access.classList.add('pointer-focus')
+      accessOverlay.classList.add('pointer-focus')
+      if (pointer !== null || e.button !== 0 || !e.isPrimary) return
+      if (isInputElement(e.target)) {
+        if (point(ev.down, e)) send(ev.cancel)
+        return
+      }
+      e.preventDefault()
+      const pt = readPoint(e)
+      if (!pt) return
+      let captured = false
+      if (typeof surface.setPointerCapture === 'function') {
+        try {
+          surface.setPointerCapture(e.pointerId)
+          captured = true
+        } catch {}
+      }
+      pointer = e.pointerId
+      pointerCaptured = captured
+      if (!captured) {
+        const capture = { capture: true }
+        window.addEventListener('pointerup', onPointerUp, capture)
+        window.addEventListener('pointercancel', onPointerCancel, capture)
+        detachWindowPointer = () => {
+          window.removeEventListener('pointerup', onPointerUp, capture)
+          window.removeEventListener('pointercancel', onPointerCancel, capture)
+        }
+      }
+      const frame = send(ev.down, 0, pt[0], pt[1])
+      if (frame && !tornDown && !access.contains(e.target) && !accessOverlay.contains(e.target)
+          && (!frame.focus || (!access.contains(document.activeElement) && !accessOverlay.contains(document.activeElement)))
+          && document.activeElement !== surface) {
+        surface.focus?.({ preventScroll: true })
+      }
+    })
+    listen(surface, 'pointermove', e => {
+      if (isInputElement(e.target)) return
+      if (e.isPrimary && (pointer === null || e.pointerId === pointer)) point(ev.move, e)
+    })
+    listen(surface, 'pointerup', onPointerUp)
+    listen(surface, 'pointerleave', () => { if (pointer === null) send(ev.move, 0, -16, -16) })
+    listen(surface, 'lostpointercapture', onPointerCancel)
+    listen(surface, 'pointercancel', onPointerCancel)
+    listen(surface, 'wheel', e => {
+      if (tornDown || ui.dead || e.defaultPrevented || e.ctrlKey || e.metaKey) return
+      if (!Number.isFinite(e.deltaX) || !Number.isFinite(e.deltaY)) return
+      const mult = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? (height || 600) : 1
+      // EV_SCROLL uses content-motion sign (+a content right, +b content down); DOM wheel is viewport-offset.
+      const dx = -e.deltaX * mult
+      const dy = -e.deltaY * mult
+      if (!Number.isFinite(dx) || !Number.isFinite(dy)) return
+      const sx = clampI32(dx * 16)
+      const sy = clampI32(dy * 16)
+      if ((dx === 0 && dy === 0) || (sx === 0 && sy === 0)) return
+      if (dispatchScroll(readPoint(e), sx, sy)) e.preventDefault()
+    }, { passive: false })
+
+    listen(window, 'keydown', onWindowKeyDown)
+    listen(window, 'blur', () => { releasePointer(); send(ev.cancel) })
+
+    const fileInput = el('csv-file-input')
+    listen(fileInput, 'change', () => {
+      if (!fileInput) return
+      const file = fileInput.files && fileInput.files[0]
+      fileInput.value = ''
+      if (file) void importFile(file)
+    })
+
+    const dropOverlay = el('drop-overlay')
+    const setDropVisible = on => { if (dropOverlay) dropOverlay.hidden = !on }
+    const hasFiles = e => {
+      const dt = e.dataTransfer
+      if (!dt) return false
+      if (dt.files && dt.files.length > 0) return true
+      const types = dt.types
+      if (types) {
+        for (let i = 0; i < types.length; i++) {
+          if (types[i] === 'Files') return true
+        }
+      }
+      return false
+    }
+    listen(window, 'dragenter', e => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      dragDepth++
+      setDropVisible(true)
+    })
+    listen(window, 'dragover', e => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+      setDropVisible(true)
+    })
+    listen(window, 'dragleave', e => {
+      if (!hasFiles(e)) return
+      dragDepth = Math.max(0, dragDepth - 1)
+      if (dragDepth === 0 || e.relatedTarget == null) {
+        dragDepth = 0
+        setDropVisible(false)
+      }
+    })
+    listen(window, 'drop', e => {
+      if (!hasFiles(e) && !(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0)) return
+      e.preventDefault()
+      dragDepth = 0
+      setDropVisible(false)
+      const files = e.dataTransfer && e.dataTransfer.files
+      if (files && files.length > 0) void importFile(files[0])
+    })
+
+    observer = new ResizeObserver(resize)
+    observer.observe(surface)
+    listen(window, 'resize', resize)
+    listen(window, 'pagehide', e => {
+      if (e.persisted) return
+      teardown()
+    })
+    resize()
+  } catch (err) {
+    teardown()
+    throw err
+  }
+}
+
+function registerServiceWorker() {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
+  const register = () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {})
+  }
+  if (document.readyState === 'complete') register()
+  else window.addEventListener('load', register, { once: true })
+}
+
+if (typeof document !== 'undefined' && document.getElementById('surface')) {
+  start().catch(fail)
+  registerServiceWorker()
+}

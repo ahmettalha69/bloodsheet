@@ -1,0 +1,102 @@
+namespace web
+
+pub const ACTION_NONE: u32 = 0u32
+pub const ACTION_OPEN_CSV: u32 = 1u32
+pub const ACTION_SAVE_CSV: u32 = 2u32
+pub const ACTION_COPY_TSV: u32 = 3u32
+pub const ACTION_PASTE_TSV: u32 = 4u32
+
+pub const DEFAULT_VIS_ROWS: u32 = 24u32
+pub const DEFAULT_VIS_COLS: u32 = 10u32
+pub const MAX_VIS_ROWS: u32 = 34u32
+pub const MAX_VIS_COLS: u32 = 16u32
+
+pub const ROW_HEADER_W: f32 = 52.0
+pub const CELL_W: f32 = 112.0
+pub const CELL_H: f32 = 26.0
+pub const HEADER_H: f32 = 26.0
+pub const TOOLBAR_H: f32 = 44.0
+pub const FORMULA_H: f32 = 36.0
+pub const FOOTER_H: f32 = 34.0
+
+pub enum Msg {
+    SelectCell { row: u32, col: u32 },
+    ExtendCell { row: u32, col: u32 },
+    MoveCursor { dr: i32, dc: i32, extend: bool },
+    PageMove { dir: i32 },
+    ScrollBy { dr: i32, dc: i32 },
+    JumpHome,
+    JumpEnd,
+    FormulaChange { change: ui.FieldChange },
+    CommitFormula,
+    CancelFormula,
+    FocusFormula,
+    ClearSelection,
+    Undo,
+    Redo,
+    SortCol { ascending: bool },
+    InsertRow,
+    DeleteRow,
+    SelectSheet { idx: u64 },
+    AddSheet,
+    LoadSample,
+    NewBlank,
+    ToggleTheme,
+    RequestOpenCsv,
+    RequestSaveCsv,
+    RequestCopyTsv,
+    RequestPasteTsv,
+}
+
+pub struct AppModel {
+    pub wb: core.Workbook
+    pub active: core.CellCoord = core.CellCoord { row: 0u32, col: 0u32 }
+    pub anchor: core.CellCoord = core.CellCoord { row: 0u32, col: 0u32 }
+    pub scroll_row: u32 = 0u32
+    pub scroll_col: u32 = 0u32
+    pub vis_rows: u32 = DEFAULT_VIS_ROWS
+    pub vis_cols: u32 = DEFAULT_VIS_COLS
+    pub formula_field: ui.TextField = ui.TextField {}
+    pub formula_dirty: bool = false
+    pub dark_theme: bool = true
+    pub status_msg: str = "Yerel · Çevrimdışı · 0 dış istek"
+    pub pending_action: u32 = ACTION_NONE
+    pub export_cache: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub tsv_cache: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub name_cache: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn AppModel.new() -> AppModel {
+    let wb = core.Workbook.with_sample_data()
+    let field = ui.TextField {}
+    let first_raw = wb.get_raw(0u64, core.CellCoord.new(0u32, 0u32))
+    field.set(first_raw)
+    AppModel {
+        wb,
+        active: core.CellCoord.new(0u32, 0u32),
+        anchor: core.CellCoord.new(0u32, 0u32),
+        formula_field: field,
+    }
+}
+
+pub fn AppModel.selection_range(s: AppModel) -> core.CellRange {
+    core.CellRange { start: s.anchor, end: s.active }.normalized()
+}
+
+pub fn calc_visible_dims(vw: f32, vh: f32) -> (u32, u32) {
+    let grid_w = vw - ROW_HEADER_W
+    let grid_h = vh - TOOLBAR_H - FORMULA_H - FOOTER_H - HEADER_H
+    let cols_raw: u32 = if grid_w > CELL_W {
+        std.f64.ceil((grid_w / CELL_W).to_f64()).to_u32()
+    } else {
+        4u32
+    }
+    let rows_raw: u32 = if grid_h > CELL_H {
+        std.f64.floor((grid_h / CELL_H).to_f64()).to_u32()
+    } else {
+        8u32
+    }
+    let cols = if cols_raw < 4u32 { 4u32 } else if cols_raw > MAX_VIS_COLS { MAX_VIS_COLS } else { cols_raw }
+    let rows = if rows_raw < 6u32 { 6u32 } else if rows_raw > MAX_VIS_ROWS { MAX_VIS_ROWS } else { rows_raw }
+    (rows, cols)
+}

@@ -1,0 +1,186 @@
+namespace io
+
+pub const MAX_IMPORT_ROWS: u32 = 200_000u32
+pub const MAX_IMPORT_COLS: u32 = 1_024u32
+
+@derive(Copy, Eq, Show)
+pub struct CsvExportOptions {
+    pub delimiter: u8 = ','
+    pub sanitize_formulas: bool = false
+    pub export_formulas: bool = true
+}
+
+@derive(Copy, Eq, Show)
+pub struct CsvImportStats {
+    pub rows: u32
+    pub cols: u32
+    pub delimiter: u8
+}
+
+@derive(Copy, Eq, Show)
+pub enum IoCodecError {
+    InvalidCsv,
+    InvalidUtf8,
+}
+
+/// Detects the most likely delimiter (`,`, `;`, or `\t`) from the first non-empty lines outside quotes.
+pub fn detect_delimiter(data: [u8]) -> u8 {
+    let start = csv.bom_len(data)
+    let n = data.len()
+    let i = start
+    let in_quote = false
+    let lines_seen: u64 = 0u64
+    let commas: u64 = 0u64
+    let semis: u64 = 0u64
+    let tabs: u64 = 0u64
+
+    while i < n && lines_seen < 5u64 && (i - start) < 4096u64 {
+        let b = data[i]
+        if b == 34u8 {
+            if in_quote && i + 1u64 < n && data[i + 1u64] == 34u8 {
+                i += 2u64
+                continue
+            }
+            in_quote = !in_quote
+        } else if !in_quote {
+            if b == 44u8 { commas += 1u64 }
+            else if b == 59u8 { semis += 1u64 }
+            else if b == 9u8 { tabs += 1u64 }
+            else if b == 10u8 { lines_seen += 1u64 }
+        }
+        i += 1u64
+    }
+
+    if tabs > commas && tabs >= semis && tabs > 0u64 {
+        9u8
+    } else if semis > commas && semis > 0u64 {
+        59u8
+    } else {
+        44u8
+    }
+}
+
+priv fn bytes_to_str_lossy(raw: [u8]) -> str {
+    try {
+        std.text.from_utf8_slice(raw)?
+    } catch {
+        std.Malformed { .. } => {
+            let out = std.bytes.Bytes.with_capacity(raw.len())
+            for b in raw {
+                if b < 128u8 {
+                    out.push_byte(b)
+                } else {
+                    out.push_byte(63u8)
+                }
+            }
+            out.to_str() ?? ""
+        }
+    }
+}
+
+/// Imports CSV/TSV bytes into `wb`'s `sheet_idx` (replacing existing cells in that sheet).
+/// Automatically strips UTF-8 BOM and detects `,`, `;` (Turkish Excel), or `\t`.
+pub fn import_csv_bytes(mut wb: core.Workbook, sheet_idx: u64, data: [u8]) -> CsvImportStats fails { IoCodecError } {
+    if sheet_idx >= wb.sheets.len() {
+        return CsvImportStats { rows: 0u32, cols: 0u32, delimiter: 44u8 }
+    }
+    let delim = detect_delimiter(data)
+    let start = csv.bom_len(data)
+    let opts = csv.Options { delimiter: delim, quote: 34u8, strict_quotes: false }
+    let cur = csv.Cursor.new(start, 1u64)
+    let rec = csv.OwnedRecord.new()
+
+    wb.sheets[sheet_idx].cells.clear()
+    wb.sheets[sheet_idx].max_row = 0u32
+    wb.sheets[sheet_idx].max_col = 0u32
+    wb.undo_stack.clear()
+    wb.redo_stack.clear()
+
+    let row_idx: u32 = 0u32
+    let max_cols: u32 = 0u32
+    let batch: Vec<(core.CellCoord, str)> = []
+
+    while row_idx < MAX_IMPORT_ROWS {
+        let step = try { cur.next_record(data, opts, mut rec)? } catch { _ => fail IoCodecError.InvalidCsv }
+        let .Some(_row) = step else { break }
+        let nfields = rec.len()
+        if nfields > 0u64 {
+            let col_idx: u32 = 0u32
+            while col_idx.to_u64() < nfields && col_idx < MAX_IMPORT_COLS {
+                let field_bytes = rec.field(col_idx.to_u64())
+                if field_bytes.len() > 0u64 {
+                    let text = bytes_to_str_lossy(field_bytes)
+                    batch.push((core.CellCoord.new(row_idx, col_idx), move text))
+                }
+                col_idx += 1u32
+            }
+            if col_idx > max_cols {
+                max_cols = col_idx
+            }
+        }
+        row_idx += 1u32
+    }
+
+    if batch.len() > 0u64 {
+        wb.set_cells_batch(sheet_idx, batch.view_of())
+        wb.undo_stack.clear()
+        wb.redo_stack.clear()
+    }
+    wb.rebuild_graph_and_recalc()
+
+    CsvImportStats { rows: row_idx, cols: max_cols, delimiter: delim }
+}
+
+priv fn needs_formula_guard(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let b = s.byte(0u64)
+    b == 61u8 || b == 43u8 || b == 45u8 || b == 64u8 || b == 9u8 || b == 13u8
+}
+
+/// Serializes `sheet_idx` of `wb` into RFC-4180 CSV/TSV UTF-8 bytes.
+pub fn export_csv_bytes(wb: core.Workbook, sheet_idx: u64, export_opts: CsvExportOptions) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if sheet_idx >= wb.sheets.len() {
+        return out
+    }
+    let (max_row, max_col) = wb.sheet_bounds(sheet_idx)
+    if max_row == 0u32 || max_col == 0u32 {
+        return out
+    }
+    let csv_opts = csv.Options { delimiter: export_opts.delimiter, quote: 34u8 }
+    let r: u32 = 0u32
+    while r < max_row {
+        if r > 0u32 {
+            out.push_byte(10u8)
+        }
+        let c: u32 = 0u32
+        while c < max_col {
+            if c > 0u32 {
+                out.push_byte(export_opts.delimiter)
+            }
+            let coord = core.CellCoord.new(r, c)
+            let raw_or_disp = if export_opts.export_formulas {
+                wb.get_raw(sheet_idx, coord)
+            } else {
+                wb.get_display(sheet_idx, coord)
+            }
+            let final_text = if export_opts.sanitize_formulas && needs_formula_guard(raw_or_disp) {
+                "'${raw_or_disp}"
+            } else {
+                raw_or_disp
+            }
+            let bytes = std.bytes.of_str(final_text)
+            csv.write_field(mut out, bytes.view_of(), csv_opts)
+            c += 1u32
+        }
+        r += 1u32
+    }
+    out
+}
+
+pub fn export_csv_str(wb: core.Workbook, sheet_idx: u64, export_opts: CsvExportOptions) -> str {
+    let b = export_csv_bytes(wb, sheet_idx, export_opts)
+    b.to_str() ?? ""
+}

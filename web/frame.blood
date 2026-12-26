@@ -1,0 +1,248 @@
+namespace web
+
+struct State {
+    model: AppModel
+    surface: ui.web.Surface<Msg>
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    let model = AppModel.new()
+    let (vr, vc) = calc_visible_dims(width, height)
+    model.vis_rows = vr
+    model.vis_cols = vc
+    std.hot.box_new<State>(State {
+        model,
+        surface: ui.web.Surface.open<Msg>(width, height, reduced),
+    })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool {
+    std.hot.try_box_drop<State>(handle)
+}
+
+@export("step_surface")
+pub fn step_surface(
+    handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32],
+) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    // Track viewport resize & wheel scrolling for virtualized spreadsheet viewport
+    if kind == ui.engine.EV_RESIZE && a > 0i32 && b > 0i32 {
+        let vw = a.to_f32() / 16.0
+        let vh = b.to_f32() / 16.0
+        let (vr, vc) = calc_visible_dims(vw, vh)
+        s.model.vis_rows = vr
+        s.model.vis_cols = vc
+    } else if kind == ui.engine.EV_SCROLL {
+        // EV_SCROLL uses content-motion sign (+b content down => viewport up => row decreases)
+        let dy_rows: i32 = if b < -120i32 { 3i32 } else if b < 0i32 { 1i32 } else if b > 120i32 { -3i32 } else if b > 0i32 { -1i32 } else { 0i32 }
+        let dx_cols: i32 = if a < -120i32 { 2i32 } else if a < 0i32 { 1i32 } else if a > 120i32 { -2i32 } else if a > 0i32 { -1i32 } else { 0i32 }
+        if dy_rows != 0i32 || dx_cols != 0i32 {
+            let next_r = s.model.scroll_row.to_i64() + dy_rows.to_i64()
+            let next_c = s.model.scroll_col.to_i64() + dx_cols.to_i64()
+            s.model.scroll_row = if next_r < 0i64 { 0u32 } else if next_r >= core.MAX_ROWS.to_i64() { core.MAX_ROWS - 1u32 } else { next_r.to_u32() }
+            s.model.scroll_col = if next_c < 0i64 { 0u32 } else if next_c >= core.MAX_COLS.to_i64() { core.MAX_COLS - 1u32 } else { next_c.to_u32() }
+            s.surface.win.invalidate()
+        }
+    }
+    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, draw, on)
+    ui.web.write_header(h, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(
+    handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8],
+) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, draw, on)
+}
+
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}
+
+// --- BloodSheet local file & clipboard Wasm bridge ---
+
+priv fn copy_bytes_out(src: [u8], mut dst: [u8]) -> u32 {
+    let n = if src.len() < dst.len() { src.len() } else { dst.len() }
+    let i: u64 = 0u64
+    while i < n {
+        dst[i] = src[i]
+        i += 1u64
+    }
+    n.to_u32()
+}
+
+@export("sheet_take_pending_action")
+pub fn sheet_take_pending_action(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return ACTION_NONE }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let act = s.model.pending_action
+    s.model.pending_action = ACTION_NONE
+    act
+}
+
+@export("sheet_import_csv")
+pub fn sheet_import_csv(handle: u64, data: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0xffff_ffffu32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let res = s.model.import_csv_host(data)
+    s.surface.win.invalidate()
+    res
+}
+
+@export("sheet_export_csv_len")
+pub fn sheet_export_csv_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.prepare_export_csv()
+}
+
+@export("sheet_export_csv_copy")
+pub fn sheet_export_csv_copy(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    copy_bytes_out(s.model.export_cache.view_of(), mut out[0u64..len])
+}
+
+@export("sheet_copy_selection_tsv_len")
+pub fn sheet_copy_selection_tsv_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.prepare_copy_tsv()
+}
+
+@export("sheet_copy_selection_tsv_copy")
+pub fn sheet_copy_selection_tsv_copy(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    copy_bytes_out(s.model.tsv_cache.view_of(), mut out[0u64..len])
+}
+
+@export("sheet_paste_tsv")
+pub fn sheet_paste_tsv(handle: u64, data: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let res = s.model.paste_tsv_host(data)
+    s.surface.win.invalidate()
+    res
+}
+
+@export("sheet_active_name_len")
+pub fn sheet_active_name_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.prepare_active_name()
+}
+
+@export("sheet_active_name_copy")
+pub fn sheet_active_name_copy(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    copy_bytes_out(s.model.name_cache.view_of(), mut out[0u64..len])
+}
+
+@export("sheet_is_dark_theme")
+pub fn sheet_is_dark_theme(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 1u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.dark_theme { 1u32 } else { 0u32 }
+}

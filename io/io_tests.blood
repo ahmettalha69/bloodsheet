@@ -1,0 +1,55 @@
+namespace io
+
+test "detect delimiter comma semicolon and tab" {
+    let c_bytes = std.bytes.of_str("Ad,Soyad,Puan\nAhmet,Yilmaz,95\n")
+    assert detect_delimiter(c_bytes.view_of()) == 44u8
+
+    let s_bytes = std.bytes.of_str("Ürün;Şehir;Tutar\nKlavye;İstanbul;2450\n")
+    assert detect_delimiter(s_bytes.view_of()) == 59u8
+
+    let t_bytes = std.bytes.of_str("ColA\tColB\tColC\n1\t2\t3\n")
+    assert detect_delimiter(t_bytes.view_of()) == 9u8
+}
+
+test "import turkish semicolon csv with utf8 bom and formulas" {
+    let raw = std.bytes.Bytes.new()
+    // UTF-8 BOM: EF BB BF
+    raw.push_byte(0xefu8)
+    raw.push_byte(0xbbu8)
+    raw.push_byte(0xbfu8)
+    raw.push_str("Ürün;Şehir;Adet;Fiyat;Toplam\r\n")
+    raw.push_str("\"Çay, Demlik\";İstanbul;3;150;=C2*D2\r\n")
+    raw.push_str("\"Şeker \"\"Küçük\"\"\";İzmir;2;80;=C3*D3\r\n")
+
+    let wb = core.Workbook.new()
+    let stats = import_csv_bytes(mut wb, 0u64, raw.view_of())?
+    assert stats.delimiter == 59u8
+    assert stats.rows == 3u32
+    assert stats.cols == 5u32
+
+    assert wb.get_display(0u64, core.CellCoord.new(0u32, 0u32)) == "Ürün"
+    assert wb.get_display(0u64, core.CellCoord.new(1u32, 0u32)) == "Çay, Demlik"
+    assert wb.get_display(0u64, core.CellCoord.new(1u32, 1u32)) == "İstanbul"
+    assert wb.get_display(0u64, core.CellCoord.new(1u32, 4u32)) == "450"
+    assert wb.get_display(0u64, core.CellCoord.new(2u32, 0u32)) == "Şeker \"Küçük\""
+    assert wb.get_display(0u64, core.CellCoord.new(2u32, 4u32)) == "160"
+}
+
+test "csv export roundtrip and formula injection guard" {
+    let wb = core.Workbook.new()
+    wb.set_cell(0u64, core.CellCoord.new(0u32, 0u32), "Ad")
+    wb.set_cell(0u64, core.CellCoord.new(0u32, 1u32), "Not")
+    wb.set_cell(0u64, core.CellCoord.new(1u32, 0u32), "Ağustos, 2026")
+    wb.set_cell(0u64, core.CellCoord.new(1u32, 1u32), "=10+20")
+
+    let exported = export_csv_str(wb, 0u64, CsvExportOptions {})
+    let wb2 = core.Workbook.new()
+    let exp_bytes = std.bytes.of_str(exported)
+    let _ = import_csv_bytes(mut wb2, 0u64, exp_bytes.view_of())?
+    assert wb2.get_display(0u64, core.CellCoord.new(1u32, 0u32)) == "Ağustos, 2026"
+    assert wb2.get_display(0u64, core.CellCoord.new(1u32, 1u32)) == "30"
+
+    // Formula injection protection prefixes leading `=` with `'`
+    let safe_csv = export_csv_str(wb, 0u64, CsvExportOptions { sanitize_formulas: true })
+    assert safe_csv.contains("'=10+20")
+}

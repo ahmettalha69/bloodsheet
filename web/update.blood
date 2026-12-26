@@ -1,0 +1,281 @@
+namespace web
+
+pub fn sync_formula_from_active(mut s: AppModel) {
+    let raw = s.wb.get_raw(s.wb.active_sheet, s.active)
+    s.formula_field.set(raw)
+    s.formula_dirty = false
+}
+
+pub fn commit_formula_if_dirty(mut s: AppModel) {
+    if !s.formula_dirty {
+        return
+    }
+    let text = s.formula_field.value.clone()
+    s.wb.set_cell(s.wb.active_sheet, s.active, text)
+    s.formula_dirty = false
+    let ref_str = core.format_a1(s.active)
+    s.status_msg = "${ref_str} güncellendi"
+}
+
+priv fn clamp_u32_delta(base: u32, delta: i32, limit: u32) -> u32 {
+    let next = base.to_i64() + delta.to_i64()
+    if next < 0i64 {
+        0u32
+    } else if next >= limit.to_i64() {
+        if limit > 0u32 { limit - 1u32 } else { 0u32 }
+    } else {
+        next.to_u32()
+    }
+}
+
+pub fn ensure_active_visible(mut s: AppModel) {
+    let vr = if s.vis_rows > 0u32 { s.vis_rows } else { DEFAULT_VIS_ROWS }
+    let vc = if s.vis_cols > 0u32 { s.vis_cols } else { DEFAULT_VIS_COLS }
+    if s.active.row < s.scroll_row {
+        s.scroll_row = s.active.row
+    } else if s.active.row >= s.scroll_row + vr {
+        s.scroll_row = s.active.row - vr + 1u32
+    }
+    if s.active.col < s.scroll_col {
+        s.scroll_col = s.active.col
+    } else if s.active.col >= s.scroll_col + vc {
+        s.scroll_col = s.active.col - vc + 1u32
+    }
+}
+
+pub fn move_active(mut s: AppModel, next_row: u32, next_col: u32, extend: bool) {
+    commit_formula_if_dirty(mut s)
+    let r = if next_row >= core.MAX_ROWS { core.MAX_ROWS - 1u32 } else { next_row }
+    let c = if next_col >= core.MAX_COLS { core.MAX_COLS - 1u32 } else { next_col }
+    s.active = core.CellCoord.new(r, c)
+    if !extend {
+        s.anchor = s.active
+    }
+    ensure_active_visible(mut s)
+    sync_formula_from_active(mut s)
+}
+
+pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .SelectCell { row, col } => {
+            move_active(mut s, row, col, false)
+        }
+        .ExtendCell { row, col } => {
+            move_active(mut s, row, col, true)
+        }
+        .MoveCursor { dr, dc, extend } => {
+            let nr = clamp_u32_delta(s.active.row, dr, core.MAX_ROWS)
+            let nc = clamp_u32_delta(s.active.col, dc, core.MAX_COLS)
+            move_active(mut s, nr, nc, extend)
+        }
+        .PageMove { dir } => {
+            let step = (if s.vis_rows > 2u32 { s.vis_rows - 2u32 } else { 15u32 }).to_i32()
+            let nr = clamp_u32_delta(s.active.row, dir * step, core.MAX_ROWS)
+            move_active(mut s, nr, s.active.col, false)
+        }
+        .ScrollBy { dr, dc } => {
+            s.scroll_row = clamp_u32_delta(s.scroll_row, dr, core.MAX_ROWS)
+            s.scroll_col = clamp_u32_delta(s.scroll_col, dc, core.MAX_COLS)
+        }
+        .JumpHome => {
+            move_active(mut s, s.active.row, 0u32, false)
+        }
+        .JumpEnd => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let target_col = if mc > 0u32 { mc - 1u32 } else { 0u32 }
+            move_active(mut s, s.active.row, target_col, false)
+        }
+        .FormulaChange { change } => {
+            let op = change.operation
+            let _ = s.formula_field.apply_change(change)
+            match op {
+                .Select => (),
+                _ => {
+                    s.formula_dirty = true
+                }
+            }
+        }
+        .CommitFormula => {
+            let text = s.formula_field.value.clone()
+            s.wb.set_cell(s.wb.active_sheet, s.active, text)
+            s.formula_dirty = false
+            let nr = clamp_u32_delta(s.active.row, 1i32, core.MAX_ROWS)
+            s.active = core.CellCoord.new(nr, s.active.col)
+            s.anchor = s.active
+            ensure_active_visible(mut s)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Hücre kaydedildi"
+            cmds.focus(ui.Id.none())
+        }
+        .CancelFormula => {
+            sync_formula_from_active(mut s)
+            s.status_msg = "Düzenleme iptal edildi"
+            cmds.focus(ui.Id.none())
+        }
+        .FocusFormula => {
+            let root_id = ui.Id.root().child("root")
+            let fbar_id = root_id.child("formula-bar")
+            let fid = fbar_id.child("formula-input")
+            cmds.focus(fid)
+        }
+        .ClearSelection => {
+            s.formula_dirty = false
+            let range = s.selection_range()
+            s.wb.clear_range(s.wb.active_sheet, range)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Seçim temizlendi"
+        }
+        .Undo => {
+            s.formula_dirty = false
+            if s.wb.undo() {
+                sync_formula_from_active(mut s)
+                s.status_msg = "Geri alındı"
+            } else {
+                s.status_msg = "Geri alınacak işlem yok"
+            }
+        }
+        .Redo => {
+            s.formula_dirty = false
+            if s.wb.redo() {
+                sync_formula_from_active(mut s)
+                s.status_msg = "İleri alındı"
+            } else {
+                s.status_msg = "İleri alınacak işlem yok"
+            }
+        }
+        .SortCol { ascending } => {
+            commit_formula_if_dirty(mut s)
+            s.wb.sort_by_col(s.wb.active_sheet, s.active.col, core.SortOptions { ascending, has_header: true })
+            sync_formula_from_active(mut s)
+            let col_lbl = core.col_to_letters(s.active.col)
+            s.status_msg = if ascending { "${col_lbl} sütunu A→Z sıralandı" } else { "${col_lbl} sütunu Z→A sıralandı" }
+        }
+        .InsertRow => {
+            commit_formula_if_dirty(mut s)
+            s.wb.insert_row(s.wb.active_sheet, s.active.row)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Satır eklendi"
+        }
+        .DeleteRow => {
+            commit_formula_if_dirty(mut s)
+            s.wb.delete_row(s.wb.active_sheet, s.active.row)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Satır silindi"
+        }
+        .SelectSheet { idx } => {
+            commit_formula_if_dirty(mut s)
+            s.wb.select_sheet(idx)
+            s.active = core.CellCoord.new(0u32, 0u32)
+            s.anchor = s.active
+            s.scroll_row = 0u32
+            s.scroll_col = 0u32
+            sync_formula_from_active(mut s)
+            let nm = s.wb.active_sheet_name()
+            s.status_msg = "Sayfa: ${nm}"
+        }
+        .AddSheet => {
+            commit_formula_if_dirty(mut s)
+            let next_num = s.wb.sheet_count() + 1u64
+            let idx = s.wb.add_sheet("Sayfa${next_num}")
+            s.wb.select_sheet(idx)
+            s.active = core.CellCoord.new(0u32, 0u32)
+            s.anchor = s.active
+            s.scroll_row = 0u32
+            s.scroll_col = 0u32
+            sync_formula_from_active(mut s)
+            s.status_msg = "Yeni sayfa oluşturuldu"
+        }
+        .LoadSample => {
+            s.wb = core.Workbook.with_sample_data()
+            s.active = core.CellCoord.new(0u32, 0u32)
+            s.anchor = s.active
+            s.scroll_row = 0u32
+            s.scroll_col = 0u32
+            sync_formula_from_active(mut s)
+            s.status_msg = "Örnek tablo yüklendi"
+        }
+        .NewBlank => {
+            s.wb = core.Workbook.new()
+            s.active = core.CellCoord.new(0u32, 0u32)
+            s.anchor = s.active
+            s.scroll_row = 0u32
+            s.scroll_col = 0u32
+            sync_formula_from_active(mut s)
+            s.status_msg = "Yeni boş çalışma kitabı"
+        }
+        .ToggleTheme => {
+            s.dark_theme = !s.dark_theme
+            s.status_msg = if s.dark_theme { "Koyu tema etkin" } else { "Açık tema etkin" }
+        }
+        .RequestOpenCsv => {
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_OPEN_CSV
+        }
+        .RequestSaveCsv => {
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_CSV
+        }
+        .RequestCopyTsv => {
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_COPY_TSV
+        }
+        .RequestPasteTsv => {
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_PASTE_TSV
+        }
+    }
+    move cmds
+}
+
+pub fn AppModel.import_csv_host(mut s: AppModel, data: [u8]) -> u32 {
+    let res = try io.import_csv_bytes(mut s.wb, s.wb.active_sheet, data)
+    match res {
+        .Ok(stats) => {
+            s.active = core.CellCoord.new(0u32, 0u32)
+            s.anchor = s.active
+            s.scroll_row = 0u32
+            s.scroll_col = 0u32
+            sync_formula_from_active(mut s)
+            let sep_lbl = if stats.delimiter == 59u8 { ";" } else if stats.delimiter == 9u8 { "TAB" } else { "," }
+            s.status_msg = "CSV yüklendi: ${stats.rows} satır × ${stats.cols} sütun (ayırıcı: ${sep_lbl})"
+            stats.rows
+        }
+        .Err(_) => {
+            s.status_msg = "CSV ayrıştırma hatası"
+            0xffff_ffffu32
+        }
+    }
+}
+
+pub fn AppModel.prepare_export_csv(mut s: AppModel) -> u32 {
+    commit_formula_if_dirty(mut s)
+    s.export_cache = io.export_csv_bytes(s.wb, s.wb.active_sheet, io.CsvExportOptions {})
+    s.status_msg = "CSV yerel olarak dışa aktarıldı (${s.export_cache.len()} bayt)"
+    s.export_cache.len().to_u32()
+}
+
+pub fn AppModel.prepare_copy_tsv(mut s: AppModel) -> u32 {
+    commit_formula_if_dirty(mut s)
+    let tsv = s.wb.copy_tsv(s.wb.active_sheet, s.selection_range())
+    let b = std.bytes.Bytes.with_capacity(tsv.len())
+    b.push_str(tsv)
+    s.tsv_cache = move b
+    s.status_msg = "Seçim panoya kopyalandı"
+    s.tsv_cache.len().to_u32()
+}
+
+pub fn AppModel.paste_tsv_host(mut s: AppModel, data: [u8]) -> u32 {
+    let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed { .. } => return 0u32 }
+    let count = s.wb.paste_tsv(s.wb.active_sheet, s.active, text)
+    sync_formula_from_active(mut s)
+    s.status_msg = "${count} hücre yapıştırıldı"
+    count
+}
+
+pub fn AppModel.prepare_active_name(mut s: AppModel) -> u32 {
+    let nm = s.wb.active_sheet_name()
+    let b = std.bytes.Bytes.with_capacity(nm.len())
+    b.push_str(nm)
+    s.name_cache = move b
+    s.name_cache.len().to_u32()
+}

@@ -1,0 +1,268 @@
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum CellError {
+    DivZero,
+    Value,
+    Ref,
+    Name,
+    Cycle,
+    Parse,
+    Na,
+    Num,
+}
+
+pub fn CellError.code(e: CellError) -> str {
+    match e {
+        .DivZero => "#DIV/0!",
+        .Value => "#VALUE!",
+        .Ref => "#REF!",
+        .Name => "#NAME?",
+        .Cycle => "#CYCLE!",
+        .Parse => "#PARSE!",
+        .Na => "#N/A",
+        .Num => "#NUM!",
+    }
+}
+
+@derive(Eq, Show)
+pub enum CellValue {
+    Empty,
+    Number { v: f64 },
+    Text { s: str },
+    Bool { b: bool },
+    Error { e: CellError },
+}
+
+pub fn CellValue.clone_val(val: CellValue) -> CellValue {
+    match val {
+        .Empty => .Empty,
+        .Number { v } => .Number { v },
+        .Text { s } => .Text { s: s.clone() },
+        .Bool { b } => .Bool { b },
+        .Error { e } => .Error { e },
+    }
+}
+
+pub fn ascii_upper(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b >= 97u8 && b <= 122u8 {
+            out.push_byte(b - 32u8)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Clean human-friendly decimal formatting avoiding `-0` and float noise like `0.30000000000000004`.
+pub fn format_number(raw: f64) -> str {
+    if !std.f64.is_finite(raw) {
+        return "#NUM!"
+    }
+    let v = if std.f64.abs(raw) < 1e-12 { 0.0 } else { raw }
+    let neg = v < 0.0
+    let a = std.f64.abs(v)
+    if a >= 1_000_000_000_000_000.0 {
+        return "${v}"
+    }
+    let rounded_int = std.f64.round(a)
+    if std.f64.abs(a - rounded_int) < 1e-9 {
+        let int_val = rounded_int.to_u64()
+        let out = std.bytes.Bytes.new()
+        if neg && int_val > 0u64 {
+            out.push_byte(45u8)
+        }
+        out.push_u64(int_val)
+        return out.to_str() ?? "0"
+    }
+    let scale: f64 = 1_000_000_000.0
+    let scaled_f = std.f64.round(a * scale)
+    if scaled_f >= 1.8e19 {
+        return "${v}"
+    }
+    let scaled = scaled_f.to_u64()
+    let int_part = scaled / 1_000_000_000u64
+    let frac_part = scaled % 1_000_000_000u64
+    let out = std.bytes.Bytes.new()
+    if neg && (int_part > 0u64 || frac_part > 0u64) {
+        out.push_byte(45u8)
+    }
+    out.push_u64(int_part)
+    if frac_part > 0u64 {
+        out.push_byte(46u8)
+        let buf: [u8; 9] = [48u8; 9]
+        let f = frac_part
+        let pos: u64 = 9u64
+        while pos > 0u64 {
+            pos -= 1u64
+            buf[pos] = (48u64 + (f % 10u64)).to_u8()
+            f = f / 10u64
+        }
+        let end: u64 = 9u64
+        while end > 0u64 && buf[end - 1u64] == 48u8 {
+            end -= 1u64
+        }
+        let idx: u64 = 0u64
+        while idx < end {
+            out.push_byte(buf[idx])
+            idx += 1u64
+        }
+    }
+    out.to_str() ?? "0"
+}
+
+pub fn CellValue.display(val: CellValue) -> str {
+    match val {
+        .Empty => "",
+        .Number { v } => format_number(v),
+        .Text { s } => s.clone(),
+        .Bool { b } => if b { "TRUE" } else { "FALSE" },
+        .Error { e } => e.code(),
+    }
+}
+
+pub fn CellValue.to_text(val: CellValue) -> str {
+    val.display()
+}
+
+pub fn parse_f64_strict(s: str) -> Option<f64> {
+    let t = s.trim()
+    if t.is_empty() {
+        return .None
+    }
+    let v = try { std.num.parse_f64(t)? } catch { std.Malformed { .. } => return .None }
+    if !std.f64.is_finite(v) {
+        return .None
+    }
+    .Some(v)
+}
+
+pub fn CellValue.to_number(val: CellValue) -> f64 fails { CellError } {
+    match val {
+        .Empty => 0.0,
+        .Number { v } => {
+            if std.f64.is_finite(v) {
+                v
+            } else {
+                fail .Num
+            }
+        }
+        .Bool { b } => if b { 1.0 } else { 0.0 },
+        .Text { s } => {
+            if parse_f64_strict(s) is .Some(v) {
+                v
+            } else {
+                fail .Value
+            }
+        }
+        .Error { e } => fail e,
+    }
+}
+
+pub fn CellValue.to_bool(val: CellValue) -> bool fails { CellError } {
+    match val {
+        .Empty => false,
+        .Bool { b } => b,
+        .Number { v } => v != 0.0,
+        .Text { s } => {
+            let up = ascii_upper(s.trim())
+            if up == "TRUE" {
+                true
+            } else if up == "FALSE" {
+                false
+            } else {
+                fail .Value
+            }
+        }
+        .Error { e } => fail e,
+    }
+}
+
+/// Parses a non-formula cell input into a typed `CellValue`.
+pub fn parse_literal(raw: str) -> CellValue {
+    if raw.is_empty() {
+        return .Empty
+    }
+    if raw.byte(0u64) == 39u8 {
+        return .Text { s: raw[1u64..raw.len()].clone() }
+    }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return .Text { s: raw.clone() }
+    }
+    let up = ascii_upper(trimmed)
+    if up == "TRUE" || trimmed == "DOĞRU" || trimmed == "doğru" {
+        return .Bool { b: true }
+    }
+    if up == "FALSE" || trimmed == "YANLIŞ" || trimmed == "yanlış" {
+        return .Bool { b: false }
+    }
+    if parse_f64_strict(trimmed) is .Some(v) {
+        return .Number { v }
+    }
+    .Text { s: raw.clone() }
+}
+
+pub fn values_equal(a: CellValue, b: CellValue) -> bool {
+    match (a, b) {
+        (.Empty, .Empty) => true,
+        (.Number { v: x }, .Number { v: y }) => std.f64.abs(x - y) < 1e-12,
+        (.Bool { b: x }, .Bool { b: y }) => x == y,
+        (.Text { s: x }, .Text { s: y }) => ascii_lower(x) == ascii_lower(y),
+        (.Empty, .Number { v }) => std.f64.abs(v) < 1e-12,
+        (.Number { v }, .Empty) => std.f64.abs(v) < 1e-12,
+        (.Empty, .Text { s }) => s.is_empty(),
+        (.Text { s }, .Empty) => s.is_empty(),
+        (.Empty, .Bool { b: flag }) => !flag,
+        (.Bool { b: flag }, .Empty) => !flag,
+        _ => false,
+    }
+}
+
+pub fn compare_values(a: CellValue, b: CellValue) -> i32 {
+    match (a, b) {
+        (.Number { v: x }, .Number { v: y }) => {
+            if std.f64.abs(x - y) < 1e-12 { 0i32 } else if x < y { -1i32 } else { 1i32 }
+        }
+        (.Text { s: x }, .Text { s: y }) => {
+            let lx = ascii_lower(x)
+            let ly = ascii_lower(y)
+            if lx < ly { -1i32 } else if lx > ly { 1i32 } else { 0i32 }
+        }
+        (.Bool { b: x }, .Bool { b: y }) => {
+            if x == y { 0i32 } else if !x && y { -1i32 } else { 1i32 }
+        }
+        (.Empty, .Empty) => 0i32,
+        (.Empty, _) => 1i32,
+        (_, .Empty) => -1i32,
+        (.Number { .. }, _) => -1i32,
+        (_, .Number { .. }) => 1i32,
+        (.Text { .. }, _) => -1i32,
+        (_, .Text { .. }) => 1i32,
+        (.Bool { .. }, _) => -1i32,
+        (_, .Bool { .. }) => 1i32,
+        _ => 0i32,
+    }
+}
