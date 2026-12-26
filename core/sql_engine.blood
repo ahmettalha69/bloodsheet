@@ -52,6 +52,9 @@ priv enum SqlCmpOp {
     Ge,
     Like,
     Contains,
+    InList,
+    IsNull,
+    IsNotNull,
 }
 
 priv struct SqlCond {
@@ -59,7 +62,14 @@ priv struct SqlCond {
     pub op: SqlCmpOp
     pub rhs_str: str
     pub rhs_num: Option<f64>
+    pub rhs_list: Vec<str> = []
     pub join_or: bool = false
+}
+
+priv struct SqlHavingCond {
+    pub expr_name: str
+    pub op: SqlCmpOp
+    pub rhs_num: f64
 }
 
 priv struct SqlOrderSpec {
@@ -241,6 +251,17 @@ priv fn find_header_col(headers: [str], name: str) -> Option<u32> {
 
 priv fn eval_sql_cond(val: CellValue, cond: SqlCond) -> bool {
     match cond.op {
+        .IsNull => val is .Empty || val.display().trim().is_empty(),
+        .IsNotNull => !(val is .Empty) && !val.display().trim().is_empty(),
+        .InList => {
+            let d = fold_lower_tr(val.display().trim())
+            for item in cond.rhs_list {
+                if fold_lower_tr(item.trim()) == d {
+                    return true
+                }
+            }
+            false
+        }
         .Like => sql_like_match(val.display(), cond.rhs_str),
         .Contains => fold_lower_tr(val.display()).contains(fold_lower_tr(cond.rhs_str)),
         _ => {
@@ -287,7 +308,7 @@ priv fn SqlAggAcc.finish(acc: SqlAggAcc, kind: SqlAggKind) -> CellValue {
     match kind {
         .CountAll | .CountCol => .Number { v: acc.count.to_f64() },
         .Sum => .Number { v: acc.sum },
-        .Avg => if acc.num_count > 0u64 { .Number { v: std.f64.round((acc.sum / acc.num_count.to_f64()) * 100.0) / 100.0 } } else { .Number { v: 0.0 } },
+        .Avg => if acc.num_count > 0u64 { .Number { v: acc.sum / acc.num_count.to_f64() } } else { .Number { v: 0.0 } },
         .Min => if acc.num_count > 0u64 { .Number { v: acc.min_v } } else { .Empty },
         .Max => if acc.num_count > 0u64 { .Number { v: acc.max_v } } else { .Empty },
         .None => .Empty,
@@ -307,6 +328,11 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
     }
 
     let pos: u64 = 1u64
+    let is_distinct = false
+    if pos < toks.len() && tok_is_kw(toks[pos], "DISTINCT") {
+        is_distinct = true
+        pos += 1u64
+    }
     let selects: Vec<SqlSelectItem> = []
     while pos < toks.len() && !tok_is_kw(toks[pos], "FROM") {
         if selects.len() > 0u64 {
@@ -408,6 +434,7 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
         let next_or = false
         while pos < toks.len()
             && !tok_is_kw(toks[pos], "GROUP")
+            && !tok_is_kw(toks[pos], "HAVING")
             && !tok_is_kw(toks[pos], "ORDER")
             && !tok_is_kw(toks[pos], "LIMIT")
         {
@@ -422,7 +449,7 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
                     fail .Syntax
                 }
             }
-            if pos + 2u64 >= toks.len() {
+            if pos + 1u64 >= toks.len() {
                 fail .Syntax
             }
             let col_n = match toks[pos] {
@@ -430,6 +457,49 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
                 _ => fail .Syntax,
             }
             pos += 1u64
+            if tok_is_kw(toks[pos], "IS") {
+                pos += 1u64
+                if pos < toks.len() && tok_is_kw(toks[pos], "NOT") {
+                    pos += 1u64
+                    if pos < toks.len() && tok_is_kw(toks[pos], "NULL") {
+                        pos += 1u64
+                        conds.push(SqlCond { col_name: col_n, op: .IsNotNull, rhs_str: "", rhs_num: .None, join_or: next_or })
+                        continue
+                    }
+                    fail .Syntax
+                } else if pos < toks.len() && tok_is_kw(toks[pos], "NULL") {
+                    pos += 1u64
+                    conds.push(SqlCond { col_name: col_n, op: .IsNull, rhs_str: "", rhs_num: .None, join_or: next_or })
+                    continue
+                }
+                fail .Syntax
+            }
+            if tok_is_kw(toks[pos], "IN") {
+                pos += 1u64
+                if pos >= toks.len() || !(toks[pos] is .LParen) { fail .Syntax }
+                pos += 1u64
+                let list_vals: Vec<str> = []
+                while pos < toks.len() && !(toks[pos] is .RParen) {
+                    if list_vals.len() > 0u64 {
+                        if toks[pos] is .Comma { pos += 1u64 } else { fail .Syntax }
+                    }
+                    if pos >= toks.len() { fail .Syntax }
+                    match toks[pos] {
+                        .Str { s } => list_vals.push(s.clone()),
+                        .Num { s } => list_vals.push(s.clone()),
+                        .Ident { s } => list_vals.push(s.clone()),
+                        _ => fail .Syntax,
+                    }
+                    pos += 1u64
+                }
+                if pos >= toks.len() || !(toks[pos] is .RParen) { fail .Syntax }
+                pos += 1u64
+                conds.push(SqlCond { col_name: col_n, op: .InList, rhs_str: "", rhs_num: .None, rhs_list: move list_vals, join_or: next_or })
+                continue
+            }
+            if pos + 1u64 >= toks.len() {
+                fail .Syntax
+            }
             let op: SqlCmpOp = match toks[pos] {
                 .Op { s } => {
                     if s == "=" { .Eq }
@@ -464,7 +534,7 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
     let group_cols: Vec<str> = []
     if pos + 2u64 < toks.len() && tok_is_kw(toks[pos], "GROUP") && tok_is_kw(toks[pos + 1u64], "BY") {
         pos += 2u64
-        while pos < toks.len() && !tok_is_kw(toks[pos], "ORDER") && !tok_is_kw(toks[pos], "LIMIT") {
+        while pos < toks.len() && !tok_is_kw(toks[pos], "HAVING") && !tok_is_kw(toks[pos], "ORDER") && !tok_is_kw(toks[pos], "LIMIT") {
             if group_cols.len() > 0u64 {
                 if toks[pos] is .Comma { pos += 1u64 } else { fail .Syntax }
             }
@@ -475,6 +545,58 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
                 fail .Syntax
             }
         }
+    }
+
+    // Optional HAVING clause
+    let having_opt: Option<SqlHavingCond> = .None
+    if pos + 3u64 < toks.len() && tok_is_kw(toks[pos], "HAVING") {
+        pos += 1u64
+        let h_expr = match toks[pos] {
+            .Ident { s } => {
+                pos += 1u64
+                if pos + 2u64 < toks.len() && toks[pos] is .LParen {
+                    pos += 1u64
+                    let inner = if toks[pos] is .Star {
+                        pos += 1u64
+                        "*"
+                    } else if toks[pos] is .Ident { s: cn } {
+                        pos += 1u64
+                        cn
+                    } else {
+                        fail .Syntax
+                    }
+                    if pos >= toks.len() || !(toks[pos] is .RParen) { fail .Syntax }
+                    pos += 1u64
+                    "${ascii_upper(s)}(${inner})"
+                } else {
+                    s.clone()
+                }
+            }
+            _ => fail .Syntax,
+        }
+        if pos + 1u64 >= toks.len() { fail .Syntax }
+        let hop: SqlCmpOp = match toks[pos] {
+            .Op { s } => {
+                if s == "=" { .Eq }
+                else if s == "!=" || s == "<>" { .Ne }
+                else if s == "<" { .Lt }
+                else if s == "<=" { .Le }
+                else if s == ">" { .Gt }
+                else if s == ">=" { .Ge }
+                else { fail .Syntax }
+            }
+            _ => fail .Syntax,
+        }
+        pos += 1u64
+        let hval_s = match toks[pos] {
+            .Num { s } => s.clone(),
+            .Ident { s } => s.clone(),
+            .Str { s } => s.clone(),
+            _ => fail .Syntax,
+        }
+        pos += 1u64
+        let .Some(hval) = parse_f64_strict(hval_s) else { fail .Syntax }
+        having_opt = .Some(SqlHavingCond { expr_name: h_expr, op: hop, rhs_num: hval })
     }
 
     // Optional ORDER BY clause
@@ -550,10 +672,14 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
         cond_cols.push(ci)
     }
 
-    // Filter source data rows (1..max_r, skipping completely empty rows)
+    // Filter source data rows (1..max_r, skipping empty rows and excluding summary rows on filtered queries)
     let matched_rows: Vec<u32> = []
     let r: u32 = 1u32
     while r < max_r {
+        if conds.len() > 0u64 && is_summary_row(wb, src_sh, r, max_c) {
+            r += 1u32
+            continue
+        }
         let has_any = false
         let c0: u32 = 0u32
         while c0 < max_c {
@@ -564,19 +690,27 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
             c0 += 1u32
         }
         if has_any {
-            let pass = true
-            let ci: u64 = 0u64
-            while ci < conds.len() {
-                let cv = wb.get_value(src_sh, CellCoord.new(r, cond_cols[ci]))
-                let ok = eval_sql_cond(cv, conds[ci])
-                if ci == 0u64 {
-                    pass = ok
-                } else if conds[ci].join_or {
-                    pass = pass || ok
-                } else {
-                    pass = pass && ok
+            // Standard SQL operator precedence: AND binds tighter than OR (disjunction of conjunctions)
+            let pass = if conds.len() == 0u64 {
+                true
+            } else {
+                let any_or = false
+                let cur_and = true
+                let ci: u64 = 0u64
+                while ci < conds.len() {
+                    let cv = wb.get_value(src_sh, CellCoord.new(r, cond_cols[ci]))
+                    let ok = eval_sql_cond(cv, conds[ci])
+                    if ci == 0u64 {
+                        cur_and = ok
+                    } else if conds[ci].join_or {
+                        if cur_and { any_or = true }
+                        cur_and = ok
+                    } else {
+                        cur_and = cur_and && ok
+                    }
+                    ci += 1u64
                 }
-                ci += 1u64
+                any_or || cur_and
             }
             if pass {
                 matched_rows.push(r)
@@ -616,6 +750,7 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
     }
 
     let out_rows: Vec<Vec<CellValue>> = []
+    let out_src_rows: Vec<u32> = []
     if has_agg {
         let g_idxs: Vec<u32> = []
         for gc in group_cols {
@@ -629,6 +764,10 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
         let group_accs: Vec<Vec<SqlAggAcc>> = []
 
         for mr in matched_rows {
+            // Avoid double-counting trailing table summary rows (`TOPLAM/ORT`, `ÖZET`, etc.) in aggregates
+            if is_summary_row(wb, src_sh, mr, max_c) {
+                continue
+            }
             let kbuf = std.bytes.Bytes.new()
             for gi in g_idxs {
                 if kbuf.len() > 0u64 { kbuf.push_byte(31u8) }
@@ -676,6 +815,7 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
                 row_vals.push(SqlAggAcc {}.finish(sel.agg))
             }
             out_rows.push(move row_vals)
+            out_src_rows.push(0u32)
         } else {
             let gi: u64 = 0u64
             while gi < group_order.len() {
@@ -694,7 +834,44 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
                     }
                     si += 1u64
                 }
-                out_rows.push(move row_vals)
+                // Apply optional HAVING filter on aggregated row (matches alias OR canonical agg expr like COUNT(*))
+                let pass_having = if having_opt is .Some(hv) {
+                    let h_idx: Option<u64> = if find_header_col(out_headers.view_of(), hv.expr_name) is .Some(hc_i) {
+                        .Some(hc_i.to_u64())
+                    } else {
+                        let target_h = fold_lower_tr(hv.expr_name.trim())
+                        let found_h: Option<u64> = .None
+                        let hi: u64 = 0u64
+                        while hi < exp_selects.len() {
+                            let cname = match exp_selects[hi].agg {
+                                .CountAll => "count(*)",
+                                .CountCol => "count(${fold_lower_tr(exp_selects[hi].col_name)})",
+                                .Sum => "sum(${fold_lower_tr(exp_selects[hi].col_name)})",
+                                .Avg => "avg(${fold_lower_tr(exp_selects[hi].col_name)})",
+                                .Min => "min(${fold_lower_tr(exp_selects[hi].col_name)})",
+                                .Max => "max(${fold_lower_tr(exp_selects[hi].col_name)})",
+                                .None => fold_lower_tr(exp_selects[hi].col_name),
+                            }
+                            if cname == target_h {
+                                found_h = .Some(hi)
+                                break
+                            }
+                            hi += 1u64
+                        }
+                        found_h
+                    }
+                    if h_idx is .Some(hix) {
+                        eval_sql_cond(row_vals[hix], SqlCond { col_name: hv.expr_name.clone(), op: hv.op, rhs_str: "", rhs_num: .Some(hv.rhs_num) })
+                    } else {
+                        true
+                    }
+                } else {
+                    true
+                }
+                if pass_having {
+                    out_rows.push(move row_vals)
+                    out_src_rows.push(fr)
+                }
                 gi += 1u64
             }
         }
@@ -711,23 +888,62 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
                 si += 1u64
             }
             out_rows.push(move row_vals)
+            out_src_rows.push(mr)
         }
     }
 
-    // Apply ORDER BY
+    // Apply DISTINCT deduplication if requested
+    if is_distinct && out_rows.len() > 1u64 {
+        let seen_d: std.SecureMap<str, bool> = std.SecureMap.with_key<str, bool>(make_sip_key(0x5119u64))
+        let dedup_rows: Vec<Vec<CellValue>> = []
+        let dedup_src: Vec<u32> = []
+        let ri: u64 = 0u64
+        while ri < out_rows.len() {
+            let kbuf = std.bytes.Bytes.new()
+            for v in out_rows[ri] {
+                if kbuf.len() > 0u64 { kbuf.push_byte(31u8) }
+                kbuf.push_str(v.display())
+            }
+            let dk = kbuf.to_str() ?? ""
+            if seen_d.get_cloned(dk) is .None {
+                seen_d.insert(dk, true)
+                let copy_r: Vec<CellValue> = []
+                for v in out_rows[ri] { copy_r.push(v.clone_val()) }
+                dedup_rows.push(move copy_r)
+                dedup_src.push(out_src_rows[ri])
+            }
+            ri += 1u64
+        }
+        out_rows = move dedup_rows
+        out_src_rows = move dedup_src
+    }
+
+    // Apply ORDER BY (supports both SELECT output columns/aliases AND unselected source columns!)
     if order_opt is .Some(ord) {
-        let ord_col_opt = find_header_col(out_headers.view_of(), ord.expr_name)
-        if ord_col_opt is .Some(oc) {
-            let oc_u = oc.to_u64()
+        let ord_out_opt = find_header_col(out_headers.view_of(), ord.expr_name)
+        let ord_src_opt: Option<u32> = if ord_out_opt is .None { find_header_col(headers.view_of(), ord.expr_name) } else { .None }
+        if ord_out_opt is .Some(_) || ord_src_opt is .Some(_) {
+            let sort_keys: Vec<CellValue> = []
+            let ri: u64 = 0u64
+            while ri < out_rows.len() {
+                if ord_out_opt is .Some(oc) {
+                    sort_keys.push(out_rows[ri][oc.to_u64()].clone_val())
+                } else if ord_src_opt is .Some(sc) {
+                    sort_keys.push(wb.get_value(src_sh, CellCoord.new(out_src_rows[ri], sc)))
+                }
+                ri += 1u64
+            }
             let n = out_rows.len()
             let a: u64 = 1u64
             while a < n {
                 let j = a
                 while j > 0u64 {
-                    let cmp = compare_values(out_rows[j - 1u64][oc_u], out_rows[j][oc_u])
+                    let cmp = compare_values(sort_keys[j - 1u64], sort_keys[j])
                     let swap = if ord.ascending { cmp > 0i32 } else { cmp < 0i32 }
                     if swap {
-                        // Swap rows j-1 and j
+                        let tmp_k = sort_keys[j - 1u64].clone_val()
+                        sort_keys[j - 1u64] = sort_keys[j].clone_val()
+                        sort_keys[j] = move tmp_k
                         let tmp: Vec<CellValue> = []
                         for v in out_rows[j - 1u64] { tmp.push(v.clone_val()) }
                         let cur: Vec<CellValue> = []

@@ -743,3 +743,77 @@ test "stage c+d goal seek trace precedents dependents icon sets profiler and sna
     assert diff.changed >= 2u32
     assert diff.removed == 1u32
 }
+
+test "ie audit p0 fixes turkish decimals sql precedence orderby having distinct cross-sheet goalseek and profile" {
+    // 1. Turkish comma decimal parsing
+    assert parse_f64_strict("0,75") == .Some(0.75)
+    assert parse_f64_strict("-36,50") == .Some(-36.5)
+    assert parse_f64_strict("1.250,50") == .Some(1250.5)
+    assert parse_f64_strict("1,2,3") is .None
+
+    // 2. SQL AND/OR precedence, unselected ORDER BY, IN, DISTINCT, HAVING, full AVG precision, summary exclusion
+    let wb = Workbook.new()
+    wb.sheets[0u64].name = "Siparis"
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "No")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "Kargo")
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "Tutar")
+    wb.set_cell(0u64, CellCoord.new(0u32, 3u32), "Sure")
+    wb.set_cell(0u64, CellCoord.new(0u32, 4u32), "Iade")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "S1")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "Hizli")
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "7850")
+    wb.set_cell(0u64, CellCoord.new(1u32, 3u32), "29")
+    wb.set_cell(0u64, CellCoord.new(1u32, 4u32), "Hayir")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "S2")
+    wb.set_cell(0u64, CellCoord.new(2u32, 1u32), "Eko")
+    wb.set_cell(0u64, CellCoord.new(2u32, 2u32), "920")
+    wb.set_cell(0u64, CellCoord.new(2u32, 3u32), "55")
+    wb.set_cell(0u64, CellCoord.new(2u32, 4u32), "Evet")
+    wb.set_cell(0u64, CellCoord.new(3u32, 0u32), "S3")
+    wb.set_cell(0u64, CellCoord.new(3u32, 1u32), "Eko")
+    wb.set_cell(0u64, CellCoord.new(3u32, 2u32), "1100")
+    wb.set_cell(0u64, CellCoord.new(3u32, 3u32), "41")
+    wb.set_cell(0u64, CellCoord.new(3u32, 4u32), "Hayir")
+    // Trailing summary row must be excluded from GROUP BY
+    wb.set_cell(0u64, CellCoord.new(4u32, 0u32), "TOPLAM")
+    wb.set_cell(0u64, CellCoord.new(4u32, 2u32), "=SUM(C2:C4)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 3u32), "=AVERAGE(D2:D4)")
+
+    // A OR B AND C => A OR (B AND C): S1 (Tutar>6000) AND S2 (Sure>24 AND Iade='Evet') both match!
+    let r_prec = wb.run_sql("SELECT No FROM Siparis WHERE Tutar > 6000 OR Sure > 24 AND Iade = 'Evet' ORDER BY Sure DESC")?
+    assert r_prec.rows == 2u32
+    assert wb.get_display(r_prec.sheet_idx, CellCoord.new(1u32, 0u32)) == "S2"
+    assert wb.get_display(r_prec.sheet_idx, CellCoord.new(2u32, 0u32)) == "S1"
+
+    // DISTINCT + IN
+    let r_dist = wb.run_sql("SELECT DISTINCT Kargo FROM Siparis WHERE Kargo IN ('Hizli', 'Eko')")?
+    assert r_dist.rows == 2u32
+
+    // GROUP BY excludes TOPLAM row + HAVING + full-precision AVG
+    let r_grp = wb.run_sql("SELECT Kargo, AVG(Sure) AS OrtSure, COUNT(*) AS Adet FROM Siparis GROUP BY Kargo HAVING COUNT(*) >= 2")?
+    assert r_grp.rows == 1u32
+    assert wb.get_display(r_grp.sheet_idx, CellCoord.new(1u32, 0u32)) == "Eko"
+    assert wb.get_display(r_grp.sheet_idx, CellCoord.new(1u32, 1u32)) == "48"
+
+    // 3. Cross-sheet Goal Seek + non-convergence check + cross-sheet Trace
+    let s2 = wb.add_sheet("Ozet")
+    wb.set_cell(s2, CellCoord.new(0u32, 0u32), "=Siparis!C2*2")
+    let gs_ok = wb.goal_seek_sheets(s2, CellCoord.new(0u32, 0u32), 20000.0, 0u64, CellCoord.new(1u32, 2u32))
+    assert gs_ok.converged
+    assert std.f64.abs(gs_ok.found_input - 10000.0) < 0.01
+
+    // Unrelated target cell must NOT falsely report converged
+    wb.set_cell(s2, CellCoord.new(1u32, 0u32), "500")
+    let gs_bad = wb.goal_seek_sheets(s2, CellCoord.new(1u32, 0u32), 999.0, 0u64, CellCoord.new(1u32, 2u32))
+    assert !gs_bad.converged
+
+    let tr_all = wb.trace_precedents_all(s2, CellCoord.new(0u32, 0u32))
+    assert tr_all.len() == 1u64
+    assert tr_all[0u64].0 == 0u64
+
+    // 4. Profile excludes summary row + computes std_dev, q1, q3
+    let prof = wb.profile_column(0u64, 3u32)
+    assert prof.numeric == 3u32
+    assert prof.std_dev > 10.0
+    assert prof.q1 <= prof.median_v && prof.median_v <= prof.q3
+}

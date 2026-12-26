@@ -202,11 +202,49 @@ pub fn parse_f64_strict(s: str) -> Option<f64> {
     if t.is_empty() {
         return .None
     }
-    let v = try { std.num.parse_f64(t)? } catch { std.Malformed { .. } => return .None }
-    if !std.f64.is_finite(v) {
+    let r_direct = try std.num.parse_f64(t)
+    if r_direct is .Ok(v) {
+        if std.f64.is_finite(v) {
+            return .Some(v)
+        }
+    }
+    // Support Turkish/European decimal comma ("0,75", "-36,50", "1.250,50")
+    let comma_count: u64 = 0u64
+    let seen_comma = false
+    let valid_tr = true
+    let normalized = std.bytes.Bytes.with_capacity(t.len())
+    let i: u64 = 0u64
+    while i < t.len() {
+        let b = t.byte(i)
+        if i == 0u64 && (b == 43u8 || b == 45u8) {
+            normalized.push_byte(b)
+        } else if b >= 48u8 && b <= 57u8 {
+            normalized.push_byte(b)
+        } else if b == 44u8 {
+            comma_count += 1u64
+            seen_comma = true
+            if comma_count > 1u64 {
+                valid_tr = false
+                break
+            }
+            normalized.push_byte(46u8) // ',' -> '.'
+        } else if b == 46u8 && !seen_comma {
+            // Skip thousands separator '.' before comma
+        } else {
+            valid_tr = false
+            break
+        }
+        i += 1u64
+    }
+    if !valid_tr || comma_count != 1u64 {
         return .None
     }
-    .Some(v)
+    let norm_str = normalized.to_str() ?? ""
+    let v2 = try { std.num.parse_f64(norm_str)? } catch { std.Malformed { .. } => return .None }
+    if !std.f64.is_finite(v2) {
+        return .None
+    }
+    .Some(v2)
 }
 
 pub fn CellValue.to_number(val: CellValue) -> f64 fails { CellError } {

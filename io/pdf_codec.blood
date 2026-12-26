@@ -73,180 +73,185 @@ priv fn push_pdf_f2(mut out: std.bytes.Bytes, v: f64) {
     }
 }
 
-/// Pure Blood (`caps: []`, zero external deps) multi-page Landscape A4 PDF 1.4 table exporter
-/// with Turkish glyph encoding (`/WinAnsiEncoding` + `/Differences`), styled header banner, and borders.
-pub fn export_pdf_bytes(wb: core.Workbook, sheet_idx: u64) -> Vec<u8> {
-    let sh = if sheet_idx < wb.sheets.len() { sheet_idx } else { 0u64 }
-    let sheet_name = wb.sheets[sh].name.clone()
-    let (raw_mr, raw_mc) = wb.sheet_bounds(sh)
-    let mr = if raw_mr == 0u32 { 1u32 } else if raw_mr > 2000u32 { 2000u32 } else { raw_mr }
-    let mc = if raw_mc == 0u32 { 1u32 } else if raw_mc > 12u32 { 12u32 } else { raw_mc }
-
-    // Collect visible rows (respecting AutoFilter)
-    let vis_rows: Vec<u32> = []
-    let r: u32 = 0u32
-    while r < mr {
-        if !wb.is_row_hidden(sh, r) {
-            vis_rows.push(r)
-        }
-        r += 1u32
-    }
-    if vis_rows.len() == 0u64 {
-        vis_rows.push(0u32)
-    }
-
+/// Pure Blood (`caps: []`, zero external deps) multi-sheet, multi-page Landscape A4 PDF 1.4 exporter
+/// with Turkish glyph encoding (`/WinAnsiEncoding` + `/Differences`), dynamic column fit (up to 24 cols),
+/// styled header banner, and borders.
+pub fn export_pdf_bytes(wb: core.Workbook, _sheet_idx: u64) -> Vec<u8> {
     // Landscape A4: 842 x 595 pt
     let page_w: f64 = 842.0
     let page_h: f64 = 595.0
-    let margin: f64 = 36.0
+    let margin: f64 = 28.0
     let table_w = page_w - 2.0 * margin
-    let row_h: f64 = 20.0
-    let rows_per_page: u64 = 23u64
+    let row_h: f64 = 19.0
+    let rows_per_page: u64 = 24u64
 
-    // Compute proportional column widths
-    let sum_w: f64 = 0.0
-    let col_ws: Vec<f64> = []
-    let c: u32 = 0u32
-    while c < mc {
-        let w = wb.get_col_width(sh, c).to_f64()
-        col_ws.push(w)
-        sum_w += w
-        c += 1u32
-    }
-    let scale = if sum_w > 0.0 { table_w / sum_w } else { 1.0 }
-    let ci: u64 = 0u64
-    while ci < col_ws.len() {
-        col_ws[ci] = col_ws[ci] * scale
-        ci += 1u64
-    }
-
-    let total_pages: u64 = (vis_rows.len() + rows_per_page - 1u64) / rows_per_page
-    if total_pages == 0u64 {
-        total_pages = 1u64
-    }
-
-    // Build page content streams
+    let sheet_count = if wb.sheets.len() > 0u64 { wb.sheets.len() } else { 1u64 }
     let streams: Vec<std.bytes.Bytes> = []
-    let pg: u64 = 0u64
-    while pg < total_pages {
-        let st = std.bytes.Bytes.new()
 
-        // Top Crimson Accent Banner
-        st.push_str("0.08 0.11 0.16 rg ")
-        push_pdf_f2(mut st, margin)
-        st.push_str(" ")
-        push_pdf_f2(mut st, page_h - 62.0)
-        st.push_str(" ")
-        push_pdf_f2(mut st, table_w)
-        st.push_str(" 28.00 re f\n")
+    let sh: u64 = 0u64
+    while sh < sheet_count {
+        let sheet_name = if sh < wb.sheets.len() { wb.sheets[sh].name.clone() } else { "Sayfa1" }
+        let (raw_mr, raw_mc) = if sh < wb.sheets.len() { wb.sheet_bounds(sh) } else { (1u32, 1u32) }
+        let mr = if raw_mr == 0u32 { 1u32 } else if raw_mr > 2000u32 { 2000u32 } else { raw_mr }
+        let mc = if raw_mc == 0u32 { 1u32 } else if raw_mc > 24u32 { 24u32 } else { raw_mc }
+        let font_sz: f64 = if mc <= 12u32 { 9.0 } else if mc <= 16u32 { 7.5 } else { 6.5 }
+        let char_w: f64 = font_sz * 0.56
 
-        // Brand + Sheet title
-        st.push_str("0.88 0.11 0.28 rg BT /F2 13 Tf ")
-        push_pdf_f2(mut st, margin + 10.0)
-        st.push_str(" ")
-        push_pdf_f2(mut st, page_h - 52.0)
-        st.push_str(" Td (BloodSheet) Tj ET\n")
-
-        st.push_str("0.92 0.94 0.97 rg BT /F2 11 Tf ")
-        push_pdf_f2(mut st, margin + 104.0)
-        st.push_str(" ")
-        push_pdf_f2(mut st, page_h - 52.0)
-        st.push_str(" Td ")
-        push_pdf_text_escaped(mut st, "- ${sheet_name}", 60u64)
-        st.push_str(" Tj ET\n")
-
-        st.push_str("0.65 0.70 0.78 rg BT /F1 9 Tf ")
-        push_pdf_f2(mut st, page_w - margin - 72.0)
-        st.push_str(" ")
-        push_pdf_f2(mut st, page_h - 51.0)
-        st.push_str(" Td (Sayfa ${pg + 1u64} / ${total_pages}) Tj ET\n")
-
-        let start_ix = pg * rows_per_page
-        let end_ix = if start_ix + rows_per_page < vis_rows.len() { start_ix + rows_per_page } else { vis_rows.len() }
-        let cur_y = page_h - 74.0
-
-        let ri = start_ix
-        while ri < end_ix {
-            let row_num = vis_rows[ri]
-            let row_bot = cur_y - row_h
-            let is_hdr = row_num == 0u32
-
-            // Row background (dark header or subtle zebra stripe)
-            if is_hdr {
-                st.push_str("0.15 0.19 0.27 rg ")
-                push_pdf_f2(mut st, margin)
-                st.push_str(" ")
-                push_pdf_f2(mut st, row_bot)
-                st.push_str(" ")
-                push_pdf_f2(mut st, table_w)
-                st.push_str(" ")
-                push_pdf_f2(mut st, row_h)
-                st.push_str(" re f\n")
-            } else if ((ri - start_ix) & 1u64) == 1u64 {
-                st.push_str("0.96 0.97 0.99 rg ")
-                push_pdf_f2(mut st, margin)
-                st.push_str(" ")
-                push_pdf_f2(mut st, row_bot)
-                st.push_str(" ")
-                push_pdf_f2(mut st, table_w)
-                st.push_str(" ")
-                push_pdf_f2(mut st, row_h)
-                st.push_str(" re f\n")
+        // Collect visible rows (respecting AutoFilter)
+        let vis_rows: Vec<u32> = []
+        let r: u32 = 0u32
+        while r < mr {
+            if !wb.is_row_hidden(sh, r) {
+                vis_rows.push(r)
             }
-
-            // Cells in row
-            let cur_x = margin
-            let col: u32 = 0u32
-            while col < mc {
-                let cw = col_ws[col.to_u64()]
-                // Cell grid border
-                st.push_str("0.82 0.85 0.90 RG 0.5 w ")
-                push_pdf_f2(mut st, cur_x)
-                st.push_str(" ")
-                push_pdf_f2(mut st, row_bot)
-                st.push_str(" ")
-                push_pdf_f2(mut st, cw)
-                st.push_str(" ")
-                push_pdf_f2(mut st, row_h)
-                st.push_str(" re S\n")
-
-                let coord = core.CellCoord.new(row_num, col)
-                let disp = wb.get_formatted_display(sh, coord)
-                if !disp.is_empty() {
-                    let cst = wb.get_cell_style(sh, coord)
-                    let font_ref = if is_hdr || cst.bold { "/F2" } else { "/F1" }
-                    if is_hdr {
-                        st.push_str("0.97 0.98 1.00 rg ")
-                    } else {
-                        st.push_str("0.10 0.13 0.18 rg ")
-                    }
-                    let max_chars = if cw > 14.0 { ((cw - 8.0) / 5.4).to_u64() } else { 2u64 }
-                    let safe_max = if max_chars < 2u64 { 2u64 } else { max_chars }
-                    st.push_str("BT ${font_ref} 9 Tf ")
-                    push_pdf_f2(mut st, cur_x + 4.0)
-                    st.push_str(" ")
-                    push_pdf_f2(mut st, row_bot + 6.0)
-                    st.push_str(" Td ")
-                    push_pdf_text_escaped(mut st, disp, safe_max)
-                    st.push_str(" Tj ET\n")
-                }
-
-                cur_x += cw
-                col += 1u32
-            }
-
-            cur_y = row_bot
-            ri += 1u64
+            r += 1u32
+        }
+        if vis_rows.len() == 0u64 {
+            vis_rows.push(0u32)
         }
 
-        // Footer note
-        st.push_str("0.45 0.50 0.58 rg BT /F1 8 Tf ")
-        push_pdf_f2(mut st, margin)
-        st.push_str(" 18.00 Td (BloodSheet Yerel PDF Raporu - %100 Cevrimdisi) Tj ET\n")
+        // Compute proportional column widths across ALL columns
+        let sum_w: f64 = 0.0
+        let col_ws: Vec<f64> = []
+        let c: u32 = 0u32
+        while c < mc {
+            let w = wb.get_col_width(sh, c).to_f64()
+            col_ws.push(w)
+            sum_w += w
+            c += 1u32
+        }
+        let scale = if sum_w > 0.0 { table_w / sum_w } else { 1.0 }
+        let ci: u64 = 0u64
+        while ci < col_ws.len() {
+            col_ws[ci] = col_ws[ci] * scale
+            ci += 1u64
+        }
 
-        streams.push(move st)
-        pg += 1u64
+        let sh_pages: u64 = (vis_rows.len() + rows_per_page - 1u64) / rows_per_page
+        if sh_pages == 0u64 { sh_pages = 1u64 }
+
+        let pg: u64 = 0u64
+        while pg < sh_pages {
+            let st = std.bytes.Bytes.new()
+
+            // Top Crimson Accent Banner
+            st.push_str("0.08 0.11 0.16 rg ")
+            push_pdf_f2(mut st, margin)
+            st.push_str(" ")
+            push_pdf_f2(mut st, page_h - 56.0)
+            st.push_str(" ")
+            push_pdf_f2(mut st, table_w)
+            st.push_str(" 28.00 re f\n")
+
+            // Brand + Sheet title
+            st.push_str("0.88 0.11 0.28 rg BT /F2 13 Tf ")
+            push_pdf_f2(mut st, margin + 10.0)
+            st.push_str(" ")
+            push_pdf_f2(mut st, page_h - 46.0)
+            st.push_str(" Td (BloodSheet) Tj ET\n")
+
+            st.push_str("0.92 0.94 0.97 rg BT /F2 11 Tf ")
+            push_pdf_f2(mut st, margin + 104.0)
+            st.push_str(" ")
+            push_pdf_f2(mut st, page_h - 46.0)
+            st.push_str(" Td ")
+            push_pdf_text_escaped(mut st, "- ${sheet_name} (${mc} sutun)", 60u64)
+            st.push_str(" Tj ET\n")
+
+            st.push_str("0.65 0.70 0.78 rg BT /F1 9 Tf ")
+            push_pdf_f2(mut st, page_w - margin - 88.0)
+            st.push_str(" ")
+            push_pdf_f2(mut st, page_h - 45.0)
+            st.push_str(" Td (Sayfa ${pg + 1u64} / ${sh_pages}) Tj ET\n")
+
+            let start_ix = pg * rows_per_page
+            let end_ix = if start_ix + rows_per_page < vis_rows.len() { start_ix + rows_per_page } else { vis_rows.len() }
+            let cur_y = page_h - 68.0
+
+            let ri = start_ix
+            while ri < end_ix {
+                let row_num = vis_rows[ri]
+                let row_bot = cur_y - row_h
+                let is_hdr = row_num == 0u32
+
+                if is_hdr {
+                    st.push_str("0.15 0.19 0.27 rg ")
+                    push_pdf_f2(mut st, margin)
+                    st.push_str(" ")
+                    push_pdf_f2(mut st, row_bot)
+                    st.push_str(" ")
+                    push_pdf_f2(mut st, table_w)
+                    st.push_str(" ")
+                    push_pdf_f2(mut st, row_h)
+                    st.push_str(" re f\n")
+                } else if ((ri - start_ix) & 1u64) == 1u64 {
+                    st.push_str("0.96 0.97 0.99 rg ")
+                    push_pdf_f2(mut st, margin)
+                    st.push_str(" ")
+                    push_pdf_f2(mut st, row_bot)
+                    st.push_str(" ")
+                    push_pdf_f2(mut st, table_w)
+                    st.push_str(" ")
+                    push_pdf_f2(mut st, row_h)
+                    st.push_str(" re f\n")
+                }
+
+                let cur_x = margin
+                let col: u32 = 0u32
+                while col < mc {
+                    let cw = col_ws[col.to_u64()]
+                    st.push_str("0.82 0.85 0.90 RG 0.5 w ")
+                    push_pdf_f2(mut st, cur_x)
+                    st.push_str(" ")
+                    push_pdf_f2(mut st, row_bot)
+                    st.push_str(" ")
+                    push_pdf_f2(mut st, cw)
+                    st.push_str(" ")
+                    push_pdf_f2(mut st, row_h)
+                    st.push_str(" re S\n")
+
+                    let coord = core.CellCoord.new(row_num, col)
+                    let disp = wb.get_formatted_display(sh, coord)
+                    if !disp.is_empty() {
+                        let cst = wb.get_cell_style(sh, coord)
+                        let font_ref = if is_hdr || cst.bold { "/F2" } else { "/F1" }
+                        if is_hdr {
+                            st.push_str("0.97 0.98 1.00 rg ")
+                        } else {
+                            st.push_str("0.10 0.13 0.18 rg ")
+                        }
+                        let max_chars = if cw > 10.0 { ((cw - 6.0) / char_w).to_u64() } else { 2u64 }
+                        let safe_max = if max_chars < 2u64 { 2u64 } else { max_chars }
+                        st.push_str("BT ${font_ref} ")
+                        push_pdf_f2(mut st, font_sz)
+                        st.push_str(" Tf ")
+                        push_pdf_f2(mut st, cur_x + 3.0)
+                        st.push_str(" ")
+                        push_pdf_f2(mut st, row_bot + 6.0)
+                        st.push_str(" Td ")
+                        push_pdf_text_escaped(mut st, disp, safe_max)
+                        st.push_str(" Tj ET\n")
+                    }
+
+                    cur_x += cw
+                    col += 1u32
+                }
+
+                cur_y = row_bot
+                ri += 1u64
+            }
+
+            st.push_str("0.45 0.50 0.58 rg BT /F1 8 Tf ")
+            push_pdf_f2(mut st, margin)
+            st.push_str(" 16.00 Td (BloodSheet Yerel PDF Raporu - %100 Cevrimdisi) Tj ET\n")
+
+            streams.push(move st)
+            pg += 1u64
+        }
+        sh += 1u64
     }
+
+    let total_pages = streams.len()
 
     // Assemble PDF 1.4 objects:
     // 1: Catalog, 2: Pages, 3: Encoding (Turkish WinAnsi), 4: F1 Helvetica, 5: F2 Helvetica-Bold,

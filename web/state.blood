@@ -122,6 +122,7 @@ pub enum Msg {
     OpenPivotBar,
     ClosePivotBar,
     CyclePivotRowCol,
+    CyclePivotColCol,
     CyclePivotValCol,
     CyclePivotAgg,
     RunPivot,
@@ -271,6 +272,7 @@ pub struct AppModel {
     pub val_dropdown_open: bool = false
     pub pivot_bar_open: bool = false
     pub pivot_row_col: u32 = 5u32
+    pub pivot_col_col: Option<u32> = .None
     pub pivot_val_col: u32 = 4u32
     pub pivot_agg: core.PivotAgg = .Sum
     pub chart_open: bool = false

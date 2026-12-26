@@ -819,6 +819,17 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             let lim = if mc > 0u32 { mc } else { 1u32 }
             s.pivot_row_col = (s.pivot_row_col + 1u32) % lim
         }
+        .CyclePivotColCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            if mc == 0u32 {
+                s.pivot_col_col = .None
+            } else {
+                s.pivot_col_col = match s.pivot_col_col {
+                    .None => .Some(0u32),
+                    .Some(c) => if c + 1u32 < mc { .Some(c + 1u32) } else { .None },
+                }
+            }
+        }
         .CyclePivotValCol => {
             let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
             let lim = if mc > 0u32 { mc } else { 1u32 }
@@ -855,7 +866,7 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                         }
                         c += 1u32
                     }
-                    if !row_has_val {
+                    if !row_has_val || core.is_summary_row(s.wb, sh, r, mc) {
                         break
                     }
                     end_r = r
@@ -867,7 +878,7 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 src_sheet: sh,
                 src_range: src_rng,
                 row_col: s.pivot_row_col,
-                col_col: .None,
+                col_col: s.pivot_col_col,
                 val_col: s.pivot_val_col,
                 agg: s.pivot_agg,
                 target_name: "Özet Tablo",
@@ -1789,11 +1800,11 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .GoalValueChange { change } => { let _ = s.goal_value_field.apply_change(change) }
         .GoalChangeCellChange { change } => { let _ = s.goal_change_field.apply_change(change) }
         .RunGoalSeek => {
-            let t_opt = core.parse_a1(s.goal_target_field.value.trim())
-            let c_opt = core.parse_a1(s.goal_change_field.value.trim())
+            let t_opt = parse_sheet_cell_ref(s.wb, s.wb.active_sheet, s.goal_target_field.value)
+            let c_opt = parse_sheet_cell_ref(s.wb, s.wb.active_sheet, s.goal_change_field.value)
             let v_opt = core.parse_f64_strict(s.goal_value_field.value.trim())
-            if t_opt is .Some(tc) && c_opt is .Some(cc) && v_opt is .Some(tv) {
-                let res = s.wb.goal_seek(s.wb.active_sheet, tc, tv, cc)
+            if t_opt is .Some((t_sh, tc)) && c_opt is .Some((c_sh, cc)) && v_opt is .Some(tv) {
+                let res = s.wb.goal_seek_sheets(t_sh, tc, tv, c_sh, cc)
                 sync_formula_from_active(mut s)
                 if res.converged {
                     s.status_msg = "Hedef Ara çözüldü: ${core.format_a1(cc)} = ${core.format_number(res.found_input)} -> ${core.format_a1(tc)} = ${core.format_number(res.achieved_output)}"
@@ -1801,7 +1812,7 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                     s.status_msg = "Hedef Ara yakınsamadı (formül değişen hücreye bağlı mı?)"
                 }
             } else {
-                s.status_msg = "Geçerli hücre (ör. E8, C2) ve sayısal hedef değer girin"
+                s.status_msg = "Geçerli hücre (ör. E8 veya Yatirim!B7) ve sayısal hedef değer girin"
             }
         }
         .ToggleProfile => {
@@ -1811,7 +1822,21 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .ToggleTrace => {
             s.trace_active = !s.trace_active
-            s.status_msg = if s.trace_active { "Formül Denetimi etkin (Mavi: Kaynak · Yeşil: Bağımlı)" } else { "Formül Denetimi kapatıldı" }
+            if s.trace_active {
+                let all_p = s.wb.trace_precedents_all(s.wb.active_sheet, s.active)
+                let all_d = s.wb.trace_dependents_all(s.wb.active_sheet, s.active)
+                let cross_p: u64 = 0u64
+                for (sh_i, _) in all_p { if sh_i != s.wb.active_sheet { cross_p += 1u64 } }
+                let cross_d: u64 = 0u64
+                for (sh_i, _) in all_d { if sh_i != s.wb.active_sheet { cross_d += 1u64 } }
+                if cross_p > 0u64 || cross_d > 0u64 {
+                    s.status_msg = "Denetim: ${all_p.len()} kaynak (${cross_p} diğer sayfa) · ${all_d.len()} bağımlı (${cross_d} diğer sayfa)"
+                } else {
+                    s.status_msg = "Formül Denetimi etkin (Mavi: Kaynak · Yeşil: Bağımlı)"
+                }
+            } else {
+                s.status_msg = "Formül Denetimi kapatıldı"
+            }
         }
         .TakeSnapshot => {
             let sh = s.wb.active_sheet
@@ -1856,6 +1881,35 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         cmds.focus(formula_input_id())
     }
     move cmds
+}
+
+/// Parses either `A1` (on `default_sheet`) or `SheetName!A1` / `'Sheet Name'!A1` for cross-sheet Goal Seek.
+priv fn parse_sheet_cell_ref(wb: core.Workbook, default_sheet: u64, raw: str) -> Option<(u64, core.CellCoord)> {
+    let t = raw.trim()
+    if t.is_empty() {
+        return .None
+    }
+    let bang_res = try t.find("!")
+    if bang_res is .Ok(bang) {
+        let sname_raw = t[0u64..bang].trim()
+        let sname = if sname_raw.len() >= 2u64 && sname_raw.starts_with("'") && sname_raw.ends_with("'") {
+            sname_raw[1u64..sname_raw.len() - 1u64].clone()
+        } else {
+            sname_raw.clone()
+        }
+        let cell_part = t[bang + 1u64..t.len()].trim()
+        if wb.find_sheet(sname) is .Some(sh_i) {
+            if core.parse_a1(cell_part) is .Some(c) {
+                return .Some((sh_i, c))
+            }
+        }
+        return .None
+    }
+    if core.parse_a1(t) is .Some(c) {
+        .Some((default_sheet, c))
+    } else {
+        .None
+    }
 }
 
 priv fn apply_color_for_target(mut s: AppModel, rgb: u32) {

@@ -17,43 +17,87 @@ priv fn trim_undo_to(mut wb: Workbook, target_len: u64) {
     }
 }
 
-priv fn goal_seek_eval(mut wb: Workbook, sheet_idx: u64, changing_coord: CellCoord, target_coord: CellCoord, x: f64) -> Option<f64> {
-    wb.set_cell(sheet_idx, changing_coord, format_number(x))
-    match wb.get_value(sheet_idx, target_coord) {
+/// Returns true if `row` looks like a table summary/total row (e.g. `TOPLAM`, `TOPLAM/ORT`, `ÖZET`, `TOTAL`)
+/// containing at least one formula so SQL GROUP BY, charts, and column profiles do not double-count it.
+pub fn is_summary_row(wb: Workbook, sheet_idx: u64, row: u32, max_c: u32) -> bool {
+    if row == 0u32 || sheet_idx >= wb.sheets.len() {
+        return false
+    }
+    let lbl = fold_lower_tr(wb.get_display(sheet_idx, CellCoord.new(row, 0u32)).trim())
+    let is_tot_lbl = lbl.starts_with("toplam")
+        || lbl.starts_with("özet")
+        || lbl.starts_with("ozet")
+        || lbl.starts_with("genel toplam")
+        || lbl.starts_with("total")
+        || lbl.starts_with("subtotal")
+        || lbl == "ortalama"
+        || lbl == "en yüksek"
+        || lbl == "en yuksek"
+        || lbl == "en düşük"
+        || lbl == "en dusuk"
+    if !is_tot_lbl {
+        return false
+    }
+    let c: u32 = 0u32
+    while c < max_c {
+        let raw = wb.get_raw(sheet_idx, CellCoord.new(row, c)).trim()
+        if raw.starts_with("=") {
+            return true
+        }
+        c += 1u32
+    }
+    false
+}
+
+priv fn goal_seek_eval(
+    mut wb: Workbook,
+    changing_sheet: u64,
+    changing_coord: CellCoord,
+    target_sheet: u64,
+    target_coord: CellCoord,
+    x: f64,
+) -> Option<f64> {
+    wb.set_cell(changing_sheet, changing_coord, format_number(x))
+    match wb.get_value(target_sheet, target_coord) {
         .Number { v } => if std.f64.is_finite(v) { .Some(v) } else { .None },
         _ => .None,
     }
 }
 
-/// Pure-Blood What-If Goal Seek solver using damped Secant / Newton iterations.
-/// Finds `changing_coord` numeric value such that `target_coord` evaluates to `target_val`,
-/// committing the final value as a single Undo entry (or reverting on divergence).
-pub fn Workbook.goal_seek(
+/// Pure-Blood What-If Goal Seek solver using damped Secant iterations across same or different sheets.
+/// Finds `changing_coord` on `changing_sheet` such that `target_coord` on `target_sheet` evaluates to `target_val`,
+/// committing the final value as a single Undo entry ONLY upon true convergence (else reverting cleanly).
+pub fn Workbook.goal_seek_sheets(
     mut wb: Workbook,
-    sheet_idx: u64,
+    target_sheet: u64,
     target_coord: CellCoord,
     target_val: f64,
+    changing_sheet: u64,
     changing_coord: CellCoord,
 ) -> GoalSeekResult {
-    if sheet_idx >= wb.sheets.len() || target_coord == changing_coord || !std.f64.is_finite(target_val) {
+    if target_sheet >= wb.sheets.len() || changing_sheet >= wb.sheets.len() || !std.f64.is_finite(target_val) {
         return GoalSeekResult {}
     }
-    let orig_raw = wb.get_raw(sheet_idx, changing_coord)
-    let x0: f64 = match wb.get_value(sheet_idx, changing_coord) {
+    if target_sheet == changing_sheet && target_coord == changing_coord {
+        return GoalSeekResult {}
+    }
+    let orig_raw = wb.get_raw(changing_sheet, changing_coord)
+    let x0: f64 = match wb.get_value(changing_sheet, changing_coord) {
         .Number { v } => v,
         _ => 1.0,
     }
+    let tol: f64 = if std.f64.abs(target_val) > 1.0 { std.f64.abs(target_val) * 1e-6 } else { 1e-5 }
 
     // Save undo stack length so intermediate probe writes don't pollute undo history
     let undo_len_before = wb.undo_stack.len()
 
-    let f0_opt = goal_seek_eval(mut wb, sheet_idx, changing_coord, target_coord, x0)
+    let f0_opt = goal_seek_eval(mut wb, changing_sheet, changing_coord, target_sheet, target_coord, x0)
     let .Some(f0) = f0_opt else {
-        wb.set_cell(sheet_idx, changing_coord, orig_raw)
+        wb.set_cell(changing_sheet, changing_coord, orig_raw)
         trim_undo_to(mut wb, undo_len_before)
         return GoalSeekResult {}
     }
-    if std.f64.abs(f0 - target_val) <= 1e-6 {
+    if std.f64.abs(f0 - target_val) <= tol {
         trim_undo_to(mut wb, undo_len_before)
         return GoalSeekResult { converged: true, iterations: 0u32, found_input: x0, achieved_output: f0 }
     }
@@ -62,9 +106,9 @@ pub fn Workbook.goal_seek(
     let x_prev = x0
     let y_prev = f0 - target_val
     let x_cur = x0 + step
-    let y_cur_opt = goal_seek_eval(mut wb, sheet_idx, changing_coord, target_coord, x_cur)
+    let y_cur_opt = goal_seek_eval(mut wb, changing_sheet, changing_coord, target_sheet, target_coord, x_cur)
     let .Some(f_cur0) = y_cur_opt else {
-        wb.set_cell(sheet_idx, changing_coord, orig_raw)
+        wb.set_cell(changing_sheet, changing_coord, orig_raw)
         trim_undo_to(mut wb, undo_len_before)
         return GoalSeekResult {}
     }
@@ -74,25 +118,25 @@ pub fn Workbook.goal_seek(
     let best_err = if std.f64.abs(y_cur) < std.f64.abs(y_prev) { std.f64.abs(y_cur) } else { std.f64.abs(y_prev) }
     let best_out = if std.f64.abs(y_cur) < std.f64.abs(y_prev) { f_cur0 } else { f0 }
 
-    let converged = best_err <= 1e-5
+    let converged = best_err <= tol
     let iters: u32 = 1u32
-    while iters < 60u32 && !converged {
+    while iters < 80u32 && !converged {
         let dy = y_cur - y_prev
-        if std.f64.abs(dy) < 1e-14 {
+        if std.f64.abs(dy) < 1e-15 {
             break
         }
         let raw_next = x_cur - y_cur * (x_cur - x_prev) / dy
         if !std.f64.is_finite(raw_next) || std.f64.abs(raw_next) > 1e15 {
             break
         }
-        let .Some(fn_val) = goal_seek_eval(mut wb, sheet_idx, changing_coord, target_coord, raw_next) else { break }
+        let .Some(fn_val) = goal_seek_eval(mut wb, changing_sheet, changing_coord, target_sheet, target_coord, raw_next) else { break }
         let err_next = fn_val - target_val
         if std.f64.abs(err_next) < best_err {
             best_x = raw_next
             best_err = std.f64.abs(err_next)
             best_out = fn_val
         }
-        if std.f64.abs(err_next) <= 1e-5 {
+        if std.f64.abs(err_next) <= tol {
             converged = true
             iters += 1u32
             break
@@ -104,23 +148,64 @@ pub fn Workbook.goal_seek(
         iters += 1u32
     }
 
-    // Restore original cell silently, then commit final solution as a clean single Undo step
+    // Restore original cell silently, then commit final solution ONLY if truly converged
     trim_undo_to(mut wb, undo_len_before)
-    if converged || best_err < std.f64.abs(f0 - target_val) {
-        let clean_x = std.f64.round(best_x * 10000.0) / 10000.0
-        let _ = goal_seek_eval(mut wb, sheet_idx, changing_coord, target_coord, x0)
+    if converged {
+        let near_int = std.f64.round(best_x)
+        let clean_x = if std.f64.abs(best_x - near_int) < 1e-9 { near_int } else { best_x }
+        wb.set_cell(changing_sheet, changing_coord, orig_raw)
         trim_undo_to(mut wb, undo_len_before)
-        wb.set_cell(sheet_idx, changing_coord, format_number(clean_x))
-        let final_out = match wb.get_value(sheet_idx, target_coord) {
+        wb.set_cell(changing_sheet, changing_coord, format_number(clean_x))
+        let final_out = match wb.get_value(target_sheet, target_coord) {
             .Number { v } => v,
             _ => best_out,
         }
         GoalSeekResult { converged: true, iterations: iters, found_input: clean_x, achieved_output: final_out }
     } else {
-        wb.set_cell(sheet_idx, changing_coord, orig_raw)
+        wb.set_cell(changing_sheet, changing_coord, orig_raw)
         trim_undo_to(mut wb, undo_len_before)
         GoalSeekResult { converged: false, iterations: iters, found_input: x0, achieved_output: f0 }
     }
+}
+
+pub fn Workbook.goal_seek(
+    mut wb: Workbook,
+    sheet_idx: u64,
+    target_coord: CellCoord,
+    target_val: f64,
+    changing_coord: CellCoord,
+) -> GoalSeekResult {
+    wb.goal_seek_sheets(sheet_idx, target_coord, target_val, sheet_idx, changing_coord)
+}
+
+/// Returns all (same-sheet and cross-sheet) precedent cells read by `coord`'s formula.
+pub fn Workbook.trace_precedents_all(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> Vec<(u64, CellCoord)> {
+    let out: Vec<(u64, CellCoord)> = []
+    if sheet_idx >= wb.sheets.len() {
+        return out
+    }
+    let key = pack_sheet_cell(sheet_idx.to_u32(), coord)
+    if wb.graph.deps.get_view(key) is .Some(deps) {
+        for dk in deps.view_of() {
+            out.push((unpack_sheet_idx(dk).to_u64(), unpack_sheet_coord(dk)))
+        }
+    }
+    out
+}
+
+/// Returns all (same-sheet and cross-sheet) dependent cells whose formulas depend on `coord`.
+pub fn Workbook.trace_dependents_all(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> Vec<(u64, CellCoord)> {
+    let out: Vec<(u64, CellCoord)> = []
+    if sheet_idx >= wb.sheets.len() {
+        return out
+    }
+    let key = pack_sheet_cell(sheet_idx.to_u32(), coord)
+    if wb.graph.rev.get_view(key) is .Some(rdeps) {
+        for rk in rdeps.view_of() {
+            out.push((unpack_sheet_idx(rk).to_u64(), unpack_sheet_coord(rk)))
+        }
+    }
+    out
 }
 
 /// Returns same-sheet precedent cells read by `coord`'s formula (Trace Precedents).
@@ -170,13 +255,17 @@ pub struct ColProfile {
     pub max_v: f64 = 0.0
     pub mean_v: f64 = 0.0
     pub median_v: f64 = 0.0
+    pub std_dev: f64 = 0.0
+    pub q1: f64 = 0.0
+    pub q3: f64 = 0.0
+    pub outlier_count: u32 = 0u32
     pub sum_v: f64 = 0.0
     pub bins: [u32; 8] = [0u32; 8]
     pub top_values: Vec<(str, u32)> = []
 }
 
-/// Computes a live data-quality & distribution profile for `col` (rows 1..max_r):
-/// completeness, cardinality, numeric stats, 8-bin histogram, and top frequent values.
+/// Computes a live data-quality & distribution profile for `col` (rows 1..max_r, excluding summary rows):
+/// completeness, cardinality, numeric stats (mean, median, std_dev, Q1/Q3, Tukey outliers), 8-bin histogram, top values.
 pub fn Workbook.profile_column(wb: Workbook, sheet_idx: u64, col: u32) -> ColProfile {
     let prof = ColProfile {}
     if sheet_idx >= wb.sheets.len() {
@@ -184,7 +273,7 @@ pub fn Workbook.profile_column(wb: Workbook, sheet_idx: u64, col: u32) -> ColPro
     }
     let hdr = wb.get_display(sheet_idx, CellCoord.new(0u32, col)).trim()
     prof.header = if hdr.is_empty() { col_to_letters(col) } else { hdr }
-    let (mr, _mc) = wb.sheet_bounds(sheet_idx)
+    let (mr, mc) = wb.sheet_bounds(sheet_idx)
     if mr <= 1u32 {
         return prof
     }
@@ -195,6 +284,10 @@ pub fn Workbook.profile_column(wb: Workbook, sheet_idx: u64, col: u32) -> ColPro
 
     let r: u32 = 1u32
     while r < mr {
+        if is_summary_row(wb, sheet_idx, r, mc) {
+            r += 1u32
+            continue
+        }
         prof.total_rows += 1u32
         let val = wb.get_value(sheet_idx, CellCoord.new(r, col))
         match val {
@@ -243,6 +336,20 @@ pub fn Workbook.profile_column(wb: Workbook, sheet_idx: u64, col: u32) -> ColPro
         } else {
             (nums[n / 2u64 - 1u64] + nums[n / 2u64]) * 0.5
         }
+        prof.q1 = nums[n / 4u64]
+        prof.q3 = nums[(n * 3u64) / 4u64]
+        let iqr = prof.q3 - prof.q1
+        let lo_f = prof.q1 - 1.5 * iqr
+        let hi_f = prof.q3 + 1.5 * iqr
+        let var_sum: f64 = 0.0
+        for v in nums {
+            let d = v - prof.mean_v
+            var_sum += d * d
+            if iqr > 1e-12 && (v < lo_f || v > hi_f) {
+                prof.outlier_count += 1u32
+            }
+        }
+        prof.std_dev = if n > 1u64 { std.f64.sqrt(var_sum / (n - 1u64).to_f64()) } else { 0.0 }
         let span = prof.max_v - prof.min_v
         for v in nums {
             let bi: u64 = if span <= 1e-12 {

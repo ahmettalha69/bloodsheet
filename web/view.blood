@@ -73,7 +73,7 @@ priv fn palette(dark: bool) -> Palette {
             accent: ui.Color.from_rgb(0xbe123cu32, 1.0),
             freeze_line: ui.Color.from_rgb(0x475569u32, 1.0),
             text: ui.Color.from_rgb(0x0f172au32, 1.0),
-            muted: ui.Color.from_rgb(0x64748bu32, 1.0),
+            muted: ui.Color.from_rgb(0x475569u32, 1.0),
             num_text: ui.Color.from_rgb(0x1d4ed8u32, 1.0),
             err_text: ui.Color.from_rgb(0xbe123cu32, 1.0),
             badge_bg: ui.Color.from_rgb(0xdcfce7u32, 1.0),
@@ -292,12 +292,11 @@ priv fn ctx_menu_row(
     kbd_st: ui.StyleId,
     move msg: Msg,
 ) {
-    v.row(key, ui.Box { w: .Fill, h: .Fixed(26.0), align: .Center, style: row_st }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(22.0), align: .Center, style: row_st }) { mut v =>
         v.on_click(move msg)
-        v.text("l", label, lbl_st)
-        v.space()
+        v.text_box("l", label, .Fill, .Hug, lbl_st)
         if !shortcut.is_empty() {
-            v.text("k", shortcut, kbd_st)
+            v.text_box("k", shortcut, .Fixed(56.0), .Hug, kbd_st)
         }
     }
 }
@@ -336,16 +335,29 @@ priv fn draw_context_menu(s: AppModel, menu: ContextMenu, pal: Palette, mut v: u
     })
     let lbl_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let danger_lbl_st = v.style(ui.Style { color: .Some(pal.err_text), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
-    let kbd_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+    let kbd_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(10.5, ui.FACE_MONO), text_align: .Some(.Right) })
 
     v.stack("ctx-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .CloseContextMenu)
         v.rect("ctx-backdrop", ui.Box { w: .Fill, h: .Fill })
         v.on_click(.CloseContextMenu)
 
-        let pos_pad = ui.Insets { left: menu.x, top: menu.y, right: 0.0, bottom: 0.0, specified: true }
+        let est_h: f32 = 588.0
+        let cx = if menu.x + CTX_MENU_W + 8.0 > s.viewport_w {
+            let lx = s.viewport_w - CTX_MENU_W - 8.0
+            if lx < 8.0 { 8.0 } else { lx }
+        } else {
+            menu.x
+        }
+        let cy = if menu.y + est_h + 8.0 > s.viewport_h {
+            let uy = s.viewport_h - est_h - 8.0
+            if uy < 8.0 { 8.0 } else { uy }
+        } else {
+            menu.y
+        }
+        let pos_pad = ui.Insets { left: cx, top: cy, right: 0.0, bottom: 0.0, specified: true }
         v.col("ctx-pos", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
-            v.col("ctx-card", ui.Box { w: .Fixed(CTX_MENU_W), h: .Hug, gap: 2.0, style: card_st }) { mut v =>
+            v.col("ctx-card", ui.Box { w: .Fixed(CTX_MENU_W), h: .Hug, gap: 1.0, style: card_st }) { mut v =>
                 let sel_lbl = core.format_range(s.selection_range())
                 v.text("ctx-title", "Hücre ${sel_lbl}", head_st)
                 v.rect("sep0", ui.Box { w: .Fill, h: .Fixed(1.0), style: sep_st })
@@ -751,9 +763,9 @@ priv fn draw_table_menu(pal: Palette, mut v: ui.View<Msg>) {
         v.key(.Escape, ui.Mods {}, .ToggleTableMenu)
         v.rect("tm-backdrop", ui.Box { w: .Fill, h: .Fill })
         v.on_click(.ToggleTableMenu)
-        let pos_pad = ui.Insets { left: 660.0, top: TOOLBAR_H + FORMAT_BAR_H + 4.0, right: 0.0, bottom: 0.0, specified: true }
+        let pos_pad = ui.Insets { left: 640.0, top: TOOLBAR_H + FORMAT_BAR_H + 4.0, right: 0.0, bottom: 0.0, specified: true }
         v.col("tm-pos", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
-            v.col("tm-card", ui.Box { w: .Fixed(332.0), h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+            v.col("tm-card", ui.Box { w: .Fixed(368.0), h: .Hug, gap: 8.0, style: card_st }) { mut v =>
                 v.text("tm-h1", "Tablo Olarak Biçimlendir (6 Tema)", head_st)
                 let t_names: [str; 6] = ["Bordo", "Safir", "Zümrüt", "Amber", "Grafit", "Minimal"]
                 let t_rgbs: [u32; 6] = [0x9f1239u32, 0x1d4ed8u32, 0x047857u32, 0xb45309u32, 0x334155u32, 0x64748bu32]
@@ -891,8 +903,8 @@ priv fn draw_freeze_menu(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
 
 priv fn draw_incell_editor(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
     let .Some((cx, cy, cw, ch)) = active_cell_rect(s) else { return }
-    let ew = if cw > 160.0 { cw } else { 160.0 }
-    let eh = if ch > 26.0 { ch } else { 26.0 }
+    let ew = if cw > 116.0 { cw } else { 116.0 }
+    let eh = if ch > 24.0 { ch } else { 24.0 }
     let ed_st = v.style(ui.Style {
         overlay: true,
         bg: .Some(pal.bg),
@@ -900,11 +912,11 @@ priv fn draw_incell_editor(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
         border: .Some(pal.accent),
         color: .Some(pal.text),
         font: ui.Font.sized(12.5 * s.zoom_scale(), ui.FACE_MONO),
-        pad: ui.Insets.xy(5.0, 2.0),
-        radius: 2.0,
-        shadow_blur: 10.0,
-        shadow_dy: 3.0,
-        shadow_alpha: 0.35,
+        pad: ui.Insets.xy(5.0, 1.0),
+        radius: 1.0,
+        shadow_blur: 8.0,
+        shadow_dy: 2.0,
+        shadow_alpha: 0.30,
     })
     let pos_pad = ui.Insets { left: cx, top: cy, right: 0.0, bottom: 0.0, specified: true }
     v.col("incell-layer", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
@@ -983,13 +995,13 @@ priv fn draw_cf_manager(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                 let sel_lbl = core.format_range(s.selection_range())
                 v.text("cf-sub", "Seçili aralık (${sel_lbl}) için hızlı kural ekle:", muted_st)
                 v.row("cf-add1", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                    tool_btn(mut v, "cfa-bar", "+ Veri Çubuğu", btn_st, .AddCfRuleKind { kind: 0u8 })
-                    tool_btn(mut v, "cfa-cs", "+ Isı Haritası", btn_st, .AddCfRuleKind { kind: 1u8 })
-                    tool_btn(mut v, "cfa-ic", "+ Simge ▲●▼", btn_st, .AddCfRuleKind { kind: 2u8 })
+                    v.button_box("cfa-bar", "+ Veri Çubuğu", .Fill, .Hug, btn_st, .AddCfRuleKind { kind: 0u8 })
+                    v.button_box("cfa-cs", "+ Isı Haritası", .Fill, .Hug, btn_st, .AddCfRuleKind { kind: 1u8 })
+                    v.button_box("cfa-ic", "+ Simge ▲●▼", .Fill, .Hug, btn_st, .AddCfRuleKind { kind: 2u8 })
                 }
                 v.row("cf-add2", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                    tool_btn(mut v, "cfa-dup", "+ Yinelenenler", btn_st, .AddCfRuleKind { kind: 3u8 })
-                    tool_btn(mut v, "cfa-gt", "+ Büyükse > 25.000", btn_st, .AddCfRuleKind { kind: 4u8 })
+                    v.button_box("cfa-dup", "+ Yinelenenler", .Fill, .Hug, btn_st, .AddCfRuleKind { kind: 3u8 })
+                    v.button_box("cfa-gt", "+ Büyükse > 25.000", .Fill, .Hug, btn_st, .AddCfRuleKind { kind: 4u8 })
                 }
                 v.text("cf-list-h", "Aktif Sayfadaki Kurallar:", muted_st)
                 if sh < s.wb.sheets.len() && s.wb.sheets[sh].cond_rules.len() > 0u64 {
@@ -1089,6 +1101,12 @@ priv fn draw_profile_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                     v.text("l", "Ort / Medyan:", muted_st)
                     v.text_box("v", "${core.format_number(std.f64.round(prof.mean_v * 100.0) / 100.0)} · ${core.format_number(prof.median_v)}", .Fill, .Hug, val_st)
                 }
+                v.row("pr-r5", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.text("l", "Std / Q1-Q3:", muted_st)
+                    let sd_s = core.format_number(std.f64.round(prof.std_dev * 100.0) / 100.0)
+                    let out_tag = if prof.outlier_count > 0u32 { " · !${prof.outlier_count}" } else { "" }
+                    v.text_box("v", "σ=${sd_s} · ${core.format_number(prof.q1)}..${core.format_number(prof.q3)}${out_tag}", .Fill, .Hug, val_st)
+                }
                 let p_bins = prof.bins
                 v.canvas("pr-hist", ui.Size { w: 314.0, h: 66.0 }, |mut c, _t| {
                     paint_profile_hist(mut c, p_bins, 314.0, 66.0)
@@ -1130,15 +1148,15 @@ priv fn draw_export_menu(pal: Palette, mut v: ui.View<Msg>) {
         pad: ui.Insets.xy(10.0, 4.0),
     })
     let lbl_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
-    let kbd_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+    let kbd_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_MONO), text_align: .Some(.Right) })
 
     v.stack("exp-menu-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .CloseContextMenu)
         v.rect("exp-backdrop", ui.Box { w: .Fill, h: .Fill })
         v.on_click(.CloseContextMenu)
-        let pos_pad = ui.Insets { left: 268.0, top: TOOLBAR_H + 2.0, right: 0.0, bottom: 0.0, specified: true }
+        let pos_pad = ui.Insets { left: 222.0, top: TOOLBAR_H + 2.0, right: 0.0, bottom: 0.0, specified: true }
         v.col("exp-pos", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
-            v.col("exp-card", ui.Box { w: .Fixed(EXPORT_MENU_W), h: .Hug, gap: 2.0, style: card_st }) { mut v =>
+            v.col("exp-card", ui.Box { w: .Fixed(262.0), h: .Hug, gap: 2.0, style: card_st }) { mut v =>
                 ctx_menu_row(mut v, "ex-xlsx", "Excel Çalışma Kitabı", ".xlsx", item_st, lbl_st, kbd_st, .RequestSaveXlsx)
                 ctx_menu_row(mut v, "ex-ods", "LibreOffice Calc", ".ods", item_st, lbl_st, kbd_st, .RequestSaveOds)
                 ctx_menu_row(mut v, "ex-csv", "Virgülle Ayrılmış", ".csv", item_st, lbl_st, kbd_st, .RequestSaveCsv)
@@ -1501,14 +1519,18 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 pressed_bg: .Some(pal.btn_pressed),
                 color: .Some(pal.text),
                 font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
-                pad: ui.Insets.xy(10.0, 3.0),
+                text_align: .Some(.Center),
+                pad: ui.Insets.xy(9.0, 3.0),
                 radius: 5.0,
             })
             let fmt_on_st = v.style(ui.Style {
-                bg: .Some(pal.accent),
-                color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
-                font: ui.Font.sized(11.5, ui.FACE_BOLD),
-                pad: ui.Insets.xy(10.0, 3.0),
+                bg: .Some(pal.accent.with_alpha(if s.dark_theme { 0.22 } else { 0.14 })),
+                border_w: 1.0,
+                border: .Some(pal.accent.with_alpha(0.65)),
+                color: .Some(if s.dark_theme { pal.text } else { pal.accent }),
+                font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+                text_align: .Some(.Center),
+                pad: ui.Insets.xy(9.0, 2.0),
                 radius: 5.0,
             })
             let zoom_btn_st = v.style(ui.Style {
@@ -1522,13 +1544,16 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 radius: 5.0,
             })
             let zoom_on_st = v.style(ui.Style {
-                bg: .Some(pal.accent),
-                color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
-                font: ui.Font.sized(11.5, ui.FACE_BOLD),
+                bg: .Some(pal.accent.with_alpha(if s.dark_theme { 0.22 } else { 0.14 })),
+                border_w: 1.0,
+                border: .Some(pal.accent.with_alpha(0.65)),
+                color: .Some(if s.dark_theme { pal.text } else { pal.accent }),
+                font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
                 text_align: .Some(.Center),
-                pad: ui.Insets.xy(8.0, 3.0),
+                pad: ui.Insets.xy(8.0, 2.0),
                 radius: 5.0,
             })
+            let rib_div_st = v.style(ui.Style { bg: .Some(pal.border) })
             let fill_swatch = if core.has_rgb(act_st.bg_rgb) { ui.Color.from_rgb(core.unpack_rgb(act_st.bg_rgb), 1.0) } else { pal.muted }
             let text_swatch = if core.has_rgb(act_st.fg_rgb) { ui.Color.from_rgb(core.unpack_rgb(act_st.fg_rgb), 1.0) } else { pal.text }
             let fill_bar_st = v.style(ui.Style { bg: .Some(fill_swatch), radius: 1.0 })
@@ -1568,15 +1593,15 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                         tool_btn(mut v, "f-clr", "Temizle", fmt_btn_st, .ClearStyles)
                     }
                     .Insert => {
-                        tool_btn(mut v, "ins-row", "+Satır", fmt_btn_st, .InsertRow)
-                        tool_btn(mut v, "del-row", "-Satır", fmt_btn_st, .DeleteRow)
-                        tool_btn(mut v, "ins-col", "+Sütun", fmt_btn_st, .InsertCol)
-                        tool_btn(mut v, "del-col", "-Sütun", fmt_btn_st, .DeleteCol)
-                        v.spacer("isp1", .Fixed(6.0), .Fixed(1.0))
+                        tool_btn_w(mut v, "ins-row", "+Satır", estimate_btn_w("+Satır", 11.5, 9.0), fmt_btn_st, .InsertRow)
+                        tool_btn_w(mut v, "del-row", "-Satır", estimate_btn_w("-Satır", 11.5, 9.0), fmt_btn_st, .DeleteRow)
+                        tool_btn_w(mut v, "ins-col", "+Sütun", estimate_btn_w("+Sütun", 11.5, 9.0), fmt_btn_st, .InsertCol)
+                        tool_btn_w(mut v, "del-col", "-Sütun", estimate_btn_w("-Sütun", 11.5, 9.0), fmt_btn_st, .DeleteCol)
+                        v.rect("isp1", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: rib_div_st })
                         tool_btn(mut v, "f-chart", "Grafik", if s.chart_open { fmt_on_st } else { fmt_btn_st }, .ToggleChart)
                         tool_btn(mut v, "f-piv", "Pivot Tablo", if s.pivot_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenPivotBar)
                         tool_btn(mut v, "f-spark", "Sparkline Ekle", fmt_btn_st, .InsertSparkline)
-                        v.spacer("isp2", .Fixed(6.0), .Fixed(1.0))
+                        v.rect("isp2", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: rib_div_st })
                         tool_btn(mut v, "f-note", "Hücre Notu", if s.note_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenNoteBar)
                         tool_btn(mut v, "f-name", "Adlandırılmış Aralık", if s.name_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenNameRange)
                     }
@@ -1705,19 +1730,27 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 }
             }
 
-            // 2e. Optional Pivot Table & Data Tools Bar (Phase 8)
+            // 2e. Optional Pivot Table & Data Tools Bar (2D Cross-Tab Pivot unlocked!)
             if s.pivot_bar_open {
                 let r_hdr = s.wb.get_display(sh_idx, core.CellCoord.new(0u32, s.pivot_row_col)).trim()
                 let r_lbl = if r_hdr.is_empty() { core.col_to_letters(s.pivot_row_col) } else { r_hdr }
+                let c_lbl: str = match s.pivot_col_col {
+                    .None => "Yok (1D)",
+                    .Some(cc) => {
+                        let ch = s.wb.get_display(sh_idx, core.CellCoord.new(0u32, cc)).trim()
+                        if ch.is_empty() { core.col_to_letters(cc) } else { ch }
+                    }
+                }
                 let v_hdr = s.wb.get_display(sh_idx, core.CellCoord.new(0u32, s.pivot_val_col)).trim()
                 let v_lbl = if v_hdr.is_empty() { core.col_to_letters(s.pivot_val_col) } else { v_hdr }
                 v.row("pivot-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
-                    v.text("pv-lbl", "Özet Tablo (Pivot):", muted_st)
+                    v.text("pv-lbl", "Özet Tablo:", muted_st)
                     tool_btn(mut v, "pv-row", "Satır: ${r_lbl}", btn_st, .CyclePivotRowCol)
+                    tool_btn(mut v, "pv-col", "Sütun: ${c_lbl}", btn_st, .CyclePivotColCol)
                     tool_btn(mut v, "pv-val", "Değer: ${v_lbl}", btn_st, .CyclePivotValCol)
                     tool_btn(mut v, "pv-agg", "İşlem: ${s.pivot_agg.label()}", btn_st, .CyclePivotAgg)
                     tool_btn(mut v, "pv-run", "Pivot Oluştur", accent_btn_st, .RunPivot)
-                    v.spacer("pv-sp", .Fixed(8.0), .Fixed(1.0))
+                    v.spacer("pv-sp", .Fixed(6.0), .Fixed(1.0))
                     tool_btn(mut v, "pv-dedup", "Yinelenen ×", btn_st, .RemoveDuplicates)
                     tool_btn(mut v, "pv-ttc", "Sütunlara Böl", btn_st, .TextToColumns)
                     v.space()
@@ -1910,15 +1943,49 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                 let cf = s.wb.eval_cond_format(sh_idx, coord)
                                 let has_custom_bg = core.has_rgb(cf.bg_rgb) || core.has_rgb(cstyle.bg_rgb)
                                 let has_custom_brd = cstyle.border_mask != 0u8
+                                let raw_bg_u32: Option<u32> = if core.has_rgb(cf.bg_rgb) {
+                                    .Some(core.unpack_rgb(cf.bg_rgb))
+                                } else if core.has_rgb(cstyle.bg_rgb) {
+                                    .Some(core.unpack_rgb(cstyle.bg_rgb))
+                                } else {
+                                    .None
+                                }
+                                // Theme-aware adaptation for sample dark defaults in Light Theme + automatic contrast
+                                let eff_bg_u32: Option<u32> = match raw_bg_u32 {
+                                    .Some(u) => if !s.dark_theme && u == 0x1f2937u32 {
+                                        .Some(0xe2e8f0u32)
+                                    } else if !s.dark_theme && u == 0x064e3bu32 {
+                                        .Some(0xdcfce7u32)
+                                    } else {
+                                        .Some(u)
+                                    }
+                                    .None => .None,
+                                }
+                                let eff_bg_is_dark = match eff_bg_u32 {
+                                    .Some(u) => {
+                                        let r8 = (u >> 16u32) & 0xffu32
+                                        let g8 = (u >> 8u32) & 0xffu32
+                                        let b8 = u & 0xffu32
+                                        (r8 * 299u32 + g8 * 587u32 + b8 * 114u32) < 125_000u32
+                                    }
+                                    .None => false,
+                                }
+                                let has_partial_brd = cstyle.border_mask != 0u8 && cstyle.border_mask != core.BORDER_ALL
+                                let uses_overlay_stack = cf.bar_pct > 0u8 || s.wb.has_note(sh_idx, coord) || has_partial_brd || cstyle.underline
+                                let cell_pad = if uses_overlay_stack { ui.Insets.all(0.0) } else { ui.Insets.xy(6.0, 4.0) }
 
                                 let cst = if is_active {
-                                    cell_active_st
+                                    if uses_overlay_stack {
+                                        v.style(ui.Style { bg: .Some(pal.cell_active_bg), border_w: 2.0, border: .Some(pal.accent), pad: ui.Insets.all(0.0), clip_children: true })
+                                    } else {
+                                        cell_active_st
+                                    }
                                 } else if is_prec {
                                     v.style(ui.Style {
                                         bg: .Some(ui.Color.from_rgb(0x3b82f6u32, 0.20)),
                                         border_w: 2.0,
                                         border: .Some(ui.Color.from_rgb(0x3b82f6u32, 1.0)),
-                                        pad: ui.Insets.xy(5.0, 3.0),
+                                        pad: cell_pad,
                                         clip_children: true,
                                     })
                                 } else if is_dep {
@@ -1926,7 +1993,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                         bg: .Some(ui.Color.from_rgb(0x10b981u32, 0.20)),
                                         border_w: 2.0,
                                         border: .Some(ui.Color.from_rgb(0x10b981u32, 1.0)),
-                                        pad: ui.Insets.xy(5.0, 3.0),
+                                        pad: cell_pad,
                                         clip_children: true,
                                     })
                                 } else if diff_kind_opt is .Some(dk) {
@@ -1939,7 +2006,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                         bg: .Some(ui.Color.from_rgb(dcol, 0.22)),
                                         border_w: 1.5,
                                         border: .Some(ui.Color.from_rgb(dcol, 0.9)),
-                                        pad: ui.Insets.xy(5.0, 3.0),
+                                        pad: cell_pad,
                                         clip_children: true,
                                     })
                                 } else if ref_rgb is .Some(hrgb) {
@@ -1949,7 +2016,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                         bg: .Some(hbg),
                                         border_w: if s.formula_dirty { 2.0 } else { 1.5 },
                                         border: .Some(hc),
-                                        pad: ui.Insets.xy(5.0, 3.0),
+                                        pad: cell_pad,
                                         clip_children: true,
                                     })
                                 } else if in_fill {
@@ -1957,12 +2024,14 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                 } else if is_match {
                                     cell_match_st
                                 } else if in_sel {
-                                    cell_sel_st
+                                    if uses_overlay_stack {
+                                        v.style(ui.Style { bg: .Some(pal.cell_sel_bg), border_w: 0.5, border: .Some(pal.accent.with_alpha(0.45)), pad: ui.Insets.all(0.0), clip_children: true })
+                                    } else {
+                                        cell_sel_st
+                                    }
                                 } else if has_custom_bg || has_custom_brd {
-                                    let bg_col = if core.has_rgb(cf.bg_rgb) {
-                                        ui.Color.from_rgb(core.unpack_rgb(cf.bg_rgb), 1.0)
-                                    } else if core.has_rgb(cstyle.bg_rgb) {
-                                        ui.Color.from_rgb(core.unpack_rgb(cstyle.bg_rgb), 1.0)
+                                    let bg_col = if eff_bg_u32 is .Some(eu) {
+                                        ui.Color.from_rgb(eu, 1.0)
                                     } else if (row & 1u32) == 1u32 {
                                         pal.cell_alt_bg
                                     } else {
@@ -1974,7 +2043,15 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                         bg: .Some(bg_col),
                                         border_w: brd_w,
                                         border: .Some(brd_col),
-                                        pad: ui.Insets.xy(6.0, 4.0),
+                                        pad: cell_pad,
+                                        clip_children: true,
+                                    })
+                                } else if uses_overlay_stack {
+                                    v.style(ui.Style {
+                                        bg: .Some(if (row & 1u32) == 1u32 { pal.cell_alt_bg } else { pal.cell_bg }),
+                                        border_w: if s.show_gridlines { 0.5 } else { 0.0 },
+                                        border: .Some(pal.grid_line),
+                                        pad: ui.Insets.all(0.0),
                                         clip_children: true,
                                     })
                                 } else if (row & 1u32) == 1u32 {
@@ -2000,12 +2077,17 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                     disp_base
                                 }
                                 let custom_sz = cstyle.font_size > 0u8 || s.zoom_pct != 100u32
-                                let needs_custom_txt = cstyle.bold || cstyle.italic || custom_sz || !(cstyle.align is .Auto) || core.has_rgb(cstyle.fg_rgb) || core.has_rgb(cf.fg_rgb)
+                                let needs_auto_contrast = !s.dark_theme && (eff_bg_is_dark || raw_bg_u32 is .Some(0x064e3bu32))
+                                let needs_custom_txt = cstyle.bold || cstyle.italic || custom_sz || !(cstyle.align is .Auto) || core.has_rgb(cstyle.fg_rgb) || core.has_rgb(cf.fg_rgb) || needs_auto_contrast
                                 let tst = if needs_custom_txt {
-                                    let ink = if core.has_rgb(cf.fg_rgb) {
+                                    let ink = if !s.dark_theme && raw_bg_u32 is .Some(0x064e3bu32) {
+                                        ui.Color.from_rgb(0x166534u32, 1.0)
+                                    } else if core.has_rgb(cf.fg_rgb) {
                                         ui.Color.from_rgb(core.unpack_rgb(cf.fg_rgb), 1.0)
                                     } else if core.has_rgb(cstyle.fg_rgb) {
                                         ui.Color.from_rgb(core.unpack_rgb(cstyle.fg_rgb), 1.0)
+                                    } else if eff_bg_is_dark && !s.dark_theme {
+                                        ui.Color.from_rgb(0xf8fafcu32, 1.0)
                                     } else {
                                         match val {
                                             .Number { .. } => pal.num_text,
@@ -2045,7 +2127,6 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
 
                                 let sp_pts = s.wb.sparkline_series(sh_idx, coord)
                                 let has_note = s.wb.has_note(sh_idx, coord)
-                                let has_partial_brd = cstyle.border_mask != 0u8 && cstyle.border_mask != core.BORDER_ALL
                                 if sp_pts.len() >= 2u64 {
                                     let sw = if span_w > 12.0 { span_w - 10.0 } else { 12.0 }
                                     let sh_box = if span_h > 8.0 { span_h - 6.0 } else { 8.0 }
@@ -2055,18 +2136,20 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                             paint_sparkline_canvas(mut c, sp_pts.view_of(), sw, sh_box)
                                         })
                                     }
-                                } else if cf.bar_pct > 0u8 || has_note || has_partial_brd || cstyle.underline {
-                                    let bar_w = if cf.bar_pct > 0u8 { (span_w - 12.0) * (cf.bar_pct.to_f32() / 100.0) } else { 0.0 }
-                                    let bar_accent = ui.Color.from_rgb(core.unpack_rgb(cf.bar_rgb), 0.92)
-                                    let strip_st = v.style(ui.Style { bg: .Some(bar_accent), radius: 1.5 })
+                                } else if uses_overlay_stack {
+                                    let bar_w = if cf.bar_pct > 0u8 { (span_w - 4.0) * (cf.bar_pct.to_f32() / 100.0) } else { 0.0 }
+                                    let bar_rgb_u = core.unpack_rgb(cf.bar_rgb)
+                                    let bar_fill_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(bar_rgb_u, if s.dark_theme { 0.26 } else { 0.18 })), radius: 2.0 })
+                                    let bar_edge_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(bar_rgb_u, 0.90)) })
                                     let edge_st = v.style(ui.Style { bg: .Some(pal.freeze_line) })
                                     let ul_st = v.style(ui.Style { bg: .Some(pal.text.with_alpha(0.75)) })
                                     v.stack("c_${vc_ix}", ui.Box { w: .Fixed(span_w), h: .Fixed(span_h), style: cst }) { mut v =>
                                         v.on_click(.SelectCell { row, col })
                                         if bar_w > 2.0 {
-                                            v.col("bar-wrap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                                            v.row("bar-wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(2.0) }) { mut v =>
+                                                v.rect("be", ui.Box { w: .Fixed(2.5), h: .Fill, style: bar_edge_st })
+                                                v.rect("bs", ui.Box { w: .Fixed(if bar_w > 2.5 { bar_w - 2.5 } else { 1.0 }), h: .Fill, style: bar_fill_st })
                                                 v.space()
-                                                v.rect("bs", ui.Box { w: .Fixed(bar_w), h: .Fixed(2.5), style: strip_st })
                                             }
                                         }
                                         if has_partial_brd {
@@ -2102,10 +2185,9 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                             }
                                         }
                                         if !disp.is_empty() {
-                                            v.text_box("v", disp, .Fill, .Fill, tst)
-                                            if cstyle.underline {
-                                                v.col("ul-w", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                                                    v.space()
+                                            v.col("txt-in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+                                                v.text_box("v", disp, .Fill, .Fill, tst)
+                                                if cstyle.underline {
                                                     v.rect("ul", ui.Box { w: .Fill, h: .Fixed(1.0), style: ul_st })
                                                 }
                                             }
@@ -2174,12 +2256,13 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 v.text("status", foot_status, muted_st)
                 v.space()
                 let stats = s.wb.selection_stats(sh_idx, sel_range)
-                if stats.numeric_count > 0u64 {
-                    let sum_s = core.format_number(stats.sum)
-                    let avg_s = core.format_number(stats.avg)
-                    v.text("stats", "Adet: ${stats.count} · Toplam: ${sum_s} · Ort: ${avg_s}", stat_st)
+                let stat_right_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO), text_align: .Some(.Right) })
+                if stats.numeric_count > 1u64 {
+                    let sum_s = core.format_value_with_fmt(.Number { v: stats.sum }, .Number { decimals: 2u8, thousands: true })
+                    let avg_s = core.format_value_with_fmt(.Number { v: std.f64.round(stats.avg * 100.0) / 100.0 }, .Number { decimals: 2u8, thousands: true })
+                    v.text_box("stats", "Adet: ${stats.count} · Toplam: ${sum_s} · Ort: ${avg_s}", .Fixed(310.0), .Hug, stat_right_st)
                 } else {
-                    v.text("stats", "Adet: ${stats.count} · Satır ${s.scroll_row + 1u32}", muted_st)
+                    v.text_box("stats", "Seçim: ${core.format_range(sel_range)} · Satır ${s.scroll_row + 1u32}", .Fixed(180.0), .Hug, stat_right_st)
                 }
                 v.row("zoom-wrap", ui.Box { w: .Fixed(54.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: btn_st }) { mut v =>
                     v.on_click(.CycleZoom)
