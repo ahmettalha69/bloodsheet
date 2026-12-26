@@ -100,6 +100,13 @@ pub fn normalize_fn_name(name: str) -> str {
     if name == "NBD" { return "NPV" }
     if name == "İÇ_VERİM_ORANI" || name == "IC_VERIM_ORANI" { return "IRR" }
 
+    // Phase 12 Dynamic Arrays & Sparkline
+    if name == "FİLTRE" || name == "FILTRE" { return "FILTER" }
+    if name == "BENZERSİZ" || name == "BENZERSIZ" { return "UNIQUE" }
+    if name == "SIRALA" { return "SORT" }
+    if name == "SIRA" { return "SEQUENCE" }
+    if name == "MİNİGRAFİK" || name == "MINIGRAFIK" { return "SPARKLINE" }
+
     name.clone()
 }
 
@@ -1612,6 +1619,23 @@ pub fn eval_call_ext(
         return .Error { e: .Num }
     }
 
+    if fn_name == "SPARKLINE" {
+        return eval_sparkline(wb, sheet_idx, eval_coord, ast, args, depth)
+    }
+
+    if fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SEQUENCE" {
+        // Dynamic array formulas are materialized across cells by `recalc_all_spills`
+        match try eval_dynamic_array(wb, sheet_idx, eval_coord, ast) {
+            .Ok(m) => {
+                if m.len() > 0u64 && m[0u64].len() > 0u64 {
+                    return m[0u64][0u64].clone_val()
+                }
+                return .Empty
+            }
+            .Err(e) => return .Error { e },
+        }
+    }
+
     .Error { e: .Name }
 }
 
@@ -1744,6 +1768,11 @@ priv fn func_catalog() -> Vec<FuncHint> {
         FuncHint { name: "COLUMN", sig: "COLUMN([hücre])", desc: "Sütun numarası" },
         FuncHint { name: "ROWS", sig: "ROWS(aralık)", desc: "Aralıktaki satır sayısı" },
         FuncHint { name: "COLUMNS", sig: "COLUMNS(aralık)", desc: "Aralıktaki sütun sayısı" },
+        FuncHint { name: "FILTER", sig: "FILTER(aralık, ölçüt_ar, ölçüt, [boşsa])", desc: "Dinamik dizi filtreleme (FİLTRE)" },
+        FuncHint { name: "UNIQUE", sig: "UNIQUE(aralık)", desc: "Benzersiz satır/değer listesi (BENZERSİZ)" },
+        FuncHint { name: "SORT", sig: "SORT(aralık, [sütun], [sıra])", desc: "Dinamik dizi sıralama (SIRALA)" },
+        FuncHint { name: "SEQUENCE", sig: "SEQUENCE(satır, [sütun], [başla], [adım])", desc: "Sayısal dizi üret (SIRA)" },
+        FuncHint { name: "SPARKLINE", sig: "SPARKLINE(aralık)", desc: "Hücre içi mini trend grafiği" },
     ]
 }
 

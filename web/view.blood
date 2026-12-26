@@ -146,6 +146,44 @@ priv fn paint_blood_drop(mut c: ui.canvas.Ctx) {
     )
 }
 
+/// Renders an inline cell sparkline polyline using rounded strokes (WebGPU + Canvas 2D identical).
+priv fn paint_sparkline_canvas(mut c: ui.canvas.Ctx, pts: [f64], w: f32, h: f32) {
+    let n = pts.len()
+    if n < 2u64 || w < 12.0 || h < 8.0 {
+        return
+    }
+    let min_v = pts[0u64]
+    let max_v = pts[0u64]
+    for p in pts {
+        if p < min_v { min_v = p }
+        if p > max_v { max_v = p }
+    }
+    let span = if max_v > min_v { max_v - min_v } else { 1.0 }
+    let pad_x: f32 = 4.0
+    let pad_y: f32 = 3.0
+    let pw = w - pad_x * 2.0
+    let ph = h - pad_y * 2.0
+    let rising = pts[n - 1u64] >= pts[0u64]
+    let line_col = if rising { ui.Color.from_rgb(0x10b981u32, 1.0) } else { ui.Color.from_rgb(0xf43f5eu32, 1.0) }
+    let st = ui.canvas.StrokeStyle { width: 1.8, ink: line_col, caps: 1u32 }
+    let dot_st = ui.canvas.StrokeStyle { width: 4.0, ink: ui.Color.from_rgb(0xf59e0bu32, 1.0), caps: 1u32 }
+
+    let i: u64 = 0u64
+    let last_x = pad_x
+    let last_y = pad_y + ph * 0.5
+    while i + 1u64 < n {
+        let x0 = pad_x + pw * (i.to_f32() / (n - 1u64).to_f32())
+        let y0 = pad_y + ph - ph * (((pts[i] - min_v) / span).to_f32())
+        let x1 = pad_x + pw * ((i + 1u64).to_f32() / (n - 1u64).to_f32())
+        let y1 = pad_y + ph - ph * (((pts[i + 1u64] - min_v) / span).to_f32())
+        c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), st)
+        last_x = x1
+        last_y = y1
+        i += 1u64
+    }
+    c.line(ui.canvas.Pt.new(last_x - 0.1, last_y), ui.canvas.Pt.new(last_x + 0.1, last_y), dot_st)
+}
+
 priv fn register_shortcuts(mut v: ui.View<Msg>) {
     let none_mod = ui.Mods {}
     let shift_mod = ui.Mods { shift: true }
@@ -256,11 +294,13 @@ priv fn draw_context_menu(s: AppModel, menu: ContextMenu, pal: Palette, mut v: u
 
                 ctx_menu_row(mut v, "m-cut", "Kes", "Ctrl+X", item_st, lbl_st, kbd_st, .CutSelection)
                 ctx_menu_row(mut v, "m-copy", "Kopyala", "Ctrl+C", item_st, lbl_st, kbd_st, .RequestCopyTsv)
+                ctx_menu_row(mut v, "m-md", "Markdown Kopyala", ".md", item_st, lbl_st, kbd_st, .RequestCopyMarkdown)
                 ctx_menu_row(mut v, "m-paste", "Yapıştır", "Ctrl+V", item_st, lbl_st, kbd_st, .RequestPasteTsv)
 
                 v.rect("sep1", ui.Box { w: .Fill, h: .Fixed(1.0), style: sep_st })
 
                 ctx_menu_row(mut v, "m-edit", "Formül / Düzenle", "F2", item_st, lbl_st, kbd_st, .FocusFormula)
+                ctx_menu_row(mut v, "m-note", "Not Ekle / Düzenle", "", item_st, lbl_st, kbd_st, .OpenNoteBar)
                 ctx_menu_row(mut v, "m-clear", "İçeriği Temizle", "Del", item_st, lbl_st, kbd_st, .ClearSelection)
                 ctx_menu_row(mut v, "m-bold", "Kalın Yazı", "Ctrl+B", item_st, lbl_st, kbd_st, .ToggleBold)
                 ctx_menu_row(mut v, "m-merge", "Hücreleri Birleştir", "", item_st, lbl_st, kbd_st, .ToggleMerge)
@@ -449,6 +489,9 @@ priv fn draw_export_menu(pal: Palette, mut v: ui.View<Msg>) {
                 ctx_menu_row(mut v, "ex-csv", "Virgülle Ayrılmış", ".csv", item_st, lbl_st, kbd_st, .RequestSaveCsv)
                 ctx_menu_row(mut v, "ex-pdf", "PDF Raporu (A4)", ".pdf", item_st, lbl_st, kbd_st, .RequestSavePdf)
                 ctx_menu_row(mut v, "ex-sq", "SQLite 3 Veritabanı", ".sqlite", item_st, lbl_st, kbd_st, .RequestSaveSqlite)
+                ctx_menu_row(mut v, "ex-json", "JSON Dizisi", ".json", item_st, lbl_st, kbd_st, .RequestSaveJson)
+                ctx_menu_row(mut v, "ex-bsh", "Şifreli Dosya", ".bsheet", item_st, lbl_st, kbd_st, .RequestSaveBsheet)
+                ctx_menu_row(mut v, "ex-md", "Markdown Kopyala", ".md", item_st, lbl_st, kbd_st, .RequestCopyMarkdown)
             }
         }
     }
@@ -762,6 +805,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 v.spacer("sp1", .Fixed(4.0), .Fixed(1.0))
                 tool_btn(mut v, "open-file", "Dosya Aç", accent_btn_st, .RequestOpenCsv)
                 tool_btn(mut v, "export-menu", "Dışa Aktar ▾", if s.export_menu_open { accent_btn_st } else { btn_st }, .ToggleExportMenu)
+                tool_btn(mut v, "books", "Kitaplar", btn_st, .RequestManageBooks)
                 tool_btn(mut v, "undo", "Geri", btn_st, .Undo)
                 tool_btn(mut v, "redo", "İleri", btn_st, .Redo)
                 tool_btn(mut v, "sort-asc", "A-Z", btn_st, .SortCol { ascending: true })
@@ -813,16 +857,18 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 tool_btn(mut v, "f-bg", "Dolgu", fmt_btn_st, .CycleFillColor)
                 tool_btn(mut v, "f-fg", "Renk", fmt_btn_st, .CycleTextColor)
                 tool_btn(mut v, "f-brd", "Kenar", if act_st.border_mask != 0u8 { fmt_on_st } else { fmt_btn_st }, .ToggleBorder)
-                tool_btn(mut v, "f-mrg", "Birleştir", fmt_btn_st, .ToggleMerge)
-                tool_btn(mut v, "f-cf", "Koşullu", fmt_btn_st, .CycleCondFormat)
-                tool_btn(mut v, "f-name", "Ad Ver", if s.name_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenNameRange)
+                tool_btn(mut v, "f-mrg", "Birl.", fmt_btn_st, .ToggleMerge)
+                tool_btn(mut v, "f-cf", "Koşul", fmt_btn_st, .CycleCondFormat)
+                tool_btn(mut v, "f-paint", "Boya", if s.painter_style is .Some(_) { fmt_on_st } else { fmt_btn_st }, .TogglePainter)
+                tool_btn(mut v, "f-name", "AdVer", if s.name_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenNameRange)
                 let flt_cnt = s.wb.active_filter_count(sh_idx)
                 let flt_lbl = if flt_cnt > 0u64 { "Filtre (${flt_cnt})" } else { "Filtre" }
                 tool_btn(mut v, "f-flt", flt_lbl, if s.filter_bar_open || flt_cnt > 0u64 { fmt_on_st } else { fmt_btn_st }, .OpenFilterBar)
                 tool_btn(mut v, "f-val", "Doğrula", if s.val_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenValidationBar)
                 tool_btn(mut v, "f-piv", "Pivot", if s.pivot_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenPivotBar)
+                tool_btn(mut v, "f-sql", "SQL", if s.sql_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenSqlBar)
                 tool_btn(mut v, "f-chart", "Grafik", if s.chart_open { fmt_on_st } else { fmt_btn_st }, .ToggleChart)
-                tool_btn(mut v, "f-clr", "Biçim ×", fmt_btn_st, .ClearStyles)
+                tool_btn(mut v, "f-clr", "Temiz", fmt_btn_st, .ClearStyles)
             }
 
             // 2. Formula Bar
@@ -935,6 +981,40 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 }
             }
 
+            // 2f. Optional Local SQL Query Bar (Phase 12)
+            if s.sql_bar_open {
+                v.row("sql-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+                    v.text("sql-lbl", "SQL:", muted_st)
+                    v.text_field(
+                        "sql-input",
+                        "SELECT Durum, COUNT(*), SUM(Tutar) FROM Satışlar GROUP BY Durum",
+                        s.sql_field,
+                        ui.FieldSpec { w: .Fill, h: .Fixed(26.0), style: find_field_st },
+                        |move ch| .SqlChange { change: move ch },
+                    )
+                    tool_btn(mut v, "sql-run", "Çalıştır", accent_btn_st, .RunSql)
+                    tool_btn(mut v, "sql-no", "Kapat", btn_st, .CloseSqlBar)
+                }
+            }
+
+            // 2g. Optional Cell Note Bar (Phase 12)
+            if s.note_bar_open {
+                let ref_lbl = core.format_a1(s.active)
+                v.row("note-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+                    v.text("nt-lbl", "Not (${ref_lbl}):", muted_st)
+                    v.text_field(
+                        "note-input",
+                        "Hücre açıklaması / notu...",
+                        s.note_field,
+                        ui.FieldSpec { w: .Fill, h: .Fixed(26.0), style: find_field_st },
+                        |move ch| .NoteChange { change: move ch },
+                    )
+                    tool_btn(mut v, "nt-ok", "Kaydet", accent_btn_st, .SaveNote)
+                    tool_btn(mut v, "nt-clr", "Sil", btn_st, .ClearNote)
+                    tool_btn(mut v, "nt-no", "Kapat", btn_st, .CloseNoteBar)
+                }
+            }
+
             // 2b. Optional Find & Replace Bar (Ctrl+F / Ctrl+H)
             if s.find_open {
                 v.row("find-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
@@ -966,7 +1046,9 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 }
             }
 
-            // 3. Virtualized Grid Viewport (supports freeze panes, custom col widths, drag select & autofill preview)
+            // 3. Virtualized Grid Viewport (supports freeze panes, zoom, custom widths/heights, sparklines & notes)
+            let z = s.zoom_scale()
+            let note_dot_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xf59e0bu32, 1.0)), radius: 1.5 })
             v.col("grid", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                 // Column headers
                 v.row("col-headers", ui.Box { w: .Fill, h: .Fixed(HEADER_H) }) { mut v =>
@@ -974,7 +1056,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     let vc_ix: u64 = 0u64
                     while vc_ix < vis_cols_list.len() {
                         let col = vis_cols_list[vc_ix]
-                        let col_w = s.wb.get_col_width(sh_idx, col)
+                        let col_w = s.wb.get_col_width(sh_idx, col) * z
                         let has_flt = s.wb.has_col_filter(sh_idx, col)
                         let is_col_active = has_flt || (col >= sel_range.start.col && col <= sel_range.end.col)
                         let st = if is_col_active { hdr_active_st } else { hdr_st }
@@ -990,11 +1072,11 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     }
                 }
 
-                // Visible rows (supports variable row heights, horizontal & vertical merges, and sleek bottom Data Bars)
+                // Visible rows (supports zoom, variable row heights, horizontal & vertical merges, sparklines, notes, and Data Bars)
                 let vr_ix: u64 = 0u64
                 while vr_ix < vis_rows_list.len() {
                     let row = vis_rows_list[vr_ix]
-                    let row_h = s.wb.get_row_height(sh_idx, row)
+                    let row_h = s.wb.get_row_height(sh_idx, row) * z
                     let is_row_active = row >= sel_range.start.row && row <= sel_range.end.row
                     let row_hdr_st = if is_row_active { hdr_active_st } else { hdr_st }
                     v.row_ix(vr_ix, ui.Box { w: .Fill, h: .Fixed(row_h) }) { mut v =>
@@ -1008,7 +1090,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                             let coord = core.CellCoord.new(row, col)
                             // Handle horizontal & vertical merged cells
                             let skip_cell = false
-                            let span_w = s.wb.get_col_width(sh_idx, col)
+                            let span_w = s.wb.get_col_width(sh_idx, col) * z
                             let span_h = row_h
                             if s.wb.merge_covering(sh_idx, coord) is .Some(m) {
                                 if coord != m.start {
@@ -1017,14 +1099,14 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                     if m.end.col > m.start.col {
                                         let extra_c = m.start.col + 1u32
                                         while extra_c <= m.end.col {
-                                            span_w += s.wb.get_col_width(sh_idx, extra_c)
+                                            span_w += s.wb.get_col_width(sh_idx, extra_c) * z
                                             extra_c += 1u32
                                         }
                                     }
                                     if m.end.row > m.start.row {
                                         let extra_r = m.start.row + 1u32
                                         while extra_r <= m.end.row {
-                                            span_h += s.wb.get_row_height(sh_idx, extra_r)
+                                            span_h += s.wb.get_row_height(sh_idx, extra_r) * z
                                             extra_r += 1u32
                                         }
                                     }
@@ -1128,8 +1210,19 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                     }
                                 }
 
-                                if cf.bar_pct > 0u8 {
-                                    let bar_w = (span_w - 12.0) * (cf.bar_pct.to_f32() / 100.0)
+                                let sp_pts = s.wb.sparkline_series(sh_idx, coord)
+                                let has_note = s.wb.has_note(sh_idx, coord)
+                                if sp_pts.len() >= 2u64 {
+                                    let sw = if span_w > 12.0 { span_w - 10.0 } else { 12.0 }
+                                    let sh_box = if span_h > 8.0 { span_h - 6.0 } else { 8.0 }
+                                    v.col_ix(vc_ix, ui.Box { w: .Fixed(span_w), h: .Fixed(span_h), style: cst }) { mut v =>
+                                        v.on_click(.SelectCell { row, col })
+                                        v.canvas("sp", ui.Size { w: sw, h: sh_box }, |mut c, _t| {
+                                            paint_sparkline_canvas(mut c, sp_pts.view_of(), sw, sh_box)
+                                        })
+                                    }
+                                } else if cf.bar_pct > 0u8 || has_note {
+                                    let bar_w = if cf.bar_pct > 0u8 { (span_w - 12.0) * (cf.bar_pct.to_f32() / 100.0) } else { 0.0 }
                                     let bar_accent = ui.Color.from_rgb(core.unpack_rgb(cf.bar_rgb), 0.92)
                                     let strip_st = v.style(ui.Style { bg: .Some(bar_accent), radius: 1.5 })
                                     v.stack("c_${vc_ix}", ui.Box { w: .Fixed(span_w), h: .Fixed(span_h), style: cst }) { mut v =>
@@ -1138,6 +1231,12 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                             v.col("bar-wrap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                                                 v.space()
                                                 v.rect("bs", ui.Box { w: .Fixed(bar_w), h: .Fixed(2.5), style: strip_st })
+                                            }
+                                        }
+                                        if has_note {
+                                            v.row("note-ind", ui.Box { w: .Fill, h: .Fixed(6.0) }) { mut v =>
+                                                v.space()
+                                                v.rect("nd", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: note_dot_st })
                                             }
                                         }
                                         if !disp.is_empty() {
@@ -1197,7 +1296,9 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 tool_btn(mut v, "sc-dn", "▼", btn_st, .ScrollBy { dr: 10i32, dc: 0i32 })
                 tool_btn(mut v, "sc-lt", "◀", btn_st, .ScrollBy { dr: 0i32, dc: -3i32 })
                 tool_btn(mut v, "sc-rt", "▶", btn_st, .ScrollBy { dr: 0i32, dc: 3i32 })
-                v.text("status", s.status_msg, muted_st)
+                let act_note = s.wb.get_note(sh_idx, s.active)
+                let foot_status = if !act_note.is_empty() { "Not: ${act_note}" } else { s.status_msg.clone() }
+                v.text("status", foot_status, muted_st)
                 v.space()
                 let stats = s.wb.selection_stats(sh_idx, sel_range)
                 if stats.numeric_count > 0u64 {
@@ -1206,6 +1307,10 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     v.text("stats", "Adet: ${stats.count} · Toplam: ${sum_s} · Ort: ${avg_s}", stat_st)
                 } else {
                     v.text("stats", "Adet: ${stats.count} · Satır ${s.scroll_row + 1u32}", muted_st)
+                }
+                v.row("zoom-wrap", ui.Box { w: .Fixed(54.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: btn_st }) { mut v =>
+                    v.on_click(.CycleZoom)
+                    v.text("zt", "%${s.zoom_pct}", stat_st)
                 }
             }
         }

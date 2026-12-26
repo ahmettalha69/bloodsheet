@@ -71,6 +71,14 @@ pub fn move_active(mut s: AppModel, next_row: u32, next_col: u32, extend: bool) 
     if !extend {
         s.anchor = s.active
     }
+    if !extend {
+        if s.painter_style is .Some(pst) {
+            let target_rng = core.CellRange { start: s.active, end: s.active }
+            s.wb.map_range_style(s.wb.active_sheet, target_rng, |_| pst)
+            s.painter_style = .None
+            s.status_msg = "Biçim uygulandı (${core.format_a1(s.active)})"
+        }
+    }
     ensure_active_visible(mut s)
     sync_formula_from_active(mut s)
 }
@@ -100,7 +108,7 @@ priv fn jump_to_current_match(mut s: AppModel) {
     sync_formula_from_active(mut s)
 }
 
-/// Resolves a viewport point `(x, y)` inside the grid to a cell coordinate respecting variable row heights.
+/// Resolves a viewport point `(x, y)` inside the grid to a cell coordinate respecting variable row heights & zoom.
 pub fn hit_cell_at(s: AppModel, x: f32, y: f32) -> Option<core.CellCoord> {
     let grid_top = s.grid_top_y()
     let grid_bottom = s.viewport_h - FOOTER_H
@@ -108,11 +116,12 @@ pub fn hit_cell_at(s: AppModel, x: f32, y: f32) -> Option<core.CellCoord> {
         return .None
     }
     let sh = s.wb.active_sheet
+    let z = s.zoom_scale()
     let rows = visible_row_list(s, s.vis_rows)
     let cur_y = grid_top
     let hit_row: Option<u32> = .None
     for row in rows {
-        let rh = s.wb.get_row_height(sh, row)
+        let rh = s.wb.get_row_height(sh, row) * z
         if y >= cur_y && y < cur_y + rh {
             hit_row = .Some(row)
             break
@@ -123,7 +132,7 @@ pub fn hit_cell_at(s: AppModel, x: f32, y: f32) -> Option<core.CellCoord> {
     let cols = visible_col_list(s, s.viewport_w - ROW_HEADER_W)
     let cur_x = ROW_HEADER_W
     for col in cols {
-        let w = s.wb.get_col_width(sh, col)
+        let w = s.wb.get_col_width(sh, col) * z
         if x >= cur_x && x < cur_x + w {
             return .Some(core.CellCoord.new(target_row, col))
         }
@@ -140,10 +149,11 @@ pub fn hit_row_border(s: AppModel, x: f32, y: f32) -> Option<u32> {
         return .None
     }
     let sh = s.wb.active_sheet
+    let z = s.zoom_scale()
     let rows = visible_row_list(s, s.vis_rows)
     let cur_y = grid_top
     for row in rows {
-        let rh = s.wb.get_row_height(sh, row)
+        let rh = s.wb.get_row_height(sh, row) * z
         let edge = cur_y + rh
         if std.f64.abs((y - edge).to_f64()) <= 5.0 {
             return .Some(row)
@@ -229,10 +239,11 @@ pub fn hit_col_border(s: AppModel, x: f32, y: f32) -> Option<u32> {
     if y < hdr_top || y > hdr_bot || x < ROW_HEADER_W {
         return .None
     }
+    let z = s.zoom_scale()
     let cols = visible_col_list(s, s.viewport_w - ROW_HEADER_W)
     let cur_x = ROW_HEADER_W
     for col in cols {
-        let w = s.wb.get_col_width(s.wb.active_sheet, col)
+        let w = s.wb.get_col_width(s.wb.active_sheet, col) * z
         let edge = cur_x + w
         if std.f64.abs((x - edge).to_f64()) <= 5.5 {
             return .Some(col)
@@ -245,13 +256,14 @@ pub fn hit_col_border(s: AppModel, x: f32, y: f32) -> Option<u32> {
 /// Checks if `(x, y)` hits the autofill handle at the bottom-right corner of the active selection range.
 pub fn hit_autofill_handle(s: AppModel, x: f32, y: f32) -> bool {
     let sh = s.wb.active_sheet
+    let z = s.zoom_scale()
     let sel = s.selection_range()
     let rows = visible_row_list(s, s.vis_rows)
     let cols = visible_col_list(s, s.viewport_w - ROW_HEADER_W)
     let cur_y = s.grid_top_y()
     let handle_y: Option<f32> = .None
     for row in rows {
-        let rh = s.wb.get_row_height(sh, row)
+        let rh = s.wb.get_row_height(sh, row) * z
         if row == sel.end.row {
             handle_y = .Some(cur_y + rh)
             break
@@ -262,7 +274,7 @@ pub fn hit_autofill_handle(s: AppModel, x: f32, y: f32) -> bool {
     let cur_x = ROW_HEADER_W
     let handle_x: Option<f32> = .None
     for col in cols {
-        let w = s.wb.get_col_width(sh, col)
+        let w = s.wb.get_col_width(sh, col) * z
         if col == sel.end.col {
             handle_x = .Some(cur_x + w)
             break
@@ -326,12 +338,22 @@ pub fn val_input_id() -> ui.Id {
     ui.Id.root().child("app-stack").child("root").child("val-bar").child("val-input")
 }
 
+pub fn sql_input_id() -> ui.Id {
+    ui.Id.root().child("app-stack").child("root").child("sql-bar").child("sql-input")
+}
+
+pub fn note_input_id() -> ui.Id {
+    ui.Id.root().child("app-stack").child("root").child("note-bar").child("note-input")
+}
+
 priv fn close_all_secondary_bars(mut s: AppModel) {
     s.find_open = false
     s.name_bar_open = false
     s.filter_bar_open = false
     s.val_bar_open = false
     s.pivot_bar_open = false
+    s.sql_bar_open = false
+    s.note_bar_open = false
     s.val_dropdown_open = false
 }
 
@@ -1179,6 +1201,113 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             commit_formula_if_dirty(mut s)
             s.pending_action = ACTION_SAVE_SQLITE
         }
+        .RequestSaveJson => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_JSON
+        }
+        .RequestSaveBsheet => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_BSHEET
+        }
+        .RequestCopyMarkdown => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_COPY_MD
+        }
+        .RequestManageBooks => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_MANAGE_BOOKS
+        }
+        .OpenSqlBar => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            let opening = !s.sql_bar_open
+            close_all_secondary_bars(mut s)
+            s.sql_bar_open = opening
+            if opening {
+                if s.sql_field.value.trim().is_empty() {
+                    let sh_nm = s.wb.active_sheet_name()
+                    s.sql_field.set("SELECT * FROM ${sh_nm} LIMIT 20")
+                }
+                cmds.focus(sql_input_id())
+                s.status_msg = "Yerel SQL sorgusu yazın (SELECT ... FROM Sayfa WHERE ... GROUP BY ...)"
+            }
+            update_vis_after_bars(mut s)
+        }
+        .CloseSqlBar => {
+            s.sql_bar_open = false
+            update_vis_after_bars(mut s)
+        }
+        .SqlChange { change } => {
+            let _ = s.sql_field.apply_change(change)
+        }
+        .RunSql => {
+            let q = s.sql_field.value.clone()
+            let _ = s.run_sql_host(q)
+        }
+        .OpenNoteBar => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            close_all_secondary_bars(mut s)
+            s.note_bar_open = true
+            let cur_note = s.wb.get_note(s.wb.active_sheet, s.active)
+            s.note_field.set(cur_note)
+            cmds.focus(note_input_id())
+            update_vis_after_bars(mut s)
+        }
+        .CloseNoteBar => {
+            s.note_bar_open = false
+            update_vis_after_bars(mut s)
+        }
+        .NoteChange { change } => {
+            let _ = s.note_field.apply_change(change)
+        }
+        .SaveNote => {
+            let txt = s.note_field.value.clone()
+            s.wb.set_note(s.wb.active_sheet, s.active, txt)
+            s.note_bar_open = false
+            update_vis_after_bars(mut s)
+            s.status_msg = "Hücre notu kaydedildi (${core.format_a1(s.active)})"
+        }
+        .ClearNote => {
+            s.wb.set_note(s.wb.active_sheet, s.active, "")
+            s.note_field.set("")
+            s.note_bar_open = false
+            update_vis_after_bars(mut s)
+            s.status_msg = "Hücre notu silindi (${core.format_a1(s.active)})"
+        }
+        .TogglePainter => {
+            s.context_menu = .None
+            if s.painter_style is .Some(_) {
+                s.painter_style = .None
+                s.status_msg = "Biçim boyacısı kapatıldı"
+            } else {
+                let st = s.wb.get_cell_style(s.wb.active_sheet, s.active)
+                s.painter_style = .Some(st)
+                s.status_msg = "Biçim boyacısı hazır — hedef hücreye tıklayın"
+            }
+        }
+        .CycleZoom => {
+            s.zoom_pct = if s.zoom_pct == 100u32 {
+                125u32
+            } else if s.zoom_pct == 125u32 {
+                75u32
+            } else {
+                100u32
+            }
+            s.status_msg = "Yakınlaştırma: %${s.zoom_pct}"
+        }
         .ToggleChart => {
             s.context_menu = .None
             s.sheet_menu = .None
@@ -1406,4 +1535,111 @@ pub fn AppModel.prepare_active_name(mut s: AppModel) -> u32 {
     b.push_str(nm)
     s.name_cache = move b
     s.name_cache.len().to_u32()
+}
+
+pub fn AppModel.import_json_host(mut s: AppModel, data: [u8]) -> u32 {
+    let res = try io.import_json_bytes(mut s.wb, data)
+    match res {
+        .Ok(stats) => {
+            s.active = core.CellCoord.new(0u32, 0u32)
+            s.anchor = s.active
+            s.scroll_row = 0u32
+            s.scroll_col = 0u32
+            s.wb.edit_rev += 1u64
+            sync_formula_from_active(mut s)
+            s.status_msg = "JSON yüklendi: ${stats.rows} satır · ${stats.cells} hücre"
+            stats.rows
+        }
+        .Err(_) => {
+            s.status_msg = "JSON ayrıştırma hatası"
+            0xffff_ffffu32
+        }
+    }
+}
+
+pub fn AppModel.prepare_export_json(mut s: AppModel) -> u32 {
+    commit_formula_if_dirty(mut s)
+    s.json_cache = io.export_json_bytes(s.wb, s.wb.active_sheet)
+    s.status_msg = "JSON yerel olarak dışa aktarıldı (${s.json_cache.len()} bayt)"
+    s.json_cache.len().to_u32()
+}
+
+pub fn AppModel.prepare_export_bsheet(mut s: AppModel, password: [u8], salt_and_nonce: [u8]) -> u32 {
+    commit_formula_if_dirty(mut s)
+    if salt_and_nonce.len() != 28u64 {
+        s.bsheet_cache.clear()
+        s.status_msg = "Şifreleme entropi hatası"
+        return 0u32
+    }
+    let salt = salt_and_nonce[0u64..16u64]
+    let nonce = salt_and_nonce[16u64..28u64]
+    let res = try io.export_bsheet_bytes(s.wb, password, salt, nonce)
+    match res {
+        .Ok(bytes) => {
+            let n = bytes.len().to_u32()
+            s.bsheet_cache = move bytes
+            s.status_msg = "Şifreli .bsheet oluşturuldu (${n} bayt · ChaCha20-Poly1305)"
+            n
+        }
+        .Err(_) => {
+            s.bsheet_cache.clear()
+            s.status_msg = "Şifreli .bsheet oluşturma hatası (boş parola?)"
+            0u32
+        }
+    }
+}
+
+pub fn AppModel.import_bsheet_host(mut s: AppModel, data: [u8], password: [u8]) -> u32 {
+    let res = try io.import_bsheet_bytes(mut s.wb, data, password)
+    match res {
+        .Ok(stats) => {
+            s.active = core.CellCoord.new(0u32, 0u32)
+            s.anchor = s.active
+            s.scroll_row = 0u32
+            s.scroll_col = 0u32
+            s.wb.edit_rev += 1u64
+            sync_formula_from_active(mut s)
+            s.status_msg = "Şifreli .bsheet açıldı: ${stats.sheets} sayfa · ${stats.cells} hücre"
+            stats.rows
+        }
+        .Err(.WrongPassword) => {
+            s.status_msg = "Hatalı parola veya bozuk şifreli dosya (.bsheet)"
+            0xffff_fffeu32
+        }
+        .Err(_) => {
+            s.status_msg = "Geçersiz .bsheet dosyası"
+            0xffff_ffffu32
+        }
+    }
+}
+
+pub fn AppModel.prepare_copy_markdown(mut s: AppModel) -> u32 {
+    commit_formula_if_dirty(mut s)
+    let rng = table_range_for_action(s)
+    let md = s.wb.copy_markdown(s.wb.active_sheet, rng)
+    let b = std.bytes.Bytes.with_capacity(md.len())
+    b.push_str(md)
+    s.md_cache = move b
+    s.status_msg = "Markdown tablo panoya kopyalandı (${s.md_cache.len()} bayt)"
+    s.md_cache.len().to_u32()
+}
+
+pub fn AppModel.run_sql_host(mut s: AppModel, query: str) -> u32 {
+    let res = try s.wb.run_sql(query)
+    match res {
+        .Ok(sr) => {
+            s.wb.select_sheet(sr.sheet_idx)
+            s.active = core.CellCoord.new(0u32, 0u32)
+            s.anchor = s.active
+            s.scroll_row = 0u32
+            s.scroll_col = 0u32
+            sync_formula_from_active(mut s)
+            s.status_msg = "SQL tamamlandı: ${sr.rows} satır × ${sr.cols} sütun -> SQL Sonuç"
+            sr.rows
+        }
+        .Err(e) => {
+            s.status_msg = "SQL: ${e.message()}"
+            0xffff_ffffu32
+        }
+    }
 }

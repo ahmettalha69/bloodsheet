@@ -339,7 +339,95 @@ try {
     e.blood_free(sqImpPtr, sqBytes.length)
   }
 
-  // 16. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
+  // 16. Phase 12: Dynamic Array Spill + Sparkline + Local SQL + JSON + Markdown + Encrypted .bsheet (100k PBKDF2 + ChaCha20-Poly1305)
+  assert(p8Text.includes('SQL') && p8Text.includes('Boya') && p8Text.includes('Kitaplar') && p8Text.includes('%100'), 'Phase 12 UI controls missing')
+
+  // JSON export -> re-import round-trip
+  const jLen = e.sheet_export_json_len(handle) >>> 0
+  assert(jLen > 40, `expected valid JSON export, got ${jLen}`)
+  const jPtr = alloc(jLen)
+  let jBytes
+  try {
+    const got = e.sheet_export_json_copy(handle, jPtr, jLen) >>> 0
+    assert.equal(got, jLen, 'json copy mismatch')
+    jBytes = new Uint8Array(e.memory.buffer, jPtr, got).slice()
+  } finally {
+    e.blood_free(jPtr, jLen)
+  }
+  const jParsed = JSON.parse(decoder.decode(jBytes))
+  assert(Array.isArray(jParsed) && jParsed.length > 0, 'exported JSON must be non-empty array')
+
+  // Markdown table export
+  const mdLen = e.sheet_copy_markdown_len(handle) >>> 0
+  assert(mdLen > 20, `expected valid Markdown table, got ${mdLen}`)
+  const mdPtr = alloc(mdLen)
+  let mdStr
+  try {
+    const got = e.sheet_copy_markdown_copy(handle, mdPtr, mdLen) >>> 0
+    mdStr = decoder.decode(new Uint8Array(e.memory.buffer, mdPtr, got))
+  } finally {
+    e.blood_free(mdPtr, mdLen)
+  }
+  assert(mdStr.includes('|') && mdStr.includes('---'), 'markdown table missing delimiters')
+
+  // Real 100,000-iteration PBKDF2 + ChaCha20-Poly1305 encrypted .bsheet round-trip + wrong password check
+  const pwdEnc = encoder.encode('BloodSheet#2026!')
+  const saltNonce = new Uint8Array(28)
+  for (let i = 0; i < 28; i++) saltNonce[i] = (i * 7 + 3) & 0xff
+  const pPtr = alloc(pwdEnc.length)
+  const snPtr = alloc(28)
+  let bsLen = 0
+  try {
+    new Uint8Array(e.memory.buffer, pPtr, pwdEnc.length).set(pwdEnc)
+    new Uint8Array(e.memory.buffer, snPtr, 28).set(saltNonce)
+    bsLen = e.sheet_export_bsheet_len(handle, pPtr, pwdEnc.length, snPtr, 28) >>> 0
+  } finally {
+    e.blood_free(snPtr, 28)
+    e.blood_free(pPtr, pwdEnc.length)
+  }
+  assert(bsLen > 500, `expected valid encrypted .bsheet, got ${bsLen}`)
+  const bsPtr = alloc(bsLen)
+  let bsBytes
+  try {
+    const got = e.sheet_export_bsheet_copy(handle, bsPtr, bsLen) >>> 0
+    bsBytes = new Uint8Array(e.memory.buffer, bsPtr, got).slice()
+  } finally {
+    e.blood_free(bsPtr, bsLen)
+  }
+  assert.equal(decoder.decode(bsBytes.subarray(0, 7)), 'BSHEET1', 'bsheet magic mismatch')
+  // Wrong password must fail with 0xfffffffe
+  const badPwd = encoder.encode('WrongPass!')
+  const dPtr1 = alloc(bsBytes.length)
+  const bpPtr = alloc(badPwd.length)
+  try {
+    new Uint8Array(e.memory.buffer, dPtr1, bsBytes.length).set(bsBytes)
+    new Uint8Array(e.memory.buffer, bpPtr, badPwd.length).set(badPwd)
+    const badRes = e.sheet_import_bsheet(handle, dPtr1, bsBytes.length, bpPtr, badPwd.length) >>> 0
+    assert.equal(badRes, 0xfffffffe, 'wrong password must return 0xfffffffe')
+  } finally {
+    e.blood_free(bpPtr, badPwd.length)
+    e.blood_free(dPtr1, bsBytes.length)
+  }
+  // Correct password decrypts cleanly
+  const dPtr2 = alloc(bsBytes.length)
+  const gpPtr = alloc(pwdEnc.length)
+  try {
+    new Uint8Array(e.memory.buffer, dPtr2, bsBytes.length).set(bsBytes)
+    new Uint8Array(e.memory.buffer, gpPtr, pwdEnc.length).set(pwdEnc)
+    const okRes = e.sheet_import_bsheet(handle, dPtr2, bsBytes.length, gpPtr, pwdEnc.length) >>> 0
+    assert(okRes > 0 && okRes < 0xfffffff0, `valid .bsheet decrypt failed: ${okRes}`)
+  } finally {
+    e.blood_free(gpPtr, pwdEnc.length)
+    e.blood_free(dPtr2, bsBytes.length)
+  }
+
+  // Local SQL query execution over active sheet
+  const sqlRes = withBytes('SELECT * FROM Satışlar LIMIT 3', (ptr, len) => e.sheet_run_sql(handle, ptr, len) >>> 0)
+  assert(sqlRes > 0 && sqlRes !== 0xffffffff, `sheet_run_sql failed: ${sqlRes}`)
+  const hSql = step(0, 0, 0, 0)
+  assert(readText(handle, hSql).includes('SQL Sonuç'), 'SQL query should open SQL Sonuç sheet')
+
+  // 17. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
   for (let i = 0; i < 600; i++) {
     step(EV.key, 0, 63277, 0) // HOST_KEY_PAGE_DOWN (~20 rows per press => row 12,000+)
   }

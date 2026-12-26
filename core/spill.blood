@@ -1,0 +1,460 @@
+namespace core
+
+pub const SPARKLINE_PREFIX: str = "__SPARK__:"
+pub const MAX_SPILL_CELLS: u64 = 2000u64
+
+/// Returns true if the formula AST's root call is a Dynamic Array (Spill) function.
+pub fn is_dynamic_array_ast(ast: FormulaAst) -> bool {
+    let idx = ast.root.to_u64()
+    if idx >= ast.nodes.len() {
+        return false
+    }
+    match ast.nodes[idx] {
+        .Call { name, .. } => {
+            let fn_name = normalize_fn_name(name)
+            fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SEQUENCE"
+        }
+        _ => false,
+    }
+}
+
+/// Evaluates `=SPARKLINE(range)` into an encoded series marker so the UI renders an inline vector mini-chart.
+pub fn eval_sparkline(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> CellValue {
+    if args.len() == 0u64 {
+        return .Error { e: .Value }
+    }
+    let vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, args, depth)? } catch { e => return .Error { e } }
+    let out = std.bytes.Bytes.new()
+    out.push_str(SPARKLINE_PREFIX)
+    let count: u64 = 0u64
+    for v in vals {
+        if count >= 64u64 {
+            break
+        }
+        if v is .Number { v: num } {
+            if std.f64.is_finite(num) {
+                if count > 0u64 {
+                    out.push_byte(44u8) // ','
+                }
+                out.push_str(format_number(num))
+                count += 1u64
+            }
+        }
+    }
+    if count < 2u64 {
+        return .Error { e: .Value }
+    }
+    .Text { s: out.to_str() ?? "" }
+}
+
+/// Extracts numeric sparkline points if the cell contains a `=SPARKLINE(...)` result.
+pub fn Workbook.sparkline_series(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> Vec<f64> {
+    let pts: Vec<f64> = []
+    let val = wb.get_value(sheet_idx, coord)
+    let .Text { s } = val else { return pts }
+    if !s.starts_with(SPARKLINE_PREFIX) {
+        return pts
+    }
+    let rest = s[SPARKLINE_PREFIX.len()..s.len()].clone()
+    for part in rest.split(",") {
+        if parse_f64_strict(part.trim()) is .Some(v) {
+            pts.push(v)
+        }
+    }
+    pts
+}
+
+priv fn read_2d_range(wb: Workbook, sh_idx: u64, range: CellRange) -> Vec<Vec<CellValue>> fails { CellError } {
+    let norm = range.normalized()
+    if norm.cell_count() > MAX_SPILL_CELLS {
+        fail .Ref
+    }
+    let rows: Vec<Vec<CellValue>> = []
+    let r = norm.start.row
+    while r <= norm.end.row {
+        let row_vals: Vec<CellValue> = []
+        let c = norm.start.col
+        while c <= norm.end.col {
+            row_vals.push(wb.get_value(sh_idx, CellCoord.new(r, c)))
+            c += 1u32
+        }
+        rows.push(move row_vals)
+        r += 1u32
+    }
+    rows
+}
+
+priv fn row_signature(row: [CellValue]) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < row.len() {
+        if i > 0u64 {
+            out.push_byte(31u8) // Unit Separator
+        }
+        out.push_str(fold_lower_tr(row[i].display()))
+        i += 1u64
+    }
+    out.to_str() ?? ""
+}
+
+priv fn is_truthy_val(v: CellValue) -> bool {
+    match v {
+        .Bool { b } => b,
+        .Number { v: n } => std.f64.abs(n) > 1e-12,
+        .Text { s } => {
+            let up = ascii_upper(s.trim())
+            !up.is_empty() && up != "FALSE" && up != "0" && up != "YANLIŞ"
+        }
+        _ => false,
+    }
+}
+
+priv fn eval_sequence_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32]) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() < 1u64 || args.len() > 4u64 {
+        fail .Value
+    }
+    let rows_f = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], 1u32).to_number()?
+    let cols_f: f64 = if args.len() >= 2u64 {
+        eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], 1u32).to_number()?
+    } else {
+        1.0
+    }
+    let start_f: f64 = if args.len() >= 3u64 {
+        eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], 1u32).to_number()?
+    } else {
+        1.0
+    }
+    let step_f: f64 = if args.len() >= 4u64 {
+        eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], 1u32).to_number()?
+    } else {
+        1.0
+    }
+    if rows_f < 1.0 || cols_f < 1.0 || !std.f64.is_finite(start_f) || !std.f64.is_finite(step_f) {
+        fail .Num
+    }
+    let nr = rows_f.to_u64()
+    let nc = cols_f.to_u64()
+    if nr == 0u64 || nc == 0u64 || nr * nc > MAX_SPILL_CELLS {
+        fail .Num
+    }
+    let mat: Vec<Vec<CellValue>> = []
+    let cur = start_f
+    let r: u64 = 0u64
+    while r < nr {
+        let row_v: Vec<CellValue> = []
+        let c: u64 = 0u64
+        while c < nc {
+            row_v.push(.Number { v: cur })
+            cur += step_f
+            c += 1u64
+        }
+        mat.push(move row_v)
+        r += 1u64
+    }
+    mat
+}
+
+priv fn eval_unique_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32]) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() < 1u64 || args.len() > 2u64 {
+        fail .Value
+    }
+    let _ = eval_coord
+    let .Some((src_sh, src_range)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { fail .Value }
+    let mat = read_2d_range(wb, src_sh, src_range)?
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key<str, bool>(make_sip_key(0x554eu64))
+    let out: Vec<Vec<CellValue>> = []
+    for row in move mat {
+        let all_empty = for v in row {
+            if !(v is .Empty) {
+                break false
+            }
+        } else {
+            true
+        }
+        if all_empty {
+            continue
+        }
+        let sig = row_signature(row.view_of())
+        if seen.get_cloned(sig) is .None {
+            seen.insert(sig, true)
+            out.push(move row)
+        }
+    }
+    if out.len() == 0u64 {
+        out.push([.Text { s: "" }])
+    }
+    out
+}
+
+priv fn eval_sort_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32]) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() < 1u64 || args.len() > 3u64 {
+        fail .Value
+    }
+    let .Some((src_sh, src_range)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { fail .Value }
+    let mat = read_2d_range(wb, src_sh, src_range)?
+    if mat.len() <= 1u64 {
+        return mat
+    }
+    let n_cols = mat[0u64].len()
+    let sort_col: u64 = if args.len() >= 2u64 {
+        let sc = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], 1u32).to_number()?
+        if sc < 1.0 || sc.to_u64() > n_cols {
+            fail .Value
+        }
+        sc.to_u64() - 1u64
+    } else {
+        0u64
+    }
+    let ascending: bool = if args.len() >= 3u64 {
+        let ord_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], 1u32)
+        match ord_v {
+            .Bool { b } => b,
+            .Number { v } => v >= 0.0,
+            _ => true,
+        }
+    } else {
+        true
+    }
+
+    // Insertion sort on row indices for stability
+    let n = mat.len()
+    let order: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < n {
+        order.push(i)
+        i += 1u64
+    }
+    let a: u64 = 1u64
+    while a < n {
+        let key_idx = order[a]
+        let j = a
+        while j > 0u64 {
+            let prev_idx = order[j - 1u64]
+            let cmp = compare_values(mat[prev_idx][sort_col], mat[key_idx][sort_col])
+            let should_swap = if ascending { cmp > 0i32 } else { cmp < 0i32 }
+            if should_swap {
+                order[j] = prev_idx
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+        order[j] = key_idx
+        a += 1u64
+    }
+
+    let sorted: Vec<Vec<CellValue>> = []
+    for idx in order {
+        let cloned_row: Vec<CellValue> = []
+        for cell in mat[idx] {
+            cloned_row.push(cell.clone_val())
+        }
+        sorted.push(move cloned_row)
+    }
+    sorted
+}
+
+priv fn eval_filter_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32]) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() < 2u64 || args.len() > 4u64 {
+        fail .Value
+    }
+    let .Some((src_sh, src_range)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { fail .Value }
+    let mat = read_2d_range(wb, src_sh, src_range)?
+    let n_rows = mat.len()
+    let .Some((cond_sh, cond_range)) = resolve_range_arg(wb, sheet_idx, ast, args[1u64]) else { fail .Value }
+    let cond_mat = read_2d_range(wb, cond_sh, cond_range)?
+    if cond_mat.len() != n_rows {
+        fail .Value
+    }
+
+    // Support both:
+    //   =FILTER(A2:F6, F2:F6, "Yüksek", [if_empty])  (ergonomic criteria mode)
+    //   =FILTER(A2:F6, E2:E6, ">=25000", [if_empty])
+    //   =FILTER(A2:F6, G2:G6)                        (boolean/truthy column mode)
+    let has_criteria = args.len() >= 3u64
+    let crit_val: CellValue = if has_criteria {
+        eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], 1u32)
+    } else {
+        .Empty
+    }
+    let if_empty_opt: Option<CellValue> = if args.len() == 4u64 {
+        .Some(eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], 1u32))
+    } else {
+        .None
+    }
+
+    let out: Vec<Vec<CellValue>> = []
+    let r: u64 = 0u64
+    while r < n_rows {
+        let cv: CellValue = if cond_mat[r].len() > 0u64 { cond_mat[r][0u64].clone_val() } else { CellValue.Empty }
+        let keep: bool = if has_criteria {
+            matches_criteria(cv, crit_val)
+        } else {
+            is_truthy_val(cv)
+        }
+        if keep {
+            let cloned_row: Vec<CellValue> = []
+            for cell in mat[r] {
+                cloned_row.push(cell.clone_val())
+            }
+            out.push(move cloned_row)
+        }
+        r += 1u64
+    }
+
+    if out.len() == 0u64 {
+        if if_empty_opt is .Some(fallback) {
+            out.push([move fallback])
+        } else {
+            fail .Na
+        }
+    }
+    out
+}
+
+/// Evaluates a dynamic array root AST (`FILTER`, `UNIQUE`, `SORT`, `SEQUENCE`) into a 2D value matrix.
+pub fn eval_dynamic_array(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst) -> Vec<Vec<CellValue>> fails { CellError } {
+    let idx = ast.root.to_u64()
+    if idx >= ast.nodes.len() {
+        fail .Parse
+    }
+    match ast.nodes[idx] {
+        .Call { name, args } => {
+            let fn_name = normalize_fn_name(name)
+            if fn_name == "SEQUENCE" {
+                return eval_sequence_matrix(wb, sheet_idx, eval_coord, ast, args.view_of())?
+            }
+            if fn_name == "UNIQUE" {
+                return eval_unique_matrix(wb, sheet_idx, eval_coord, ast, args.view_of())?
+            }
+            if fn_name == "SORT" {
+                return eval_sort_matrix(wb, sheet_idx, eval_coord, ast, args.view_of())?
+            }
+            if fn_name == "FILTER" {
+                return eval_filter_matrix(wb, sheet_idx, eval_coord, ast, args.view_of())?
+            }
+            fail .Name
+        }
+        _ => fail .Value,
+    }
+}
+
+/// Recomputes all Dynamic Array (Spill) formulas across all sheets cleanly, checking for `#SPILL!` collisions.
+pub fn Workbook.recalc_all_spills(mut wb: Workbook) {
+    let sh_i: u64 = 0u64
+    while sh_i < wb.sheets.len() {
+        wb.sheets[sh_i].spill_cells.clear()
+        wb.sheets[sh_i].spill_owners.clear()
+
+        // Collect all dynamic array anchor cells in deterministic row-major order
+        let anchors: Vec<CellCoord> = []
+        let keys = wb.sheets[sh_i].cells.keys()
+        for packed in keys {
+            if wb.sheets[sh_i].cells.get_view(packed) is .Some(cell) {
+                if cell.ast is .Some(ast) {
+                    if is_dynamic_array_ast(ast) {
+                        anchors.push(CellCoord.unpack(packed))
+                    }
+                }
+            }
+        }
+        // Sort anchors by (row, col)
+        let ai: u64 = 1u64
+        while ai < anchors.len() {
+            let cur = anchors[ai]
+            let j = ai
+            while j > 0u64 {
+                let prev = anchors[j - 1u64]
+                if prev.row > cur.row || (prev.row == cur.row && prev.col > cur.col) {
+                    anchors[j] = prev
+                    j -= 1u64
+                } else {
+                    break
+                }
+            }
+            anchors[j] = cur
+            ai += 1u64
+        }
+
+        for anchor in anchors {
+            let apacked = anchor.pack()
+            let mat_res: Option<Vec<Vec<CellValue>>> = .None
+            let err_opt: Option<CellError> = .None
+            if wb.sheets[sh_i].cells.get_view(apacked) is .Some(cell) {
+                if cell.ast is .Some(ast) {
+                    match try eval_dynamic_array(wb, sh_i, anchor, ast) {
+                        .Ok(m) => { mat_res = .Some(move m) }
+                        .Err(e) => { err_opt = .Some(e) }
+                    }
+                }
+            }
+
+            if err_opt is .Some(e) {
+                if wb.sheets[sh_i].cells.remove(apacked) is .Some(old_c) {
+                    wb.sheets[sh_i].cells.insert(apacked, Cell { raw: old_c.raw, ast: old_c.ast, value: .Error { e } })
+                }
+                continue
+            }
+
+            let .Some(mat) = mat_res else { continue }
+            if mat.len() == 0u64 || mat[0u64].len() == 0u64 {
+                continue
+            }
+
+            // Collision check: every target cell (other than anchor) must have no user raw cell and no prior spill
+            let blocked = false
+            let dr: u64 = 0u64
+            while dr < mat.len() && !blocked {
+                let dc: u64 = 0u64
+                while dc < mat[dr].len() {
+                    if dr != 0u64 || dc != 0u64 {
+                        let tr = anchor.row.to_u64() + dr
+                        let tc = anchor.col.to_u64() + dc
+                        if tr >= MAX_ROWS.to_u64() || tc >= MAX_COLS.to_u64() {
+                            blocked = true
+                            break
+                        }
+                        let tp = CellCoord.new(tr.to_u32(), tc.to_u32()).pack()
+                        if wb.sheets[sh_i].cells.get_view(tp) is .Some(_) || wb.sheets[sh_i].spill_owners.get_cloned(tp) is .Some(_) {
+                            blocked = true
+                            break
+                        }
+                    }
+                    dc += 1u64
+                }
+                dr += 1u64
+            }
+
+            if blocked {
+                if wb.sheets[sh_i].cells.remove(apacked) is .Some(old_c) {
+                    wb.sheets[sh_i].cells.insert(apacked, Cell { raw: old_c.raw, ast: old_c.ast, value: .Error { e: .Spill } })
+                }
+                continue
+            }
+
+            // Write top-left value to anchor cell and spill remaining values into spill_cells
+            let top_left = mat[0u64][0u64].clone_val()
+            if wb.sheets[sh_i].cells.remove(apacked) is .Some(old_c) {
+                wb.sheets[sh_i].cells.insert(apacked, Cell { raw: old_c.raw, ast: old_c.ast, value: move top_left })
+            }
+            let r2: u64 = 0u64
+            while r2 < mat.len() {
+                let c2: u64 = 0u64
+                while c2 < mat[r2].len() {
+                    if r2 != 0u64 || c2 != 0u64 {
+                        let tr = (anchor.row.to_u64() + r2).to_u32()
+                        let tc = (anchor.col.to_u64() + c2).to_u32()
+                        let tp = CellCoord.new(tr, tc).pack()
+                        wb.sheets[sh_i].spill_cells.insert(tp, mat[r2][c2].clone_val())
+                        wb.sheets[sh_i].spill_owners.insert(tp, apacked)
+                        if tr + 1u32 > wb.sheets[sh_i].max_row { wb.sheets[sh_i].max_row = tr + 1u32 }
+                        if tc + 1u32 > wb.sheets[sh_i].max_col { wb.sheets[sh_i].max_col = tc + 1u32 }
+                    }
+                    c2 += 1u64
+                }
+                r2 += 1u64
+            }
+        }
+        sh_i += 1u64
+    }
+}

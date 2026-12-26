@@ -245,6 +245,13 @@ pub fn format_value_with_fmt(val: CellValue, fmt: NumFormat) -> str {
                 .Scientific { decimals } => format_scientific(v, decimals),
             }
         }
+        .Text { s } => {
+            if s.starts_with(SPARKLINE_PREFIX) {
+                "[Sparkline]"
+            } else {
+                s.clone()
+            }
+        }
         _ => val.display(),
     }
 }

@@ -21,6 +21,7 @@ pub struct CsvImportStats {
 pub enum IoCodecError {
     InvalidCsv,
     InvalidUtf8,
+    WrongPassword,
 }
 
 /// Detects the most likely delimiter (`,`, `;`, or `\t`) from the first non-empty lines outside quotes.

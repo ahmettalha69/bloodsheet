@@ -1,0 +1,128 @@
+namespace io
+
+/// Encrypted local BloodSheet container format (`.bsheet`):
+///   [0..8]   Magic `"BSHEET1\0"`
+///   [8..12]  u32 big-endian PBKDF2-HMAC-SHA-256 iteration count (default 100,000)
+///   [12..28] 16-byte KDF salt
+///   [28..40] 12-byte ChaCha20-Poly1305 nonce (RFC 8439)
+///   [40..]   AEAD_CHACHA20_POLY1305 ciphertext + 16-byte Poly1305 tag over lossless `.xlsx` 2.0 payload
+///   AAD      = header bytes `[0..40]`
+pub const BSHEET_HEADER_LEN: u64 = 40u64
+pub const BSHEET_DEFAULT_ITERS: u32 = 100_000u32
+pub const BSHEET_MIN_ITERS: u32 = 1u32
+pub const BSHEET_MAX_ITERS: u32 = 2_000_000u32
+
+/// Checks whether `data` starts with the 8-byte encrypted BloodSheet magic `"BSHEET1\0"`.
+pub fn is_bsheet_magic(data: [u8]) -> bool {
+    data.len() >= BSHEET_HEADER_LEN + 16u64
+        && data[0u64] == 0x42u8 // 'B'
+        && data[1u64] == 0x53u8 // 'S'
+        && data[2u64] == 0x48u8 // 'H'
+        && data[3u64] == 0x45u8 // 'E'
+        && data[4u64] == 0x45u8 // 'E'
+        && data[5u64] == 0x54u8 // 'T'
+        && data[6u64] == 0x31u8 // '1'
+        && data[7u64] == 0x00u8
+}
+
+/// Encrypts `wb` as a password-protected `.bsheet` container using PBKDF2-HMAC-SHA256 + ChaCha20-Poly1305 (`caps: []`).
+pub fn export_bsheet_bytes_with_iters(
+    wb: core.Workbook,
+    password: [u8],
+    salt: [u8],
+    nonce: [u8],
+    iters: u32,
+) -> std.bytes.Bytes fails { IoCodecError } {
+    if password.len() == 0u64 || salt.len() != 16u64 || nonce.len() != 12u64 || iters < BSHEET_MIN_ITERS || iters > BSHEET_MAX_ITERS {
+        fail .WrongPassword
+    }
+    let plain_xlsx = export_xlsx_bytes(wb)?
+
+    let key: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut key)
+    match try std.crypto.pbkdf2_hmac_sha256_into(password, salt, iters, mut key) {
+        .Ok(_) => (),
+        .Err(_) => fail .WrongPassword,
+    }
+
+    let nonce_arr: [u8; 12] = [
+        nonce[0u64], nonce[1u64], nonce[2u64], nonce[3u64],
+        nonce[4u64], nonce[5u64], nonce[6u64], nonce[7u64],
+        nonce[8u64], nonce[9u64], nonce[10u64], nonce[11u64],
+    ]
+    let hdr = std.bytes.Bytes.with_capacity(BSHEET_HEADER_LEN)
+    hdr.push_str("BSHEET1")
+    hdr.push_byte(0u8)
+    hdr.push_byte(((iters >> 24u32) & 0xffu32).to_u8())
+    hdr.push_byte(((iters >> 16u32) & 0xffu32).to_u8())
+    hdr.push_byte(((iters >> 8u32) & 0xffu32).to_u8())
+    hdr.push_byte((iters & 0xffu32).to_u8())
+    hdr.push_bytes(salt)
+    hdr.push_bytes(nonce)
+
+    let sealed = std.bytes.Bytes.with_capacity(plain_xlsx.len() + 16u64)
+    match try std.crypto.chacha20_poly1305_seal(key, nonce_arr, hdr.view_of(), plain_xlsx.view_of(), mut sealed) {
+        .Ok(_) => (),
+        .Err(_) => fail .InvalidCsv,
+    }
+
+    let out = std.bytes.Bytes.with_capacity(BSHEET_HEADER_LEN + sealed.len())
+    out.push_bytes(hdr.view_of())
+    out.push_bytes(sealed.view_of())
+    out
+}
+
+/// Encrypts `wb` with default 100,000-iteration PBKDF2-HMAC-SHA256 + ChaCha20-Poly1305 parameters.
+pub fn export_bsheet_bytes(
+    wb: core.Workbook,
+    password: [u8],
+    salt: [u8],
+    nonce: [u8],
+) -> std.bytes.Bytes fails { IoCodecError } {
+    export_bsheet_bytes_with_iters(wb, password, salt, nonce, BSHEET_DEFAULT_ITERS)?
+}
+
+/// Decrypts and authenticates a `.bsheet` container with `password`, then loads the inner `.xlsx` 2.0 workbook.
+/// Any wrong password or tampered byte (including header/iteration/salt/nonce) fails with `IoCodecError.WrongPassword`.
+pub fn import_bsheet_bytes(
+    mut wb: core.Workbook,
+    data: [u8],
+    password: [u8],
+) -> XlsxImportStats fails { IoCodecError } {
+    if !is_bsheet_magic(data) {
+        fail .InvalidCsv
+    }
+    if password.len() == 0u64 {
+        fail .WrongPassword
+    }
+    let iters = (data[8u64].to_u32() << 24u32)
+        | (data[9u64].to_u32() << 16u32)
+        | (data[10u64].to_u32() << 8u32)
+        | data[11u64].to_u32()
+    if iters < BSHEET_MIN_ITERS || iters > BSHEET_MAX_ITERS {
+        fail .WrongPassword
+    }
+    let aad = data[0u64..BSHEET_HEADER_LEN]
+    let salt = data[12u64..28u64]
+    let nonce_arr: [u8; 12] = [
+        data[28u64], data[29u64], data[30u64], data[31u64],
+        data[32u64], data[33u64], data[34u64], data[35u64],
+        data[36u64], data[37u64], data[38u64], data[39u64],
+    ]
+    let ciphertext = data[BSHEET_HEADER_LEN..data.len()]
+
+    let key: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut key)
+    match try std.crypto.pbkdf2_hmac_sha256_into(password, salt, iters, mut key) {
+        .Ok(_) => (),
+        .Err(_) => fail .WrongPassword,
+    }
+
+    let plain = std.bytes.Bytes.with_capacity(ciphertext.len())
+    match try std.crypto.chacha20_poly1305_open(key, nonce_arr, aad, ciphertext, mut plain) {
+        .Ok(_) => (),
+        .Err(_) => fail .WrongPassword,
+    }
+
+    import_xlsx_bytes(mut wb, plain.view_of())?
+}

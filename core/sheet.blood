@@ -29,6 +29,9 @@ pub struct Sheet {
     pub manual_hidden_rows: std.SecureMap<u32, bool>
     pub hidden_cols: std.SecureMap<u32, bool>
     pub validations: Vec<ValidationRule>
+    pub spill_cells: std.SecureMap<u64, CellValue>
+    pub spill_owners: std.SecureMap<u64, u64>
+    pub notes: std.SecureMap<u64, str>
     pub freeze_rows: u32 = 0u32
     pub freeze_cols: u32 = 0u32
     pub max_row: u32 = 0u32
@@ -108,6 +111,9 @@ pub fn Sheet.new(name: str, salt: u64) -> Sheet {
         manual_hidden_rows: std.SecureMap.with_key<u32, bool>(make_sip_key(salt ^ 0x88ff_6622u64)),
         hidden_cols: std.SecureMap.with_key<u32, bool>(make_sip_key(salt ^ 0x99aa_7733u64)),
         validations: [],
+        spill_cells: std.SecureMap.with_key<u64, CellValue>(make_sip_key(salt ^ 0xaabb_8844u64)),
+        spill_owners: std.SecureMap.with_key<u64, u64>(make_sip_key(salt ^ 0xbbcc_9955u64)),
+        notes: std.SecureMap.with_key<u64, str>(make_sip_key(salt ^ 0xccdd_aa66u64)),
         freeze_rows: 0u32,
         freeze_cols: 0u32,
         max_row: 0u32,
@@ -711,11 +717,49 @@ pub fn Workbook.get_value(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> Cel
     if sheet_idx >= wb.sheets.len() {
         return .Empty
     }
-    if wb.sheets[sheet_idx].cells.get_view(coord.pack()) is .Some(cell) {
+    let packed = coord.pack()
+    if wb.sheets[sheet_idx].cells.get_view(packed) is .Some(cell) {
         cell.value.clone_val()
+    } else if wb.sheets[sheet_idx].spill_cells.get_view(packed) is .Some(sv) {
+        sv.clone_val()
     } else {
         .Empty
     }
+}
+
+pub fn Workbook.is_spilled_cell(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> bool {
+    if sheet_idx >= wb.sheets.len() {
+        return false
+    }
+    wb.sheets[sheet_idx].spill_owners.get_cloned(coord.pack()) is .Some(_)
+}
+
+pub fn Workbook.get_note(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> str {
+    if sheet_idx >= wb.sheets.len() {
+        return ""
+    }
+    wb.sheets[sheet_idx].notes.get_cloned(coord.pack()) ?? ""
+}
+
+pub fn Workbook.has_note(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> bool {
+    if sheet_idx >= wb.sheets.len() {
+        return false
+    }
+    wb.sheets[sheet_idx].notes.get_view(coord.pack()) is .Some(_)
+}
+
+pub fn Workbook.set_note(mut wb: Workbook, sheet_idx: u64, coord: CellCoord, text: str) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let clean = text.trim()
+    let packed = coord.pack()
+    if clean.is_empty() {
+        let _ = wb.sheets[sheet_idx].notes.remove(packed)
+    } else {
+        wb.sheets[sheet_idx].notes.insert(packed, clean.clone())
+    }
+    wb.edit_rev += 1u64
 }
 
 pub fn Workbook.get_display(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> str {
@@ -1319,6 +1363,7 @@ priv fn recalc_from_seeds(mut wb: Workbook, seeds: [u64]) {
     for k in plan.cyclic {
         mark_cell_cycle(mut wb, k)
     }
+    wb.recalc_all_spills()
 }
 
 pub fn Workbook.rebuild_graph_and_recalc(mut wb: Workbook) {
@@ -2053,6 +2098,66 @@ pub fn Workbook.copy_tsv(wb: Workbook, sheet_idx: u64, range: CellRange) -> str 
                 c += 1u32
             }
             emitted_row = true
+        }
+        r += 1u32
+    }
+    out.to_str() ?? ""
+}
+
+pub fn Workbook.copy_markdown(wb: Workbook, sheet_idx: u64, range: CellRange) -> str {
+    if sheet_idx >= wb.sheets.len() {
+        return ""
+    }
+    let norm = range.normalized()
+    let out = std.bytes.Bytes.new()
+    let emitted_rows: u32 = 0u32
+    let col_is_num: Vec<bool> = []
+    let c0 = norm.start.col
+    while c0 <= norm.end.col {
+        let num_c: u32 = 0u32
+        let tot_c: u32 = 0u32
+        let r0 = norm.start.row + 1u32
+        while r0 <= norm.end.row {
+            if !wb.is_row_hidden(sheet_idx, r0) {
+                let v = wb.get_value(sheet_idx, CellCoord.new(r0, c0))
+                if !(v is .Empty) {
+                    tot_c += 1u32
+                    if v is .Number { .. } {
+                        num_c += 1u32
+                    }
+                }
+            }
+            r0 += 1u32
+        }
+        col_is_num.push(tot_c > 0u32 && num_c == tot_c)
+        c0 += 1u32
+    }
+
+    let r = norm.start.row
+    while r <= norm.end.row {
+        if !wb.is_row_hidden(sheet_idx, r) {
+            out.push_str("|")
+            let c = norm.start.col
+            while c <= norm.end.col {
+                let disp = wb.get_formatted_display(sheet_idx, CellCoord.new(r, c)).replace("|", "\\|").replace("\n", " ")
+                out.push_str(" ${disp} |")
+                c += 1u32
+            }
+            out.push_str("\n")
+            if emitted_rows == 0u32 {
+                out.push_str("|")
+                let ci: u64 = 0u64
+                while ci < col_is_num.len() {
+                    if col_is_num[ci] {
+                        out.push_str(" ---: |")
+                    } else {
+                        out.push_str(" --- |")
+                    }
+                    ci += 1u64
+                }
+                out.push_str("\n")
+            }
+            emitted_rows += 1u32
         }
         r += 1u32
     }

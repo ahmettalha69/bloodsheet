@@ -9,6 +9,10 @@ pub const ACTION_SAVE_XLSX: u32 = 5u32
 pub const ACTION_SAVE_ODS: u32 = 6u32
 pub const ACTION_SAVE_PDF: u32 = 7u32
 pub const ACTION_SAVE_SQLITE: u32 = 8u32
+pub const ACTION_SAVE_JSON: u32 = 9u32
+pub const ACTION_SAVE_BSHEET: u32 = 10u32
+pub const ACTION_COPY_MD: u32 = 11u32
+pub const ACTION_MANAGE_BOOKS: u32 = 12u32
 
 pub const DEFAULT_VIS_ROWS: u32 = 24u32
 pub const DEFAULT_VIS_COLS: u32 = 12u32
@@ -25,10 +29,10 @@ pub const FORMULA_H: f32 = 36.0
 pub const FIND_BAR_H: f32 = 36.0
 pub const FOOTER_H: f32 = 34.0
 pub const CTX_MENU_W: f32 = 238.0
-pub const CTX_MENU_H: f32 = 626.0
+pub const CTX_MENU_H: f32 = 682.0
 pub const SHEET_MENU_W: f32 = 196.0
 pub const SHEET_MENU_H: f32 = 124.0
-pub const EXPORT_MENU_W: f32 = 216.0
+pub const EXPORT_MENU_W: f32 = 248.0
 pub const NAME_BAR_H: f32 = 36.0
 
 @derive(Copy, Eq, Show)
@@ -148,10 +152,25 @@ pub enum Msg {
     RequestSaveOds,
     RequestSavePdf,
     RequestSaveSqlite,
+    RequestSaveJson,
+    RequestSaveBsheet,
+    RequestCopyMarkdown,
+    RequestManageBooks,
     RequestCopyTsv,
     RequestPasteTsv,
     ToggleChart,
     SetChartKind { kind: ChartKind },
+    OpenSqlBar,
+    CloseSqlBar,
+    SqlChange { change: ui.FieldChange },
+    RunSql,
+    OpenNoteBar,
+    CloseNoteBar,
+    NoteChange { change: ui.FieldChange },
+    SaveNote,
+    ClearNote,
+    TogglePainter,
+    CycleZoom,
 }
 
 pub struct AppModel {
@@ -191,6 +210,12 @@ pub struct AppModel {
     pub pivot_agg: core.PivotAgg = .Sum
     pub chart_open: bool = false
     pub chart_kind: ChartKind = .Bar
+    pub sql_bar_open: bool = false
+    pub sql_field: ui.TextField = ui.TextField {}
+    pub note_bar_open: bool = false
+    pub note_field: ui.TextField = ui.TextField {}
+    pub painter_style: Option<core.CellStyle> = .None
+    pub zoom_pct: u32 = 100u32
     pub renaming_sheet: Option<u64> = .None
     pub rename_field: ui.TextField = ui.TextField {}
     pub pending_focus_formula: bool = false
@@ -209,6 +234,9 @@ pub struct AppModel {
     pub ods_cache: Vec<u8> = []
     pub pdf_cache: Vec<u8> = []
     pub sqlite_cache: Vec<u8> = []
+    pub json_cache: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub bsheet_cache: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub md_cache: std.bytes.Bytes = std.bytes.Bytes.new()
     pub tsv_cache: std.bytes.Bytes = std.bytes.Bytes.new()
     pub name_cache: std.bytes.Bytes = std.bytes.Bytes.new()
 }
@@ -230,8 +258,12 @@ pub fn AppModel.selection_range(s: AppModel) -> core.CellRange {
     core.CellRange { start: s.anchor, end: s.active }.normalized()
 }
 
+pub fn AppModel.zoom_scale(s: AppModel) -> f32 {
+    s.zoom_pct.to_f32() / 100.0
+}
+
 pub fn AppModel.has_secondary_bar(s: AppModel) -> bool {
-    s.find_open || s.name_bar_open || s.filter_bar_open || s.val_bar_open || s.pivot_bar_open
+    s.find_open || s.name_bar_open || s.filter_bar_open || s.val_bar_open || s.pivot_bar_open || s.sql_bar_open || s.note_bar_open
 }
 
 pub fn AppModel.grid_top_y(s: AppModel) -> f32 {
@@ -262,6 +294,7 @@ pub fn calc_visible_dims(vw: f32, vh: f32, find_open: bool) -> (u32, u32) {
 /// Computes the ordered list of visible column indices (frozen columns first, skipping hidden columns).
 pub fn visible_col_list(s: AppModel, max_w: f32) -> Vec<u32> {
     let sh = s.wb.active_sheet
+    let z = s.zoom_scale()
     let freeze_c = if sh < s.wb.sheets.len() { s.wb.sheets[sh].freeze_cols } else { 0u32 }
     let out: Vec<u32> = []
     let acc_w: f32 = 0.0
@@ -269,17 +302,17 @@ pub fn visible_col_list(s: AppModel, max_w: f32) -> Vec<u32> {
     while fc < freeze_c && out.len() < MAX_VIS_COLS.to_u64() {
         if !s.wb.is_col_hidden(sh, fc) {
             out.push(fc)
-            acc_w += s.wb.get_col_width(sh, fc)
+            acc_w += s.wb.get_col_width(sh, fc) * z
         }
         fc += 1u32
     }
     let start_c = if s.scroll_col < freeze_c { freeze_c } else { s.scroll_col }
     let c = start_c
     let scanned: u32 = 0u32
-    while c < core.MAX_COLS && out.len() < MAX_VIS_COLS.to_u64() && acc_w < max_w + CELL_W && scanned < 256u32 {
+    while c < core.MAX_COLS && out.len() < MAX_VIS_COLS.to_u64() && acc_w < max_w + CELL_W * z && scanned < 256u32 {
         if !s.wb.is_col_hidden(sh, c) {
             out.push(c)
-            acc_w += s.wb.get_col_width(sh, c)
+            acc_w += s.wb.get_col_width(sh, c) * z
         }
         c += 1u32
         scanned += 1u32

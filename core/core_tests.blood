@@ -562,3 +562,68 @@ test "phase 11 full undo redo variable row heights hide unhide and multi-column 
     assert wb.get_display(s_sh, CellCoord.new(4u32, 0u32)) == "Bursa"
     assert wb.get_display(s_sh, CellCoord.new(5u32, 0u32)) == "İstanbul"
 }
+
+test "phase 12 dynamic arrays spill sparkline sql engine notes and markdown" {
+    let wb = Workbook.with_sample_data()
+
+    // 1. Dynamic Array: SEQUENCE, UNIQUE, SORT, FILTER + #SPILL! collision detection
+    let da = wb.add_sheet("Dinamik")
+    wb.set_cell(da, CellCoord.new(0u32, 0u32), "=SEQUENCE(3, 2, 10, 5)")
+    assert wb.get_display(da, CellCoord.new(0u32, 0u32)) == "10"
+    assert wb.get_display(da, CellCoord.new(0u32, 1u32)) == "15"
+    assert wb.get_display(da, CellCoord.new(1u32, 0u32)) == "20"
+    assert wb.get_display(da, CellCoord.new(2u32, 1u32)) == "35"
+    assert wb.is_spilled_cell(da, CellCoord.new(2u32, 1u32))
+
+    // Blocking a spill target causes #SPILL!, clearing it restores spill
+    wb.set_cell(da, CellCoord.new(1u32, 0u32), "ENGEL")
+    assert wb.get_display(da, CellCoord.new(0u32, 0u32)) == "#SPILL!"
+    wb.set_cell(da, CellCoord.new(1u32, 0u32), "")
+    assert wb.get_display(da, CellCoord.new(0u32, 0u32)) == "10"
+    assert wb.get_display(da, CellCoord.new(2u32, 1u32)) == "35"
+
+    // UNIQUE on Satışlar!F2:F6 -> Yüksek, Normal
+    wb.set_cell(da, CellCoord.new(0u32, 3u32), "=UNIQUE(Satışlar!F2:F6)")
+    assert wb.get_display(da, CellCoord.new(0u32, 3u32)) == "Yüksek"
+    assert wb.get_display(da, CellCoord.new(1u32, 3u32)) == "Normal"
+
+    // FILTER on Satışlar!A2:F6 where Durum = "Yüksek"
+    wb.set_cell(da, CellCoord.new(5u32, 0u32), "=FILTER(Satışlar!A2:E6, Satışlar!F2:F6, \"Yüksek\")")
+    assert wb.get_display(da, CellCoord.new(5u32, 0u32)) == "Mekanik Klavye"
+    assert wb.get_display(da, CellCoord.new(6u32, 1u32)) == "Ankara"
+    assert wb.get_display(da, CellCoord.new(7u32, 1u32)) == "Bursa"
+
+    // SORT Satışlar!B2:E6 by column 4 (Tutar) DESC
+    wb.set_cell(da, CellCoord.new(10u32, 0u32), "=SORT(Satışlar!B2:E6, 4, -1)")
+    assert wb.get_display(da, CellCoord.new(10u32, 0u32)) == "Ankara"
+    assert wb.get_display(da, CellCoord.new(10u32, 3u32)) == "67200"
+    assert wb.get_display(da, CellCoord.new(14u32, 0u32)) == "İzmir"
+
+    // 2. Inline SPARKLINE (placed in col G so Durum column stays clean for SQL test)
+    wb.set_cell(0u64, CellCoord.new(7u32, 6u32), "=SPARKLINE(E2:E6)")
+    let pts = wb.sparkline_series(0u64, CellCoord.new(7u32, 6u32))
+    assert pts.len() == 5u64
+    assert pts[1u64] == 67200.0
+    assert wb.get_formatted_display(0u64, CellCoord.new(7u32, 6u32)) == "[Sparkline]"
+
+    // 3. Local SQL Query Engine (WHERE + GROUP BY + ORDER BY + LIMIT)
+    let res = wb.run_sql("SELECT Durum, COUNT(*) AS Adet, SUM(Tutar) AS Toplam FROM Satışlar WHERE Durum != '' GROUP BY Durum ORDER BY Toplam DESC")?
+    assert res.rows == 2u32
+    assert res.cols == 3u32
+    assert wb.sheets[res.sheet_idx].name == "SQL Sonuç"
+    assert wb.get_display(res.sheet_idx, CellCoord.new(0u32, 2u32)) == "Toplam"
+    assert wb.get_display(res.sheet_idx, CellCoord.new(1u32, 0u32)) == "Yüksek"
+    assert wb.get_display(res.sheet_idx, CellCoord.new(1u32, 1u32)) == "3"
+    assert wb.get_display(res.sheet_idx, CellCoord.new(1u32, 2u32)) == "145150"
+    assert wb.get_display(res.sheet_idx, CellCoord.new(2u32, 0u32)) == "Normal"
+    assert wb.get_display(res.sheet_idx, CellCoord.new(2u32, 2u32)) == "43880"
+
+    // 4. Cell Notes & Markdown table copy
+    wb.set_note(0u64, CellCoord.new(1u32, 0u32), "Stok kontrol edilecek")
+    assert wb.has_note(0u64, CellCoord.new(1u32, 0u32))
+    assert wb.get_note(0u64, CellCoord.new(1u32, 0u32)) == "Stok kontrol edilecek"
+    let md = wb.copy_markdown(0u64, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(2u32, 2u32) })
+    assert md.contains("| Ürün | Şehir | Adet |")
+    assert md.contains("| --- | --- | ---: |")
+    assert md.contains("| Mekanik Klavye | İstanbul | 14 |")
+}

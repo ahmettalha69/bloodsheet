@@ -1,0 +1,420 @@
+namespace io
+
+/// Quick heuristic check whether `data` looks like a JSON array/object or NDJSON payload.
+pub fn is_json_bytes(data: [u8]) -> bool {
+    let i: u64 = 0u64
+    let n = data.len()
+    // Skip optional UTF-8 BOM
+    if n >= 3u64 && data[0u64] == 0xefu8 && data[1u64] == 0xbbu8 && data[2u64] == 0xbfu8 {
+        i = 3u64
+    }
+    while i < n && (data[i] == 32u8 || data[i] == 9u8 || data[i] == 10u8 || data[i] == 13u8) {
+        i += 1u64
+    }
+    i < n && (data[i] == 91u8 || data[i] == 123u8) // '[' or '{'
+}
+
+@derive(Copy)
+priv struct JsonCursor {
+    pub bytes: [u8]
+    pub pos: u64
+}
+
+priv fn JsonCursor.skip_ws(mut c: JsonCursor) {
+    while c.pos < c.bytes.len() {
+        let b = c.bytes[c.pos]
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            c.pos += 1u64
+        } else {
+            break
+        }
+    }
+}
+
+priv fn hex_nibble(b: u8) -> Option<u32> {
+    if b >= 48u8 && b <= 57u8 { return .Some((b - 48u8).to_u32()) }
+    if b >= 65u8 && b <= 70u8 { return .Some((b - 55u8).to_u32()) }
+    if b >= 97u8 && b <= 102u8 { return .Some((b - 87u8).to_u32()) }
+    .None
+}
+
+priv fn push_utf8_cp(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80u32 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push_byte((0xc0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        out.push_byte((0xe0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else {
+        out.push_byte((0xf0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3fu32)).to_u8())
+    }
+}
+
+priv fn JsonCursor.parse_string(mut c: JsonCursor) -> str fails { IoCodecError } {
+    c.skip_ws()
+    if c.pos >= c.bytes.len() || c.bytes[c.pos] != 34u8 {
+        fail .InvalidCsv
+    }
+    c.pos += 1u64
+    let out = std.bytes.Bytes.new()
+    while c.pos < c.bytes.len() {
+        let b = c.bytes[c.pos]
+        c.pos += 1u64
+        if b == 34u8 {
+            return out.to_str() ?? ""
+        }
+        if b == 92u8 {
+            if c.pos >= c.bytes.len() {
+                fail .InvalidCsv
+            }
+            let esc = c.bytes[c.pos]
+            c.pos += 1u64
+            if esc == 34u8 { out.push_byte(34u8) }
+            else if esc == 92u8 { out.push_byte(92u8) }
+            else if esc == 47u8 { out.push_byte(47u8) }
+            else if esc == 98u8 { out.push_byte(8u8) }
+            else if esc == 102u8 { out.push_byte(12u8) }
+            else if esc == 110u8 { out.push_byte(10u8) }
+            else if esc == 114u8 { out.push_byte(13u8) }
+            else if esc == 116u8 { out.push_byte(9u8) }
+            else if esc == 117u8 && c.pos + 4u64 <= c.bytes.len() {
+                let .Some(h0) = hex_nibble(c.bytes[c.pos]) else { fail .InvalidCsv }
+                let .Some(h1) = hex_nibble(c.bytes[c.pos + 1u64]) else { fail .InvalidCsv }
+                let .Some(h2) = hex_nibble(c.bytes[c.pos + 2u64]) else { fail .InvalidCsv }
+                let .Some(h3) = hex_nibble(c.bytes[c.pos + 3u64]) else { fail .InvalidCsv }
+                c.pos += 4u64
+                push_utf8_cp(mut out, (h0 << 12u32) | (h1 << 8u32) | (h2 << 4u32) | h3)
+            } else {
+                out.push_byte(esc)
+            }
+        } else {
+            out.push_byte(b)
+        }
+    }
+    fail .InvalidCsv
+}
+
+/// Parses any JSON value into a spreadsheet-friendly flat string representation (bounded nesting depth).
+priv fn JsonCursor.parse_value_flat(mut c: JsonCursor, depth: u32) -> str fails { IoCodecError } {
+    if depth > 32u32 {
+        fail .InvalidCsv
+    }
+    c.skip_ws()
+    if c.pos >= c.bytes.len() {
+        fail .InvalidCsv
+    }
+    let b = c.bytes[c.pos]
+    if b == 34u8 {
+        return c.parse_string()?
+    }
+    if b == 123u8 {
+        // Nested object -> compact JSON string
+        let start = c.pos
+        c.pos += 1u64
+        c.skip_ws()
+        if c.pos < c.bytes.len() && c.bytes[c.pos] == 125u8 {
+            c.pos += 1u64
+            return "{}"
+        }
+        while c.pos < c.bytes.len() {
+            let _ = c.parse_string()?
+            c.skip_ws()
+            if c.pos >= c.bytes.len() || c.bytes[c.pos] != 58u8 { fail .InvalidCsv }
+            c.pos += 1u64
+            let _ = c.parse_value_flat(depth + 1u32)?
+            c.skip_ws()
+            if c.pos < c.bytes.len() && c.bytes[c.pos] == 44u8 {
+                c.pos += 1u64
+            } else if c.pos < c.bytes.len() && c.bytes[c.pos] == 125u8 {
+                c.pos += 1u64
+                return std.text.from_utf8_slice(c.bytes[start..c.pos]) ?? "{}"
+            } else {
+                fail .InvalidCsv
+            }
+        }
+        fail .InvalidCsv
+    }
+    if b == 91u8 {
+        let start = c.pos
+        c.pos += 1u64
+        c.skip_ws()
+        if c.pos < c.bytes.len() && c.bytes[c.pos] == 93u8 {
+            c.pos += 1u64
+            return "[]"
+        }
+        while c.pos < c.bytes.len() {
+            let _ = c.parse_value_flat(depth + 1u32)?
+            c.skip_ws()
+            if c.pos < c.bytes.len() && c.bytes[c.pos] == 44u8 {
+                c.pos += 1u64
+            } else if c.pos < c.bytes.len() && c.bytes[c.pos] == 93u8 {
+                c.pos += 1u64
+                return std.text.from_utf8_slice(c.bytes[start..c.pos]) ?? "[]"
+            } else {
+                fail .InvalidCsv
+            }
+        }
+        fail .InvalidCsv
+    }
+    // Literal: number, true, false, null
+    let start = c.pos
+    while c.pos < c.bytes.len() {
+        let ch = c.bytes[c.pos]
+        if ch == 44u8 || ch == 125u8 || ch == 93u8 || ch == 32u8 || ch == 9u8 || ch == 10u8 || ch == 13u8 {
+            break
+        }
+        c.pos += 1u64
+    }
+    let raw = std.text.from_utf8_slice(c.bytes[start..c.pos]) ?? ""
+    if raw == "null" {
+        return ""
+    }
+    if raw == "true" {
+        return "TRUE"
+    }
+    if raw == "false" {
+        return "FALSE"
+    }
+    raw
+}
+
+priv fn JsonCursor.parse_object_pairs(mut c: JsonCursor) -> Vec<(str, str)> fails { IoCodecError } {
+    let pairs: Vec<(str, str)> = []
+    c.skip_ws()
+    if c.pos >= c.bytes.len() || c.bytes[c.pos] != 123u8 {
+        fail .InvalidCsv
+    }
+    c.pos += 1u64
+    c.skip_ws()
+    if c.pos < c.bytes.len() && c.bytes[c.pos] == 125u8 {
+        c.pos += 1u64
+        return pairs
+    }
+    while c.pos < c.bytes.len() {
+        let k = c.parse_string()?
+        c.skip_ws()
+        if c.pos >= c.bytes.len() || c.bytes[c.pos] != 58u8 {
+            fail .InvalidCsv
+        }
+        c.pos += 1u64
+        let v = c.parse_value_flat(1u32)?
+        pairs.push((k, v))
+        c.skip_ws()
+        if c.pos < c.bytes.len() && c.bytes[c.pos] == 44u8 {
+            c.pos += 1u64
+        } else if c.pos < c.bytes.len() && c.bytes[c.pos] == 125u8 {
+            c.pos += 1u64
+            return pairs
+        } else {
+            fail .InvalidCsv
+        }
+    }
+    fail .InvalidCsv
+}
+
+/// Imports a JSON array-of-objects (`[{...}, ...]`), single JSON object, or NDJSON stream into `wb`.
+pub fn import_json_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats fails { IoCodecError } {
+    let start_pos: u64 = if data.len() >= 3u64 && data[0u64] == 0xefu8 && data[1u64] == 0xbbu8 && data[2u64] == 0xbfu8 {
+        3u64
+    } else {
+        0u64
+    }
+    let cur = JsonCursor { bytes: data, pos: start_pos }
+    cur.skip_ws()
+    if cur.pos >= cur.bytes.len() {
+        fail .InvalidCsv
+    }
+
+    let records: Vec<Vec<(str, str)>> = []
+    if cur.bytes[cur.pos] == 91u8 {
+        // JSON Array
+        cur.pos += 1u64
+        cur.skip_ws()
+        if cur.pos < cur.bytes.len() && cur.bytes[cur.pos] == 93u8 {
+            cur.pos += 1u64
+        } else {
+            while cur.pos < cur.bytes.len() && records.len() < 100_000u64 {
+                cur.skip_ws()
+                if cur.pos < cur.bytes.len() && cur.bytes[cur.pos] == 123u8 {
+                    let obj = cur.parse_object_pairs()?
+                    records.push(move obj)
+                } else {
+                    let scalar = cur.parse_value_flat(1u32)?
+                    records.push([("Değer", scalar)])
+                }
+                cur.skip_ws()
+                if cur.pos < cur.bytes.len() && cur.bytes[cur.pos] == 44u8 {
+                    cur.pos += 1u64
+                } else if cur.pos < cur.bytes.len() && cur.bytes[cur.pos] == 93u8 {
+                    cur.pos += 1u64
+                    break
+                } else {
+                    fail .InvalidCsv
+                }
+            }
+        }
+    } else if cur.bytes[cur.pos] == 123u8 {
+        // Single JSON object or NDJSON (multiple newline-delimited objects)
+        while cur.pos < cur.bytes.len() && records.len() < 100_000u64 {
+            cur.skip_ws()
+            if cur.pos >= cur.bytes.len() {
+                break
+            }
+            let obj = cur.parse_object_pairs()?
+            records.push(move obj)
+            cur.skip_ws()
+        }
+    } else {
+        fail .InvalidCsv
+    }
+
+    if records.len() == 0u64 {
+        fail .InvalidCsv
+    }
+
+    // Collect ordered unique column headers
+    let headers: Vec<str> = []
+    let col_map: std.SecureMap<str, u32> = std.SecureMap.with_key<str, u32>(core.make_sip_key(0x4a53u64))
+    for rec in records {
+        for pair in rec {
+            if col_map.get_cloned(pair.0) is .None {
+                let ci = headers.len().to_u32()
+                headers.push(pair.0.clone())
+                col_map.insert(pair.0.clone(), ci)
+            }
+        }
+    }
+
+    let next_wb = core.Workbook.new()
+    next_wb.rename_sheet(0u64, "JSON Veri")
+    let items: Vec<(core.CellCoord, str)> = []
+    let hi: u64 = 0u64
+    while hi < headers.len() {
+        items.push((core.CellCoord.new(0u32, hi.to_u32()), headers[hi].clone()))
+        hi += 1u64
+    }
+    let ri: u64 = 0u64
+    while ri < records.len() {
+        let row_idx = (ri + 1u64).to_u32()
+        for pair in records[ri] {
+            if col_map.get_cloned(pair.0) is .Some(ci) {
+                if !pair.1.is_empty() {
+                    items.push((core.CellCoord.new(row_idx, ci), pair.1.clone()))
+                }
+            }
+        }
+        ri += 1u64
+    }
+    let cell_count = items.len().to_u32()
+    next_wb.set_cells_batch(0u64, items.view_of())
+
+    if headers.len() > 0u64 {
+        let last_c = (headers.len() - 1u64).to_u32()
+        next_wb.map_range_style(0u64, core.CellRange { start: core.CellCoord.new(0u32, 0u32), end: core.CellCoord.new(0u32, last_c) }, |st| {
+            core.CellStyle { bold: true, bg_rgb: core.pack_rgb(0x1f2937u32), border_mask: core.BORDER_BOTTOM, ..st }
+        })
+        let fc: u32 = 0u32
+        while fc <= last_c {
+            let _ = next_wb.auto_fit_col(0u64, fc)
+            fc += 1u32
+        }
+    }
+    next_wb.undo_stack.clear()
+    next_wb.redo_stack.clear()
+    wb = move next_wb
+
+    XlsxImportStats {
+        sheets: 1u32,
+        rows: (records.len() + 1u64).to_u32(),
+        cells: cell_count,
+    }
+}
+
+priv fn push_json_escaped(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34u8)
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 34u8 { out.push_str("\\\"") }
+        else if b == 92u8 { out.push_str("\\\\") }
+        else if b == 10u8 { out.push_str("\\n") }
+        else if b == 13u8 { out.push_str("\\r") }
+        else if b == 9u8 { out.push_str("\\t") }
+        else if b < 32u8 { out.push_str(" ") }
+        else { out.push_byte(b) }
+        i += 1u64
+    }
+    out.push_byte(34u8)
+}
+
+/// Exports `sheet_idx` as a clean pretty-printed JSON array of objects using row 0 as property keys.
+pub fn export_json_bytes(wb: core.Workbook, sheet_idx: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if sheet_idx >= wb.sheets.len() {
+        out.push_str("[]\n")
+        return out
+    }
+    let (max_r, max_c) = wb.sheet_bounds(sheet_idx)
+    if max_r <= 1u32 || max_c == 0u32 {
+        out.push_str("[]\n")
+        return out
+    }
+    let headers: Vec<str> = []
+    let c: u32 = 0u32
+    while c < max_c {
+        let h = wb.get_display(sheet_idx, core.CellCoord.new(0u32, c)).trim()
+        headers.push(if h.is_empty() { core.col_to_letters(c) } else { h })
+        c += 1u32
+    }
+
+    out.push_str("[\n")
+    let emitted: u64 = 0u64
+    let r: u32 = 1u32
+    while r < max_r {
+        if !wb.is_row_hidden(sheet_idx, r) {
+            let has_any = false
+            let c0: u32 = 0u32
+            while c0 < max_c {
+                if !(wb.get_value(sheet_idx, core.CellCoord.new(r, c0)) is .Empty) {
+                    has_any = true
+                    break
+                }
+                c0 += 1u32
+            }
+            if has_any {
+                if emitted > 0u64 {
+                    out.push_str(",\n")
+                }
+                out.push_str("  {")
+                let ci: u32 = 0u32
+                while ci < max_c {
+                    if ci > 0u32 {
+                        out.push_str(", ")
+                    }
+                    push_json_escaped(mut out, headers[ci.to_u64()])
+                    out.push_str(": ")
+                    let val = wb.get_value(sheet_idx, core.CellCoord.new(r, ci))
+                    match val {
+                        .Empty => out.push_str("null"),
+                        .Number { v } => out.push_str(core.format_number(v)),
+                        .Bool { b } => out.push_str(if b { "true" } else { "false" }),
+                        .Text { s } => push_json_escaped(mut out, s),
+                        .Error { e } => push_json_escaped(mut out, e.code()),
+                    }
+                    ci += 1u32
+                }
+                out.push_str("}")
+                emitted += 1u64
+            }
+        }
+        r += 1u32
+    }
+    out.push_str("\n]\n")
+    out
+}

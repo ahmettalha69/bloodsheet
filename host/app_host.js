@@ -350,6 +350,70 @@ async function openWindow(bytes, width, height, reduced) {
     exportSqlite() {
       return copyOut('sheet_export_sqlite_len', 'sheet_export_sqlite_copy')
     },
+    importJson(bytes) {
+      const fn = e.sheet_import_json
+      if (typeof fn !== 'function') return null
+      return withBytes(bytes, (ptr, len) => fn(handle, ptr, len) >>> 0)
+    },
+    exportJson() {
+      return copyOut('sheet_export_json_len', 'sheet_export_json_copy')
+    },
+    exportBsheet(pwdBytes, saltNonceBytes) {
+      const lenFn = e.sheet_export_bsheet_len
+      const copyFn = e.sheet_export_bsheet_copy
+      if (typeof lenFn !== 'function' || typeof copyFn !== 'function') return null
+      return guard(() => {
+        const pLen = pwdBytes.length
+        const snLen = saltNonceBytes.length
+        if (pLen === 0 || snLen !== 28) return null
+        const pPtr = alloc(pLen)
+        const snPtr = alloc(snLen)
+        let outLen = 0
+        try {
+          new Uint8Array(e.memory.buffer, pPtr, pLen).set(pwdBytes)
+          new Uint8Array(e.memory.buffer, snPtr, snLen).set(saltNonceBytes)
+          outLen = lenFn(handle, pPtr, pLen, snPtr, snLen) >>> 0
+        } finally {
+          e.blood_free(snPtr, snLen)
+          e.blood_free(pPtr, pLen)
+        }
+        if (outLen === 0) return null
+        const outPtr = alloc(outLen)
+        try {
+          const got = copyFn(handle, outPtr, outLen) >>> 0
+          return new Uint8Array(e.memory.buffer, outPtr, Math.min(got, outLen)).slice()
+        } finally {
+          e.blood_free(outPtr, outLen)
+        }
+      })
+    },
+    importBsheet(dataBytes, pwdBytes) {
+      const fn = e.sheet_import_bsheet
+      if (typeof fn !== 'function') return null
+      return guard(() => {
+        const dLen = dataBytes.length
+        const pLen = pwdBytes.length
+        if (dLen === 0 || pLen === 0) return 0xffffffff
+        const dPtr = alloc(dLen)
+        const pPtr = alloc(pLen)
+        try {
+          new Uint8Array(e.memory.buffer, dPtr, dLen).set(dataBytes)
+          new Uint8Array(e.memory.buffer, pPtr, pLen).set(pwdBytes)
+          return fn(handle, dPtr, dLen, pPtr, pLen) >>> 0
+        } finally {
+          e.blood_free(pPtr, pLen)
+          e.blood_free(dPtr, dLen)
+        }
+      })
+    },
+    copyMarkdown() {
+      return copyOut('sheet_copy_markdown_len', 'sheet_copy_markdown_copy')
+    },
+    runSql(queryBytes) {
+      const fn = e.sheet_run_sql
+      if (typeof fn !== 'function') return null
+      return withBytes(queryBytes, (ptr, len) => fn(handle, ptr, len) >>> 0)
+    },
     takePendingAction() {
       const fn = e.sheet_take_pending_action
       if (typeof fn !== 'function') return 0
@@ -1441,6 +1505,99 @@ export async function start(opts = {}) {
     }
   }
 
+  function saveJson() {
+    if (tornDown || ui.dead) return
+    try {
+      saveBinary(ui.exportJson(), '.json', 'application/json;charset=utf-8')
+    } catch (err) {
+      handleOpError(err)
+    }
+  }
+
+  async function copyMarkdownToClipboard() {
+    if (tornDown || ui.dead) return
+    try {
+      const bytes = ui.copyMarkdown()
+      if (!bytes) return
+      const text = decoder.decode(bytes)
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text)
+      }
+      send()
+    } catch (err) {
+      handleOpError(err)
+    }
+  }
+
+  function askPassword(title, desc) {
+    return new Promise(resolve => {
+      const modal = el('pwd-modal')
+      const titleEl = el('pwd-title')
+      const descEl = el('pwd-desc')
+      const inp = el('pwd-input')
+      const okBtn = el('pwd-ok')
+      const cancelBtn = el('pwd-cancel')
+      if (!modal || !inp || !okBtn || !cancelBtn) { resolve(null); return }
+      if (titleEl) titleEl.textContent = title
+      if (descEl) descEl.textContent = desc
+      inp.value = ''
+      modal.hidden = false
+      inp.focus()
+      const finish = val => {
+        modal.hidden = true
+        okBtn.removeEventListener('click', onOk)
+        cancelBtn.removeEventListener('click', onCancel)
+        inp.removeEventListener('keydown', onKey)
+        surface.focus?.({ preventScroll: true })
+        resolve(val)
+      }
+      const onOk = () => finish(inp.value)
+      const onCancel = () => finish(null)
+      const onKey = ev => {
+        if (ev.key === 'Enter') { ev.preventDefault(); onOk() }
+        else if (ev.key === 'Escape') { ev.preventDefault(); onCancel() }
+      }
+      okBtn.addEventListener('click', onOk)
+      cancelBtn.addEventListener('click', onCancel)
+      inp.addEventListener('keydown', onKey)
+    })
+  }
+
+  async function saveBsheet() {
+    if (tornDown || ui.dead) return
+    const pwd = await askPassword('Şifreli Kaydet (.bsheet)', 'Bu çalışma kitabı yerel olarak ChaCha20-Poly1305 ile şifrelenir. Parolanızı unutmayın:')
+    if (!pwd) return
+    try {
+      const saltNonce = new Uint8Array(28)
+      crypto.getRandomValues(saltNonce)
+      const bytes = ui.exportBsheet(encoder.encode(pwd), saltNonce)
+      if (!bytes || bytes.length === 0) {
+        showError('Şifreli .bsheet oluşturulamadı.')
+        return
+      }
+      saveBinary(bytes, '.bsheet', 'application/octet-stream')
+      send()
+    } catch (err) {
+      handleOpError(err)
+    }
+  }
+
+  function isBsheetMagic(bytes) {
+    if (!bytes || bytes.length < 56) return false
+    const hdr = 'BSHEET1\0'
+    for (let i = 0; i < 8; i++) {
+      if (bytes[i] !== hdr.charCodeAt(i)) return false
+    }
+    return true
+  }
+
+  function isJsonMagic(bytes) {
+    if (!bytes || bytes.length < 2) return false
+    let i = (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) ? 3 : 0
+    while (i < bytes.length && (bytes[i] === 32 || bytes[i] === 9 || bytes[i] === 10 || bytes[i] === 13)) i++
+    return i < bytes.length && (bytes[i] === 91 || bytes[i] === 123)
+  }
+
   function isZipMagic(bytes) {
     return bytes && bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
   }
@@ -1471,12 +1628,21 @@ export async function start(opts = {}) {
     }
     if (tornDown || ui.dead) return
     const fname = file.name || ''
-    const wantsParquet = /\.parquet$/i.test(fname) || isParquetMagic(bytes)
-    const wantsSqlite = !wantsParquet && (/\.(sqlite|sqlite3|db)$/i.test(fname) || isSqliteMagic(bytes))
-    const wantsOds = !wantsParquet && !wantsSqlite && /\.ods$/i.test(fname)
-    const wantsXlsx = !wantsParquet && !wantsSqlite && !wantsOds && (/\.xlsx$/i.test(fname) || isZipMagic(bytes))
+    const wantsBsheet = /\.bsheet$/i.test(fname) || isBsheetMagic(bytes)
+    const wantsParquet = !wantsBsheet && (/\.parquet$/i.test(fname) || isParquetMagic(bytes))
+    const wantsSqlite = !wantsBsheet && !wantsParquet && (/\.(sqlite|sqlite3|db)$/i.test(fname) || isSqliteMagic(bytes))
+    const wantsOds = !wantsBsheet && !wantsParquet && !wantsSqlite && /\.ods$/i.test(fname)
+    const wantsXlsx = !wantsBsheet && !wantsParquet && !wantsSqlite && !wantsOds && (/\.xlsx$/i.test(fname) || isZipMagic(bytes))
+    const wantsJson = !wantsBsheet && !wantsParquet && !wantsSqlite && !wantsOds && !wantsXlsx && (/\.(json|ndjson)$/i.test(fname) || isJsonMagic(bytes))
     try {
-      if (wantsParquet) {
+      if (wantsBsheet) {
+        const pwd = await askPassword('Şifreli Dosya Aç (.bsheet)', `"${fname}" dosyasının parolasını girin:`)
+        if (!pwd || tornDown || ui.dead) return
+        const r = ui.importBsheet(bytes, encoder.encode(pwd))
+        if (r === 0xfffffffe) {
+          showError('Hatalı parola veya değiştirilmiş .bsheet dosyası.')
+        }
+      } else if (wantsParquet) {
         if (!ui.hasExport('sheet_import_parquet')) {
           showError('Bu derleme Parquet içe aktarmayı desteklemiyor.')
           return
@@ -1500,6 +1666,12 @@ export async function start(opts = {}) {
           return
         }
         ui.importXlsx(bytes)
+      } else if (wantsJson) {
+        if (!ui.hasExport('sheet_import_json')) {
+          showError('Bu derleme JSON içe aktarmayı desteklemiyor.')
+          return
+        }
+        ui.importJson(bytes)
       } else {
         if (!ui.hasExport('sheet_import_csv')) {
           showError('Bu derleme CSV içe aktarmayı desteklemiyor.')
@@ -1521,9 +1693,10 @@ export async function start(opts = {}) {
     input.click()
   }
 
-  // Local IndexedDB autosave (zero network, debounced 1.2s after edits)
+  // Local IndexedDB autosave & Multi-Workbook Manager (zero network)
   const DB_NAME = 'bloodsheet_local_v1'
   const STORE_NAME = 'workbooks'
+  const BOOKS_STORE = 'saved_books'
   const SAVE_KEY = 'autosave_xlsx'
   let lastSavedRev = -1
   let autosaveTimer = 0
@@ -1533,10 +1706,11 @@ export async function start(opts = {}) {
     if (typeof indexedDB === 'undefined') return Promise.resolve(null)
     return new Promise(resolve => {
       try {
-        const req = indexedDB.open(DB_NAME, 1)
+        const req = indexedDB.open(DB_NAME, 2)
         req.onupgradeneeded = () => {
           const db = req.result
           if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME)
+          if (!db.objectStoreNames.contains(BOOKS_STORE)) db.createObjectStore(BOOKS_STORE, { keyPath: 'name' })
         }
         req.onsuccess = () => resolve(req.result)
         req.onerror = () => resolve(null)
@@ -1544,6 +1718,143 @@ export async function start(opts = {}) {
         resolve(null)
       }
     })
+  }
+
+  async function listSavedBooks() {
+    const db = await openLocalDb()
+    if (!db) return []
+    try {
+      return await new Promise(resolve => {
+        const tx = db.transaction(BOOKS_STORE, 'readonly')
+        const req = tx.objectStore(BOOKS_STORE).getAll()
+        req.onsuccess = () => resolve((req.result || []).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+        req.onerror = () => resolve([])
+      })
+    } finally {
+      db.close()
+    }
+  }
+
+  async function saveNamedBook(name) {
+    const clean = (name || '').trim()
+    if (!clean || tornDown || ui.dead) return false
+    const bytes = ui.exportXlsx()
+    if (!bytes || bytes.length < 4) return false
+    const db = await openLocalDb()
+    if (!db) return false
+    try {
+      await new Promise(resolve => {
+        const tx = db.transaction(BOOKS_STORE, 'readwrite')
+        tx.objectStore(BOOKS_STORE).put({ name: clean, bytes, updatedAt: Date.now(), size: bytes.length })
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => resolve()
+      })
+      return true
+    } finally {
+      db.close()
+    }
+  }
+
+  async function deleteNamedBook(name) {
+    const db = await openLocalDb()
+    if (!db) return
+    try {
+      await new Promise(resolve => {
+        const tx = db.transaction(BOOKS_STORE, 'readwrite')
+        tx.objectStore(BOOKS_STORE).delete(name)
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => resolve()
+      })
+    } finally {
+      db.close()
+    }
+  }
+
+  async function renderBooksList() {
+    const listEl = el('books-list')
+    if (!listEl) return
+    const books = await listSavedBooks()
+    listEl.textContent = ''
+    if (books.length === 0) {
+      const empty = document.createElement('p')
+      empty.textContent = 'Henüz kayıtlı yerel çalışma kitabı yok.'
+      listEl.appendChild(empty)
+      return
+    }
+    for (const book of books) {
+      const row = document.createElement('div')
+      row.className = 'book-item'
+      const meta = document.createElement('div')
+      meta.className = 'book-meta'
+      const nm = document.createElement('div')
+      nm.className = 'book-name'
+      nm.textContent = book.name
+      const sub = document.createElement('div')
+      sub.className = 'book-sub'
+      const dt = new Date(book.updatedAt || Date.now()).toLocaleString('tr-TR')
+      sub.textContent = `${dt} · ${(book.size / 1024).toFixed(1)} KiB`
+      meta.appendChild(nm)
+      meta.appendChild(sub)
+      const acts = document.createElement('div')
+      acts.className = 'local-modal-row'
+      const openBtn = document.createElement('button')
+      openBtn.type = 'button'
+      openBtn.className = 'local-modal-btn primary'
+      openBtn.textContent = 'Aç'
+      openBtn.addEventListener('click', () => {
+        const u8 = book.bytes instanceof Uint8Array ? book.bytes : new Uint8Array(book.bytes)
+        ui.importXlsx(u8)
+        send()
+        const modal = el('books-modal')
+        if (modal) modal.hidden = true
+        surface.focus?.({ preventScroll: true })
+      })
+      const delBtn = document.createElement('button')
+      delBtn.type = 'button'
+      delBtn.className = 'local-modal-btn danger'
+      delBtn.textContent = 'Sil'
+      delBtn.addEventListener('click', async () => {
+        await deleteNamedBook(book.name)
+        await renderBooksList()
+      })
+      acts.appendChild(openBtn)
+      acts.appendChild(delBtn)
+      row.appendChild(meta)
+      row.appendChild(acts)
+      listEl.appendChild(row)
+    }
+  }
+
+  let booksModalWired = false
+  function openBooksModal() {
+    const modal = el('books-modal')
+    const inp = el('book-name-input')
+    const saveBtn = el('book-save-btn')
+    const closeBtn = el('books-close-btn')
+    if (!modal || !inp || !saveBtn || !closeBtn) return
+    if (!booksModalWired) {
+      booksModalWired = true
+      saveBtn.addEventListener('click', async () => {
+        const ok = await saveNamedBook(inp.value)
+        if (ok) {
+          inp.value = ''
+          await renderBooksList()
+        }
+      })
+      closeBtn.addEventListener('click', () => {
+        modal.hidden = true
+        surface.focus?.({ preventScroll: true })
+      })
+      inp.addEventListener('keydown', ev => {
+        if (ev.key === 'Enter') { ev.preventDefault(); saveBtn.click() }
+        else if (ev.key === 'Escape') { ev.preventDefault(); closeBtn.click() }
+      })
+    }
+    inp.value = ui.activeName() || 'Çalışma Kitabı'
+    modal.hidden = false
+    void renderBooksList()
+    inp.focus()
+    inp.select?.()
   }
 
   async function saveToLocalDb() {
@@ -1631,6 +1942,10 @@ export async function start(opts = {}) {
         else if (action === 6) saveOds()
         else if (action === 7) savePdf()
         else if (action === 8) saveSqlite()
+        else if (action === 9) saveJson()
+        else if (action === 10) void saveBsheet()
+        else if (action === 11) void copyMarkdownToClipboard()
+        else if (action === 12) openBooksModal()
       }
     } finally {
       draining = false
@@ -1647,6 +1962,9 @@ export async function start(opts = {}) {
 
   function onWindowKeyDown(e) {
     if (tornDown || ui.dead) return
+    const pwdModal = el('pwd-modal')
+    const booksModal = el('books-modal')
+    if ((pwdModal && !pwdModal.hidden) || (booksModal && !booksModal.hidden)) return
     if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
     const active = document.activeElement
     const inInput = isSheetInput(e.target) || isSheetInput(active)

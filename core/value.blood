@@ -10,6 +10,7 @@ pub enum CellError {
     Parse,
     Na,
     Num,
+    Spill,
 }
 
 pub fn CellError.code(e: CellError) -> str {
@@ -22,6 +23,7 @@ pub fn CellError.code(e: CellError) -> str {
         .Parse => "#PARSE!",
         .Na => "#N/A",
         .Num => "#NUM!",
+        .Spill => "#SPILL!",
     }
 }
 
