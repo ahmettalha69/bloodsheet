@@ -2033,11 +2033,11 @@ export async function start(opts = {}) {
       if (!primary && !e.altKey && ui.hasExport('sheet_begin_type')) {
         if (ui.beginType(encoder.encode(keyName))) {
           send()
-          const formulaInput = access.querySelector('input')
-          if (formulaInput && typeof formulaInput.focus === 'function') {
-            formulaInput.focus({ preventScroll: true })
-            const end = formulaInput.value.length
-            formulaInput.setSelectionRange?.(end, end)
+          const targetInput = accessOverlay.querySelector('input') || access.querySelector('input')
+          if (targetInput && typeof targetInput.focus === 'function') {
+            targetInput.focus({ preventScroll: true })
+            const end = targetInput.value.length
+            targetInput.setSelectionRange?.(end, end)
           }
           return
         }

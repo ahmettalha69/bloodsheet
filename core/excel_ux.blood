@@ -1,0 +1,468 @@
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum PasteMode {
+    ValuesOnly,
+    FormatsOnly,
+    FormulasOnly,
+    Transpose,
+}
+
+pub struct ClipCellSnap {
+    pub dr: u32
+    pub dc: u32
+    pub raw: str
+    pub display: str
+    pub style: CellStyle
+}
+
+pub struct ClipboardSnap {
+    pub rows: u32 = 0u32
+    pub cols: u32 = 0u32
+    pub cells: Vec<ClipCellSnap> = []
+}
+
+/// Captures raw formulas, evaluated displays, and styles for `range` to power lossless Paste Special.
+pub fn Workbook.capture_clipboard_snap(wb: Workbook, sheet_idx: u64, range: CellRange) -> ClipboardSnap {
+    let out = ClipboardSnap {}
+    if sheet_idx >= wb.sheets.len() {
+        return out
+    }
+    let norm = range.normalized()
+    out.rows = norm.end.row - norm.start.row + 1u32
+    out.cols = norm.end.col - norm.start.col + 1u32
+    let r = norm.start.row
+    while r <= norm.end.row {
+        let c = norm.start.col
+        while c <= norm.end.col {
+            let coord = CellCoord.new(r, c)
+            out.cells.push(ClipCellSnap {
+                dr: r - norm.start.row,
+                dc: c - norm.start.col,
+                raw: wb.get_raw(sheet_idx, coord),
+                display: wb.get_display(sheet_idx, coord),
+                style: wb.get_cell_style(sheet_idx, coord),
+            })
+            c += 1u32
+        }
+        r += 1u32
+    }
+    out
+}
+
+/// Pastes a captured `ClipboardSnap` at `start` using Excel-compatible `PasteMode` (Values, Formats, Formulas, Transpose).
+pub fn Workbook.paste_special_snap(mut wb: Workbook, sheet_idx: u64, start: CellCoord, snap: ClipboardSnap, mode: PasteMode) -> u32 {
+    if sheet_idx >= wb.sheets.len() || snap.cells.len() == 0u64 {
+        return 0u32
+    }
+    match mode {
+        .FormatsOnly => {
+            let edits: Vec<StyleEdit> = []
+            for sc in snap.cells {
+                let tr = start.row + sc.dr
+                let tc = start.col + sc.dc
+                if tr < MAX_ROWS && tc < MAX_COLS {
+                    let coord = CellCoord.new(tr, tc)
+                    let old_sid = wb.sheets[sheet_idx].cell_styles.get_cloned(coord.pack()) ?? 0u32
+                    let new_sid = wb.styles.intern(sc.style)
+                    if new_sid != old_sid {
+                        edits.push(StyleEdit { coord, old_sid, new_sid })
+                        if new_sid == 0u32 {
+                            let _ = wb.sheets[sheet_idx].cell_styles.remove(coord.pack())
+                        } else {
+                            wb.sheets[sheet_idx].cell_styles.insert(coord.pack(), new_sid)
+                        }
+                    }
+                }
+            }
+            let n = edits.len().to_u32()
+            if edits.len() > 0u64 {
+                wb.undo_stack.push(UndoEntry { op: .Styles { sheet_idx, edits: move edits } })
+                wb.redo_stack.clear()
+                wb.edit_rev += 1u64
+            }
+            n
+        }
+        .ValuesOnly => {
+            let items: Vec<(CellCoord, str)> = []
+            for sc in snap.cells {
+                let tr = start.row + sc.dr
+                let tc = start.col + sc.dc
+                if tr < MAX_ROWS && tc < MAX_COLS {
+                    items.push((CellCoord.new(tr, tc), sc.display.clone()))
+                }
+            }
+            let n = items.len().to_u32()
+            wb.set_cells_batch(sheet_idx, items.view_of())
+            n
+        }
+        .FormulasOnly => {
+            let items: Vec<(CellCoord, str)> = []
+            for sc in snap.cells {
+                let tr = start.row + sc.dr
+                let tc = start.col + sc.dc
+                if tr < MAX_ROWS && tc < MAX_COLS {
+                    items.push((CellCoord.new(tr, tc), sc.raw.clone()))
+                }
+            }
+            let n = items.len().to_u32()
+            wb.set_cells_batch(sheet_idx, items.view_of())
+            n
+        }
+        .Transpose => {
+            let items: Vec<(CellCoord, str)> = []
+            for sc in snap.cells {
+                let tr = start.row + sc.dc
+                let tc = start.col + sc.dr
+                if tr < MAX_ROWS && tc < MAX_COLS {
+                    let val_s = if sc.raw.trim().starts_with("=") { sc.display.clone() } else { sc.raw.clone() }
+                    items.push((CellCoord.new(tr, tc), val_s))
+                }
+            }
+            let n = items.len().to_u32()
+            wb.set_cells_batch(sheet_idx, items.view_of())
+            n
+        }
+    }
+}
+
+/// Applies one of 6 curated Excel-style Table Themes (`0=Bordo`, `1=Safir`, `2=Zümrüt`, `3=Amber`, `4=Grafit`, `5=Minimal`)
+/// with styled header row, alternating zebra stripes, borders, and auto-fitted column widths as one Undo step.
+pub fn Workbook.format_as_table(mut wb: Workbook, sheet_idx: u64, range: CellRange, theme_id: u8) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let norm = range.normalized()
+    let (hdr_bg, hdr_fg, stripe_bg, brd_mask): (u32, u32, u32, u8) = if theme_id == 0u8 {
+        // Bordo (BloodSheet)
+        (pack_rgb(0x9f1239u32), pack_rgb(0xffffffu32), pack_rgb(0x28131cu32), BORDER_BOTTOM)
+    } else if theme_id == 1u8 {
+        // Safir (Kurumsal Mavi)
+        (pack_rgb(0x1d4ed8u32), pack_rgb(0xffffffu32), pack_rgb(0x132038u32), BORDER_BOTTOM)
+    } else if theme_id == 2u8 {
+        // Zümrüt (Finans Yeşili)
+        (pack_rgb(0x047857u32), pack_rgb(0xffffffu32), pack_rgb(0x0d261fu32), BORDER_BOTTOM)
+    } else if theme_id == 3u8 {
+        // Amber (Sıcak)
+        (pack_rgb(0xb45309u32), pack_rgb(0xffffffu32), pack_rgb(0x2b1d0eu32), BORDER_BOTTOM)
+    } else if theme_id == 4u8 {
+        // Grafit (Koyu Modern)
+        (pack_rgb(0x334155u32), pack_rgb(0xf8fafcu32), pack_rgb(0x1b2330u32), BORDER_ALL)
+    } else {
+        // Minimal (Sade Çizgili)
+        (pack_rgb(0x1e293bu32), pack_rgb(0xe2e8f0u32), COLOR_UNSET, BORDER_BOTTOM)
+    }
+
+    let edits: Vec<StyleEdit> = []
+    let r = norm.start.row
+    while r <= norm.end.row {
+        let is_hdr = r == norm.start.row
+        let is_stripe = !is_hdr && ((r - norm.start.row) & 1u32) == 0u32
+        let is_last = r == norm.end.row && r > norm.start.row
+        let c = norm.start.col
+        while c <= norm.end.col {
+            let coord = CellCoord.new(r, c)
+            let old_sid = wb.sheets[sheet_idx].cell_styles.get_cloned(coord.pack()) ?? 0u32
+            let cur = wb.styles.get(old_sid)
+            let next = if is_hdr {
+                CellStyle {
+                    bold: true,
+                    bg_rgb: hdr_bg,
+                    fg_rgb: hdr_fg,
+                    border_mask: BORDER_BOTTOM,
+                    ..cur
+                }
+            } else {
+                let row_brd: u8 = if is_last { brd_mask | BORDER_BOTTOM } else { brd_mask }
+                CellStyle {
+                    bg_rgb: if is_stripe { stripe_bg } else { COLOR_UNSET },
+                    border_mask: row_brd,
+                    ..cur
+                }
+            }
+            let new_sid = wb.styles.intern(next)
+            if new_sid != old_sid {
+                edits.push(StyleEdit { coord, old_sid, new_sid })
+                wb.sheets[sheet_idx].cell_styles.insert(coord.pack(), new_sid)
+            }
+            c += 1u32
+        }
+        r += 1u32
+    }
+    if edits.len() > 0u64 {
+        wb.undo_stack.push(UndoEntry { op: .Styles { sheet_idx, edits: move edits } })
+        wb.redo_stack.clear()
+        wb.edit_rev += 1u64
+    }
+    let fc = norm.start.col
+    while fc <= norm.end.col {
+        let _ = wb.auto_fit_col(sheet_idx, fc)
+        fc += 1u32
+    }
+}
+
+/// Applies a named Excel Cell Style preset (`0=Başlık 1`, `1=Başlık 2`, `2=Toplam`, `3=İyi`, `4=Uyarı`, `5=Kötü`, `6=Vurgu`, `7=Normal`).
+pub fn Workbook.apply_cell_preset(mut wb: Workbook, sheet_idx: u64, range: CellRange, preset_id: u8) {
+    if preset_id == 0u8 {
+        wb.map_range_style(sheet_idx, range, |st| CellStyle { bold: true, font_size: 18u8, border_mask: BORDER_BOTTOM, ..st })
+    } else if preset_id == 1u8 {
+        wb.map_range_style(sheet_idx, range, |st| CellStyle { bold: true, font_size: 14u8, fg_rgb: pack_rgb(0x93c5fdu32), ..st })
+    } else if preset_id == 2u8 {
+        wb.map_range_style(sheet_idx, range, |st| CellStyle { bold: true, border_mask: BORDER_TOP | BORDER_BOTTOM, ..st })
+    } else if preset_id == 3u8 {
+        wb.map_range_style(sheet_idx, range, |st| CellStyle { bg_rgb: pack_rgb(0x064e3bu32), fg_rgb: pack_rgb(0x6ee7b7u32), ..st })
+    } else if preset_id == 4u8 {
+        wb.map_range_style(sheet_idx, range, |st| CellStyle { bg_rgb: pack_rgb(0x451a03u32), fg_rgb: pack_rgb(0xfcd34du32), ..st })
+    } else if preset_id == 5u8 {
+        wb.map_range_style(sheet_idx, range, |st| CellStyle { bg_rgb: pack_rgb(0x4c0519u32), fg_rgb: pack_rgb(0xfda4afu32), ..st })
+    } else if preset_id == 6u8 {
+        wb.map_range_style(sheet_idx, range, |st| CellStyle { bold: true, bg_rgb: pack_rgb(0x9f1239u32), fg_rgb: pack_rgb(0xffffffu32), ..st })
+    } else {
+        wb.clear_range_styles(sheet_idx, range)
+    }
+}
+
+priv fn cell_is_filled(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> bool {
+    !(wb.get_value(sheet_idx, coord) is .Empty)
+}
+
+/// Excel `Ctrl + Arrow` smart jump to the edge of the current contiguous data region (or next non-empty cell).
+pub fn Workbook.ctrl_jump(wb: Workbook, sheet_idx: u64, from: CellCoord, dr: i32, dc: i32) -> CellCoord {
+    if sheet_idx >= wb.sheets.len() || (dr == 0i32 && dc == 0i32) {
+        return from
+    }
+    let (mr, mc) = wb.sheet_bounds(sheet_idx)
+    let lim_r = if mr > 0u32 { mr - 1u32 } else { 0u32 }
+    let lim_c = if mc > 0u32 { mc - 1u32 } else { 0u32 }
+    let max_r = if from.row > lim_r { from.row } else { lim_r }
+    let max_c = if from.col > lim_c { from.col } else { lim_c }
+
+    let nr0 = from.row.to_i64() + dr.to_i64()
+    let nc0 = from.col.to_i64() + dc.to_i64()
+    if nr0 < 0i64 || nc0 < 0i64 || nr0 >= MAX_ROWS.to_i64() || nc0 >= MAX_COLS.to_i64() {
+        return from
+    }
+    let cur_filled = cell_is_filled(wb, sheet_idx, from)
+    let next_coord = CellCoord.new(nr0.to_u32(), nc0.to_u32())
+    let next_filled = cell_is_filled(wb, sheet_idx, next_coord)
+
+    let r = nr0
+    let c = nc0
+    if cur_filled && next_filled {
+        // Walk until last consecutive filled cell
+        while true {
+            let tr = r + dr.to_i64()
+            let tc = c + dc.to_i64()
+            if tr < 0i64 || tc < 0i64 || tr > max_r.to_i64() || tc > max_c.to_i64() {
+                break
+            }
+            if !cell_is_filled(wb, sheet_idx, CellCoord.new(tr.to_u32(), tc.to_u32())) {
+                break
+            }
+            r = tr
+            c = tc
+        }
+        return CellCoord.new(r.to_u32(), c.to_u32())
+    }
+
+    // Walk across empty cells until hitting the next filled cell (or bounds edge)
+    while r >= 0i64 && c >= 0i64 && r <= max_r.to_i64() && c <= max_c.to_i64() {
+        let cc = CellCoord.new(r.to_u32(), c.to_u32())
+        if cell_is_filled(wb, sheet_idx, cc) {
+            return cc
+        }
+        let tr = r + dr.to_i64()
+        let tc = c + dc.to_i64()
+        if tr < 0i64 || tc < 0i64 || tr > max_r.to_i64() || tc > max_c.to_i64() {
+            return cc
+        }
+        r = tr
+        c = tc
+    }
+    from
+}
+
+/// Excel `Ctrl+D` (Fill Down): copies the top row of `range` down across the entire range with relative formula shifts.
+pub fn Workbook.fill_down(mut wb: Workbook, sheet_idx: u64, range: CellRange) -> u32 {
+    let norm = range.normalized()
+    if norm.start.row >= norm.end.row {
+        return 0u32
+    }
+    let src = CellRange { start: norm.start, end: CellCoord.new(norm.start.row, norm.end.col) }
+    wb.autofill(sheet_idx, src, norm)
+}
+
+/// Excel `Ctrl+R` (Fill Right): copies the leftmost column of `range` right across the entire range with relative formula shifts.
+pub fn Workbook.fill_right(mut wb: Workbook, sheet_idx: u64, range: CellRange) -> u32 {
+    let norm = range.normalized()
+    if norm.start.col >= norm.end.col {
+        return 0u32
+    }
+    let src = CellRange { start: norm.start, end: CellCoord.new(norm.end.row, norm.start.col) }
+    wb.autofill(sheet_idx, src, norm)
+}
+
+priv enum FlashPattern {
+    Wrap { prefix: str, suffix: str },
+    Upper,
+    Lower,
+    SplitToken { sep: str, index: u64, from_end: bool },
+    JoinTwo { sep: str, suffix: str },
+}
+
+priv fn infer_flash_pattern(src1: str, src2_opt: Option<str>, target: str) -> Option<FlashPattern> {
+    let s1 = src1.trim()
+    let tgt = target.trim()
+    if s1.is_empty() || tgt.is_empty() {
+        return .None
+    }
+    // 1. Two-column join: e.g. A2 + sep + B2 + suffix
+    if src2_opt is .Some(s2_raw) {
+        let s2 = s2_raw.trim()
+        if !s2.is_empty() && tgt.starts_with(s1) {
+            let after1 = tgt[s1.len()..tgt.len()].clone()
+            let hit2 = try { after1.find(s2)? } catch { std.NotFound { .. } => after1.len() }
+            if hit2 < after1.len() {
+                let sep = after1[0u64..hit2].clone()
+                let suf = after1[(hit2 + s2.len())..after1.len()].clone()
+                return .Some(.JoinTwo { sep, suffix: suf })
+            }
+        }
+    }
+    // 2. Prefix + source + Suffix
+    let hit1 = try { tgt.find(s1)? } catch { std.NotFound { .. } => tgt.len() }
+    if hit1 < tgt.len() && (hit1 > 0u64 || tgt.len() > s1.len()) {
+        let pre = tgt[0u64..hit1].clone()
+        let suf = tgt[(hit1 + s1.len())..tgt.len()].clone()
+        return .Some(.Wrap { prefix: pre, suffix: suf })
+    }
+    // 3. Case transform
+    if tgt == ascii_upper(s1) && tgt != s1 {
+        return .Some(.Upper)
+    }
+    if tgt == ascii_lower(s1) && tgt != s1 {
+        return .Some(.Lower)
+    }
+    // 4. Delimiter token extraction (space, '-', '/', ',', '_')
+    let seps: [str; 5] = [" ", "-", "/", ",", "_"]
+    for sep in seps {
+        if s1.contains(sep) {
+            let parts = s1.split(sep)
+            if parts.len() >= 2u64 {
+                if parts[parts.len() - 1u64].trim() == tgt {
+                    return .Some(.SplitToken { sep: sep.clone(), index: 0u64, from_end: true })
+                }
+                let pi: u64 = 0u64
+                while pi < parts.len() {
+                    if parts[pi].trim() == tgt {
+                        return .Some(.SplitToken { sep: sep.clone(), index: pi, from_end: false })
+                    }
+                    pi += 1u64
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn apply_flash_pattern(pat: FlashPattern, src1: str, src2_opt: Option<str>) -> str {
+    let s1 = src1.trim()
+    match pat {
+        .Wrap { prefix, suffix } => "${prefix}${s1}${suffix}",
+        .Upper => ascii_upper(s1),
+        .Lower => ascii_lower(s1),
+        .SplitToken { sep, index, from_end } => {
+            let parts = s1.split(sep)
+            if parts.len() == 0u64 {
+                return ""
+            }
+            if from_end {
+                parts[parts.len() - 1u64].trim().clone()
+            } else if index < parts.len() {
+                parts[index].trim().clone()
+            } else {
+                ""
+            }
+        }
+        .JoinTwo { sep, suffix } => {
+            let s2 = if src2_opt is .Some(v) { v.trim().clone() } else { "" }
+            "${s1}${sep}${s2}${suffix}"
+        }
+    }
+}
+
+/// Deterministic local Flash Fill (`Ctrl+E`): infers a string transformation from the first example cell in `col`
+/// relative to the column(s) immediately to its left, and fills the remaining empty rows in one Undo step.
+pub fn Workbook.flash_fill(mut wb: Workbook, sheet_idx: u64, col: u32) -> u32 {
+    if sheet_idx >= wb.sheets.len() || col == 0u32 {
+        return 0u32
+    }
+    let (mr, _mc) = wb.sheet_bounds(sheet_idx)
+    if mr <= 1u32 {
+        return 0u32
+    }
+    let src_col = col - 1u32
+    let src2_col: Option<u32> = if col >= 2u32 { .Some(col - 2u32) } else { .None }
+
+    // Find first example row (skip row 0 header if row 1 has an example)
+    let ex_row: Option<u32> = .None
+    let r: u32 = 1u32
+    while r < mr {
+        let tgt = wb.get_display(sheet_idx, CellCoord.new(r, col)).trim()
+        let s1 = wb.get_display(sheet_idx, CellCoord.new(r, src_col)).trim()
+        if !tgt.is_empty() && !s1.is_empty() {
+            ex_row = .Some(r)
+            break
+        }
+        r += 1u32
+    }
+    let .Some(er) = ex_row else { return 0u32 }
+
+    let ex_tgt = wb.get_display(sheet_idx, CellCoord.new(er, col))
+    // Try both (src_col as primary) and (src2_col + src_col as two-column join)
+    let pat_opt: Option<(FlashPattern, bool)> = if src2_col is .Some(c2) {
+        let s_left = wb.get_display(sheet_idx, CellCoord.new(er, c2))
+        let s_right = wb.get_display(sheet_idx, CellCoord.new(er, src_col))
+        if infer_flash_pattern(s_left, .Some(s_right.clone()), ex_tgt) is .Some(p) {
+            .Some((move p, true))
+        } else if infer_flash_pattern(s_right, .None, ex_tgt) is .Some(p2) {
+            .Some((move p2, false))
+        } else {
+            .None
+        }
+    } else {
+        let s_right = wb.get_display(sheet_idx, CellCoord.new(er, src_col))
+        if infer_flash_pattern(s_right, .None, ex_tgt) is .Some(p) {
+            .Some((move p, false))
+        } else {
+            .None
+        }
+    }
+
+    let .Some((pat, use_two)) = pat_opt else { return 0u32 }
+
+    let items: Vec<(CellCoord, str)> = []
+    let fr: u32 = er + 1u32
+    while fr < mr {
+        let cur_dst = wb.get_raw(sheet_idx, CellCoord.new(fr, col)).trim()
+        if cur_dst.is_empty() {
+            let (s1, s2_opt): (str, Option<str>) = if use_two && src2_col is .Some(c2) {
+                (wb.get_display(sheet_idx, CellCoord.new(fr, c2)), .Some(wb.get_display(sheet_idx, CellCoord.new(fr, src_col))))
+            } else {
+                (wb.get_display(sheet_idx, CellCoord.new(fr, src_col)), .None)
+            }
+            if !s1.trim().is_empty() {
+                let res = apply_flash_pattern(pat, s1, s2_opt)
+                if !res.is_empty() {
+                    items.push((CellCoord.new(fr, col), move res))
+                }
+            }
+        }
+        fr += 1u32
+    }
+    let filled = items.len().to_u32()
+    if filled > 0u32 {
+        wb.set_cells_batch(sheet_idx, items.view_of())
+    }
+    filled
+}

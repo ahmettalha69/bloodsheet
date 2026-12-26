@@ -128,12 +128,14 @@ try {
   assert(formulaCtrl, 'missing formula TextField control')
   assert.equal(formulaCtrl.value, 'Mekanik Klavye')
 
-  // 4. Focus formula bar via F2, edit cell with Turkish characters, commit with Enter
-  const hFocus = step(EV.key, 0, 63237, 0) // HOST_KEY_F2 focuses formula bar
-  assert.equal(hFocus.focus, formulaCtrl.id, 'F2 should focus formula bar TextField')
-  const curBytes = encoder.encode(formulaCtrl.value).length
+  // 4. Focus in-cell editor via F2, edit cell with Turkish characters, commit with Enter
+  const hFocus = step(EV.key, 0, 63237, 0) // HOST_KEY_F2 opens & focuses in-cell editor
+  const focusCtrls = readControls(handle, hFocus)
+  const focusedField = focusCtrls.find(c => c.id === hFocus.focus && c.role === ROLE.textField)
+  assert(focusedField, 'F2 should focus active TextField (in-cell editor)')
+  const curBytes = encoder.encode(focusedField.value).length
   const editOk = withBytes('Şubat Çalışan', (ptr, len) =>
-    e.edit_surface(handle, formulaCtrl.id, ts + 500n, hFocus.focusRev, EDIT_OP.paste, 0, curBytes, ptr, len)
+    e.edit_surface(handle, focusedField.id, ts + 500n, hFocus.focusRev, EDIT_OP.paste, 0, curBytes, ptr, len)
   )
   assert(editOk, 'edit_surface Turkish text failed')
   const h2 = step(EV.key, 0, 13, 0) // Enter commits A2 and moves to A3
@@ -273,13 +275,13 @@ try {
   assert(p7Text.includes('9052'), 'REGEXEXTRACT should evaluate to 9052')
   assert(p7Text.includes('46022'), 'TODAY() should evaluate to synced serial 46022')
 
-  // 14. Phase 8, 9 & 11: Data Tools UI controls + unified Dışa Aktar ▾ menu + ODS/PDF export
+  // 14. Phase 8, 9, 11 & Ribbon UX: Tabbed Ribbon controls + unified Dışa Aktar ▾ menu + ODS/PDF export
   const p8Check = withBytes('=SUBTOTAL(9,B1:B3)', (ptr, len) => e.sheet_paste_tsv(handle, ptr, len) >>> 0)
   assert.equal(p8Check, 1, 'SUBTOTAL paste failed')
   const hP8 = step(0, 0, 0, 0)
   const p8Text = readText(handle, hP8)
-  assert(p8Text.includes('Filtre') && p8Text.includes('Doğrula') && p8Text.includes('Pivot') && p8Text.includes('Grafik'), 'Phase 8/9 ribbon buttons missing')
-  assert(p8Text.includes('Kaydır') && p8Text.includes('Dışa Aktar'), 'Phase 11 Kaydır & Dışa Aktar toolbar controls missing')
+  assert(p8Text.includes('Giriş') && p8Text.includes('Ekle') && p8Text.includes('Veri') && p8Text.includes('Görünüm'), 'Tabbed Ribbon headers missing')
+  assert(p8Text.includes('Kaydır') && p8Text.includes('Dışa Aktar') && p8Text.includes('Tablo') && p8Text.includes('Biçim'), 'Ribbon Home controls missing')
 
   // Export ODS -> verify ZIP magic -> re-import ODS
   const odsLen = e.sheet_export_ods_len(handle) >>> 0
@@ -340,7 +342,7 @@ try {
   }
 
   // 16. Phase 12: Dynamic Array Spill + Sparkline + Local SQL + JSON + Markdown + Encrypted .bsheet (100k PBKDF2 + ChaCha20-Poly1305)
-  assert(p8Text.includes('SQL') && p8Text.includes('Boya') && p8Text.includes('Kitaplar') && p8Text.includes('%100'), 'Phase 12 UI controls missing')
+  assert(p8Text.includes('Boya') && p8Text.includes('Kitaplar') && p8Text.includes('%100') && p8Text.includes('Özel Yapıştır'), 'Phase 12 & Ribbon UI controls missing')
 
   // JSON export -> re-import round-trip
   const jLen = e.sheet_export_json_len(handle) >>> 0

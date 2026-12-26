@@ -46,6 +46,14 @@ pub enum ColorPickerTarget {
 }
 
 @derive(Copy, Eq, Show)
+pub enum RibbonTab {
+    Home,
+    Insert,
+    Data,
+    View,
+}
+
+@derive(Copy, Eq, Show)
 pub struct ContextMenu {
     pub x: f32
     pub y: f32
@@ -72,7 +80,15 @@ pub enum DragMode {
 pub enum Msg {
     SelectCell { row: u32, col: u32 },
     ExtendCell { row: u32, col: u32 },
+    SelectRow { row: u32 },
+    SelectCol { col: u32 },
+    SelectAll,
     MoveCursor { dr: i32, dc: i32, extend: bool },
+    CtrlJump { dr: i32, dc: i32, extend: bool },
+    FillDown,
+    FillRight,
+    FlashFill,
+    InsertSparkline,
     PageMove { dir: i32 },
     ScrollBy { dr: i32, dc: i32 },
     JumpHome,
@@ -143,6 +159,19 @@ pub enum Msg {
     ToggleBorder,
     ToggleBorderMenu,
     ApplyBorderPreset { mask: u8, outer_only: bool },
+    SetRibbonTab { tab: RibbonTab },
+    ToggleNumFmtMenu,
+    ToggleTableMenu,
+    ApplyTableTheme { theme_id: u8 },
+    ApplyCellPreset { preset_id: u8 },
+    TogglePasteMenu,
+    PasteSpecial { mode: core.PasteMode },
+    ToggleFreezeMenu,
+    SetFreezeMode { rows: u32, cols: u32 },
+    ToggleGridlines,
+    ToggleHeaders,
+    ToggleShowFormulas,
+    SetZoomPct { pct: u32 },
     ToggleMerge,
     CycleCondFormat,
     ClearStyles,
@@ -235,6 +264,18 @@ pub struct AppModel {
     pub color_picker: ColorPickerTarget = .None
     pub hex_field: ui.TextField = ui.TextField {}
     pub border_menu_open: bool = false
+    pub ribbon_tab: RibbonTab = .Home
+    pub num_fmt_menu_open: bool = false
+    pub table_menu_open: bool = false
+    pub paste_menu_open: bool = false
+    pub freeze_menu_open: bool = false
+    pub show_gridlines: bool = true
+    pub show_headers: bool = true
+    pub show_formulas: bool = false
+    pub in_cell_edit: bool = false
+    pub last_cell_click_ns: u64 = 0u64
+    pub last_cell_click_coord: core.CellCoord = core.CellCoord { row: 0u32, col: 0u32 }
+    pub clip_snap: core.ClipboardSnap = core.ClipboardSnap {}
     pub sql_bar_open: bool = false
     pub sql_field: ui.TextField = ui.TextField {}
     pub note_bar_open: bool = false
@@ -304,10 +345,30 @@ pub fn AppModel.has_secondary_bar(s: AppModel) -> bool {
     s.find_open || s.name_bar_open || s.filter_bar_open || s.val_bar_open || s.pivot_bar_open || s.sql_bar_open || s.note_bar_open
 }
 
+pub fn AppModel.eff_row_header_w(s: AppModel) -> f32 {
+    if s.show_headers { ROW_HEADER_W } else { 0.0 }
+}
+
+pub fn AppModel.eff_header_h(s: AppModel) -> f32 {
+    if s.show_headers { HEADER_H } else { 0.0 }
+}
+
+pub fn AppModel.has_any_modal_popover(s: AppModel) -> bool {
+    s.context_menu is .Some(_)
+        || s.sheet_menu is .Some(_)
+        || s.export_menu_open
+        || !(s.color_picker is .None)
+        || s.border_menu_open
+        || s.num_fmt_menu_open
+        || s.table_menu_open
+        || s.paste_menu_open
+        || s.freeze_menu_open
+}
+
 pub fn AppModel.grid_top_y(s: AppModel) -> f32 {
     TOOLBAR_H + FORMAT_BAR_H + FORMULA_H
         + (if s.has_secondary_bar() { FIND_BAR_H } else { 0.0 })
-        + HEADER_H
+        + s.eff_header_h()
 }
 
 pub fn calc_visible_dims(vw: f32, vh: f32, find_open: bool) -> (u32, u32) {

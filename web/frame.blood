@@ -45,19 +45,12 @@ pub fn step_surface(
     } else if kind == ui.engine.EV_DOWN && (ui.engine.button_from_mods(mods) is .Right) {
         let px = a.to_f32() / 16.0
         let py = b.to_f32() / 16.0
-        s.model.color_picker = .None
-        s.model.border_menu_open = false
-        s.model.export_menu_open = false
+        close_all_popovers(mut s.model)
+        s.model.in_cell_edit = false
         s.model.open_context_menu_at(px, py)
         s.surface.win.invalidate()
         eff_kind = 0u32
-    } else if kind == ui.engine.EV_DOWN
-        && s.model.context_menu is .None
-        && s.model.sheet_menu is .None
-        && !s.model.export_menu_open
-        && s.model.color_picker is .None
-        && !s.model.border_menu_open
-    {
+    } else if kind == ui.engine.EV_DOWN && !s.model.has_any_modal_popover() {
         let px = a.to_f32() / 16.0
         let py = b.to_f32() / 16.0
         if hit_chart_header(s.model, px, py) {
@@ -114,8 +107,23 @@ pub fn step_surface(
                 eff_kind = 0u32
             } else {
                 let shift_held = (mods & 2u32) != 0u32
-                move_active(mut s.model, coord.row, coord.col, shift_held)
-                s.model.drag = .SelectRange
+                let is_dbl = !shift_held
+                    && s.model.last_cell_click_coord == coord
+                    && now_ns >= s.model.last_cell_click_ns
+                    && (now_ns - s.model.last_cell_click_ns) < 380_000_000u64
+                if is_dbl {
+                    move_active(mut s.model, coord.row, coord.col, false)
+                    s.model.in_cell_edit = true
+                    let flen = s.model.formula_field.value.len()
+                    s.model.formula_field.select(flen, flen)
+                    s.model.last_cell_click_ns = 0u64
+                    s.model.drag = .None
+                } else {
+                    move_active(mut s.model, coord.row, coord.col, shift_held)
+                    s.model.last_cell_click_coord = coord
+                    s.model.last_cell_click_ns = now_ns
+                    s.model.drag = .SelectRange
+                }
                 s.surface.win.invalidate()
                 eff_kind = 0u32
             }

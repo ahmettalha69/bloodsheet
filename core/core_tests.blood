@@ -627,3 +627,67 @@ test "phase 12 dynamic arrays spill sparkline sql engine notes and markdown" {
     assert md.contains("| --- | --- | ---: |")
     assert md.contains("| Mekanik Klavye | İstanbul | 14 |")
 }
+
+test "excel ux table themes presets paste special ctrl jump fill down and flash fill" {
+    let wb = Workbook.with_sample_data()
+
+    // 1. Format as Table + Undo
+    wb.format_as_table(0u64, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(5u32, 5u32) }, 1u8)
+    assert wb.get_cell_style(0u64, CellCoord.new(0u32, 0u32)).bg_rgb == pack_rgb(0x1d4ed8u32)
+    assert wb.get_cell_style(0u64, CellCoord.new(2u32, 0u32)).bg_rgb == pack_rgb(0x132038u32)
+    assert wb.undo()
+
+    // 2. Cell Style Presets
+    wb.apply_cell_preset(0u64, CellRange { start: CellCoord.new(1u32, 0u32), end: CellCoord.new(1u32, 0u32) }, 3u8)
+    assert wb.get_cell_style(0u64, CellCoord.new(1u32, 0u32)).fg_rgb == pack_rgb(0x6ee7b7u32)
+
+    // 3. Paste Special (ValuesOnly + Transpose + FormatsOnly)
+    let snap = wb.capture_clipboard_snap(0u64, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(2u32, 4u32) })
+    let sh2 = wb.add_sheet("OzelYapistir")
+    let n_val = wb.paste_special_snap(sh2, CellCoord.new(0u32, 0u32), snap, .ValuesOnly)
+    assert n_val == 15u32
+    // E2 was "=C2*D2" (34300), ValuesOnly pastes literal "34300" without '='
+    assert wb.get_raw(sh2, CellCoord.new(1u32, 4u32)) == "34300"
+    let n_tr = wb.paste_special_snap(sh2, CellCoord.new(6u32, 0u32), snap, .Transpose)
+    assert n_tr == 15u32
+    // Row 0 Col 1 ("Şehir") -> transposed to Row 7 Col 0
+    assert wb.get_display(sh2, CellCoord.new(7u32, 0u32)) == "Şehir"
+    assert wb.get_display(sh2, CellCoord.new(7u32, 1u32)) == "İstanbul"
+
+    // 4. Ctrl+Arrow smart jump
+    let edge_down = wb.ctrl_jump(0u64, CellCoord.new(0u32, 0u32), 1i32, 0i32)
+    assert edge_down == CellCoord.new(5u32, 0u32)
+    let next_block = wb.ctrl_jump(0u64, edge_down, 1i32, 0i32)
+    assert next_block == CellCoord.new(7u32, 0u32)
+
+    // 5. Ctrl+D Fill Down
+    let sh3 = wb.add_sheet("Doldur")
+    wb.set_cell(sh3, CellCoord.new(0u32, 0u32), "10")
+    wb.set_cell(sh3, CellCoord.new(1u32, 0u32), "20")
+    wb.set_cell(sh3, CellCoord.new(2u32, 0u32), "30")
+    wb.set_cell(sh3, CellCoord.new(0u32, 1u32), "=A1*10")
+    let fd = wb.fill_down(sh3, CellRange { start: CellCoord.new(0u32, 1u32), end: CellCoord.new(2u32, 1u32) })
+    assert fd == 2u32
+    assert wb.get_display(sh3, CellCoord.new(2u32, 1u32)) == "300"
+
+    // 6. Flash Fill (Ctrl+E): two-column join ("Mekanik Klavye (İstanbul)") + split first word ("Mekanik")
+    wb.set_cell(0u64, CellCoord.new(1u32, 6u32), "Mekanik Klavye (İstanbul)")
+    let ff_n = wb.flash_fill(0u64, 6u32)
+    // Wait: col 6 looks at cols 4 & 5; test cleanly on a dedicated 3-column sheet!
+    let _ = ff_n
+    let sh4 = wb.add_sheet("HizliDoldur")
+    wb.set_cell(sh4, CellCoord.new(0u32, 0u32), "Ürün")
+    wb.set_cell(sh4, CellCoord.new(0u32, 1u32), "Şehir")
+    wb.set_cell(sh4, CellCoord.new(0u32, 2u32), "Özet")
+    wb.set_cell(sh4, CellCoord.new(1u32, 0u32), "Mekanik Klavye")
+    wb.set_cell(sh4, CellCoord.new(1u32, 1u32), "İstanbul")
+    wb.set_cell(sh4, CellCoord.new(1u32, 2u32), "Mekanik Klavye (İstanbul)")
+    wb.set_cell(sh4, CellCoord.new(2u32, 0u32), "4K Monitör")
+    wb.set_cell(sh4, CellCoord.new(2u32, 1u32), "Ankara")
+    wb.set_cell(sh4, CellCoord.new(3u32, 0u32), "USB-C Hub")
+    wb.set_cell(sh4, CellCoord.new(3u32, 1u32), "İzmir")
+    let filled = wb.flash_fill(sh4, 2u32)
+    assert filled == 2u32
+    assert wb.get_display(sh4, CellCoord.new(2u32, 2u32)) == "4K Monitör (Ankara)"
+    assert wb.get_display(sh4, CellCoord.new(3u32, 2u32)) == "USB-C Hub (İzmir)"
+}
