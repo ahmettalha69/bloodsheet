@@ -174,6 +174,8 @@ priv fn register_shortcuts(mut v: ui.View<Msg>) {
     v.key(.Backspace, none_mod, .ClearSelection)
     v.key(.F { n: 2u8 }, none_mod, .FocusFormula)
 
+    v.key(.Char { ch: 'b' }, cmd_mod, .ToggleBold)
+    v.key(.Char { ch: 'i' }, cmd_mod, .ToggleItalic)
     v.key(.Char { ch: 'x' }, cmd_mod, .CutSelection)
     v.key(.Char { ch: 'z' }, cmd_mod, .Undo)
     v.key(.Char { ch: 'y' }, cmd_mod, .Redo)
@@ -260,6 +262,9 @@ priv fn draw_context_menu(s: AppModel, menu: ContextMenu, pal: Palette, mut v: u
 
                 ctx_menu_row(mut v, "m-edit", "Formül / Düzenle", "F2", item_st, lbl_st, kbd_st, .FocusFormula)
                 ctx_menu_row(mut v, "m-clear", "İçeriği Temizle", "Del", item_st, lbl_st, kbd_st, .ClearSelection)
+                ctx_menu_row(mut v, "m-bold", "Kalın Yazı", "Ctrl+B", item_st, lbl_st, kbd_st, .ToggleBold)
+                ctx_menu_row(mut v, "m-merge", "Hücreleri Birleştir", "", item_st, lbl_st, kbd_st, .ToggleMerge)
+                ctx_menu_row(mut v, "m-clrst", "Biçimi Temizle", "", item_st, lbl_st, kbd_st, .ClearStyles)
 
                 v.rect("sep2", ui.Box { w: .Fill, h: .Fixed(1.0), style: sep_st })
 
@@ -559,6 +564,47 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 tool_btn(mut v, "theme", if s.dark_theme { "Açık" } else { "Koyu" }, btn_st, .ToggleTheme)
             }
 
+            // 1b. Formatting Ribbon (Phase 6)
+            let act_st = s.wb.get_cell_style(sh_idx, s.active)
+            let fmt_btn_st = v.style(ui.Style {
+                bg: .Some(pal.btn_bg),
+                hover_bg: .Some(pal.btn_hover),
+                pressed_bg: .Some(pal.btn_pressed),
+                color: .Some(pal.text),
+                font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
+                pad: ui.Insets.xy(8.0, 3.0),
+                radius: 5.0,
+            })
+            let fmt_on_st = v.style(ui.Style {
+                bg: .Some(pal.accent),
+                color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
+                font: ui.Font.sized(11.5, ui.FACE_BOLD),
+                pad: ui.Insets.xy(8.0, 3.0),
+                radius: 5.0,
+            })
+            v.row("format-bar", ui.Box { w: .Fill, h: .Fixed(FORMAT_BAR_H), gap: 4.0, align: .Center, style: formula_bar_st }) { mut v =>
+                tool_btn(mut v, "f-bold", "B", if act_st.bold { fmt_on_st } else { fmt_btn_st }, .ToggleBold)
+                tool_btn(mut v, "f-ital", "I", if act_st.italic { fmt_on_st } else { fmt_btn_st }, .ToggleItalic)
+                v.spacer("fsp1", .Fixed(4.0), .Fixed(1.0))
+                tool_btn(mut v, "f-al", "Sol", if act_st.align is .Left { fmt_on_st } else { fmt_btn_st }, .SetAlign { align: .Left })
+                tool_btn(mut v, "f-ac", "Ort", if act_st.align is .Center { fmt_on_st } else { fmt_btn_st }, .SetAlign { align: .Center })
+                tool_btn(mut v, "f-ar", "Sağ", if act_st.align is .Right { fmt_on_st } else { fmt_btn_st }, .SetAlign { align: .Right })
+                v.spacer("fsp2", .Fixed(4.0), .Fixed(1.0))
+                tool_btn(mut v, "f-try", "₺", if act_st.num_fmt is .CurrencyTry { .. } { fmt_on_st } else { fmt_btn_st }, .SetNumFmt { fmt: .CurrencyTry { decimals: 2u8 } })
+                tool_btn(mut v, "f-pct", "%", if act_st.num_fmt is .Percent { .. } { fmt_on_st } else { fmt_btn_st }, .SetNumFmt { fmt: .Percent { decimals: 1u8 } })
+                tool_btn(mut v, "f-num", "1.000", if act_st.num_fmt is .Number { .. } { fmt_on_st } else { fmt_btn_st }, .SetNumFmt { fmt: .Number { decimals: 2u8, thousands: true } })
+                tool_btn(mut v, "f-date", "Tarih", if act_st.num_fmt is .DateTr { fmt_on_st } else { fmt_btn_st }, .SetNumFmt { fmt: .DateTr })
+                tool_btn(mut v, "f-dec-inc", ".0+", fmt_btn_st, .AdjustDecimals { delta: 1i32 })
+                tool_btn(mut v, "f-dec-dec", ".0-", fmt_btn_st, .AdjustDecimals { delta: -1i32 })
+                v.spacer("fsp3", .Fixed(4.0), .Fixed(1.0))
+                tool_btn(mut v, "f-bg", "Dolgu", fmt_btn_st, .CycleFillColor)
+                tool_btn(mut v, "f-fg", "Renk", fmt_btn_st, .CycleTextColor)
+                tool_btn(mut v, "f-brd", "Kenar", if act_st.border_mask != 0u8 { fmt_on_st } else { fmt_btn_st }, .ToggleBorder)
+                tool_btn(mut v, "f-mrg", "Birleştir", fmt_btn_st, .ToggleMerge)
+                tool_btn(mut v, "f-cf", "Koşullu", fmt_btn_st, .CycleCondFormat)
+                tool_btn(mut v, "f-clr", "Biçim ×", fmt_btn_st, .ClearStyles)
+            }
+
             // 2. Formula Bar
             v.row("formula-bar", ui.Box { w: .Fill, h: .Fixed(FORMULA_H), gap: 8.0, align: .Center, style: formula_bar_st }) { mut v =>
                 let sel_label = core.format_range(sel_range)
@@ -642,36 +688,128 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                         let vc_ix: u64 = 0u64
                         while vc_ix < vis_cols_list.len() {
                             let col = vis_cols_list[vc_ix]
-                            let col_w = s.wb.get_col_width(sh_idx, col)
                             let coord = core.CellCoord.new(row, col)
-                            let is_active = coord == s.active
-                            let in_sel = sel_range.contains(coord)
-                            let in_fill = if autofill_preview is .Some(fr) { fr.contains(coord) && !in_sel } else { false }
-                            let is_match = is_find_match(s, coord)
-                            let cst = if is_active {
-                                cell_active_st
-                            } else if in_fill {
-                                cell_fill_st
-                            } else if is_match {
-                                cell_match_st
-                            } else if in_sel {
-                                cell_sel_st
-                            } else if (row & 1u32) == 1u32 {
-                                cell_alt_st
-                            } else {
-                                cell_plain_st
+                            // Handle merged cells spanning horizontally
+                            let skip_cell = false
+                            let span_w = s.wb.get_col_width(sh_idx, col)
+                            if s.wb.merge_covering(sh_idx, coord) is .Some(m) {
+                                if coord != m.start {
+                                    skip_cell = true
+                                } else if m.end.col > m.start.col {
+                                    let extra_c = m.start.col + 1u32
+                                    while extra_c <= m.end.col {
+                                        span_w += s.wb.get_col_width(sh_idx, extra_c)
+                                        extra_c += 1u32
+                                    }
+                                }
                             }
-                            let val = s.wb.get_value(sh_idx, coord)
-                            let disp = val.display()
-                            let tst = match val {
-                                .Number { .. } => txt_num_st,
-                                .Error { .. } => txt_err_st,
-                                _ => txt_left_st,
-                            }
-                            v.col_ix(vc_ix, ui.Box { w: .Fixed(col_w), h: .Fixed(CELL_H), style: cst }) { mut v =>
-                                v.on_click(.SelectCell { row, col })
-                                if !disp.is_empty() {
-                                    v.text_box("v", disp, .Fill, .Fill, tst)
+                            if !skip_cell {
+                                let is_active = coord == s.active
+                                let in_sel = sel_range.contains(coord)
+                                let in_fill = if autofill_preview is .Some(fr) { fr.contains(coord) && !in_sel } else { false }
+                                let is_match = is_find_match(s, coord)
+                                let cstyle = s.wb.get_cell_style(sh_idx, coord)
+                                let cf = s.wb.eval_cond_format(sh_idx, coord)
+                                let has_custom_bg = core.has_rgb(cf.bg_rgb) || core.has_rgb(cstyle.bg_rgb)
+                                let has_custom_brd = cstyle.border_mask != 0u8
+
+                                let cst = if is_active {
+                                    cell_active_st
+                                } else if in_fill {
+                                    cell_fill_st
+                                } else if is_match {
+                                    cell_match_st
+                                } else if in_sel {
+                                    cell_sel_st
+                                } else if has_custom_bg || has_custom_brd {
+                                    let bg_col = if core.has_rgb(cf.bg_rgb) {
+                                        ui.Color.from_rgb(core.unpack_rgb(cf.bg_rgb), 1.0)
+                                    } else if core.has_rgb(cstyle.bg_rgb) {
+                                        ui.Color.from_rgb(core.unpack_rgb(cstyle.bg_rgb), 1.0)
+                                    } else if (row & 1u32) == 1u32 {
+                                        pal.cell_alt_bg
+                                    } else {
+                                        pal.cell_bg
+                                    }
+                                    let brd_col = if has_custom_brd { pal.freeze_line } else { pal.grid_line }
+                                    let brd_w: f32 = if has_custom_brd { 1.0 } else { 0.5 }
+                                    v.style(ui.Style {
+                                        bg: .Some(bg_col),
+                                        border_w: brd_w,
+                                        border: .Some(brd_col),
+                                        pad: ui.Insets.xy(6.0, 4.0),
+                                        clip_children: true,
+                                    })
+                                } else if (row & 1u32) == 1u32 {
+                                    cell_alt_st
+                                } else {
+                                    cell_plain_st
+                                }
+
+                                let val = s.wb.get_value(sh_idx, coord)
+                                let disp = core.format_value_with_fmt(val, cstyle.num_fmt)
+                                let needs_custom_txt = cstyle.bold || cstyle.italic || !(cstyle.align is .Auto) || core.has_rgb(cstyle.fg_rgb) || core.has_rgb(cf.fg_rgb)
+                                let tst = if needs_custom_txt {
+                                    let ink = if core.has_rgb(cf.fg_rgb) {
+                                        ui.Color.from_rgb(core.unpack_rgb(cf.fg_rgb), 1.0)
+                                    } else if core.has_rgb(cstyle.fg_rgb) {
+                                        ui.Color.from_rgb(core.unpack_rgb(cstyle.fg_rgb), 1.0)
+                                    } else {
+                                        match val {
+                                            .Number { .. } => pal.num_text,
+                                            .Error { .. } => pal.err_text,
+                                            _ => pal.text,
+                                        }
+                                    }
+                                    let face = if cstyle.bold {
+                                        ui.FACE_BOLD
+                                    } else if cstyle.italic {
+                                        ui.FACE_LIGHT
+                                    } else if val is .Number { .. } {
+                                        ui.FACE_TABULAR_MONO
+                                    } else {
+                                        ui.FACE_REGULAR
+                                    }
+                                    let t_align: Option<ui.TextAlign> = match cstyle.align {
+                                        .Left => .Some(.Left),
+                                        .Center => .Some(.Center),
+                                        .Right => .Some(.Right),
+                                        .Auto => if val is .Number { .. } { .Some(.Right) } else { .None },
+                                    }
+                                    v.style(ui.Style {
+                                        color: .Some(ink),
+                                        font: ui.Font.sized(12.5, face),
+                                        text_align: t_align,
+                                        skip_text_measure: true,
+                                    })
+                                } else {
+                                    match val {
+                                        .Number { .. } => txt_num_st,
+                                        .Error { .. } => txt_err_st,
+                                        _ => txt_left_st,
+                                    }
+                                }
+
+                                if cf.bar_pct > 0u8 {
+                                    let bar_w = (span_w - 10.0) * (cf.bar_pct.to_f32() / 100.0)
+                                    let bar_col = ui.Color.from_rgb(core.unpack_rgb(cf.bar_rgb), 0.28)
+                                    let bar_st = v.style(ui.Style { bg: .Some(bar_col), radius: 3.0 })
+                                    v.stack("c_${vc_ix}", ui.Box { w: .Fixed(span_w), h: .Fixed(CELL_H), style: cst }) { mut v =>
+                                        v.on_click(.SelectCell { row, col })
+                                        if bar_w > 2.0 {
+                                            v.rect("bar", ui.Box { w: .Fixed(bar_w), h: .Fill, style: bar_st })
+                                        }
+                                        if !disp.is_empty() {
+                                            v.text_box("v", disp, .Fill, .Fill, tst)
+                                        }
+                                    }
+                                } else {
+                                    v.col_ix(vc_ix, ui.Box { w: .Fixed(span_w), h: .Fixed(CELL_H), style: cst }) { mut v =>
+                                        v.on_click(.SelectCell { row, col })
+                                        if !disp.is_empty() {
+                                            v.text_box("v", disp, .Fill, .Fill, tst)
+                                        }
+                                    }
                                 }
                             }
                             if freeze_c > 0u32 && vc_ix + 1u64 == freeze_c.to_u64() {

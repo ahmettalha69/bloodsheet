@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bloodsheet-v4'
+const CACHE_NAME = 'bloodsheet-v5'
 const PRECACHE_URLS = [
   './',
   './index.html',

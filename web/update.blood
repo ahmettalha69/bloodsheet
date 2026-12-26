@@ -407,6 +407,98 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 }
             }
         }
+        .ToggleBold => {
+            s.context_menu = .None
+            s.wb.toggle_range_bold(s.wb.active_sheet, s.selection_range())
+            s.status_msg = "Kalın yazı güncellendi"
+        }
+        .ToggleItalic => {
+            s.context_menu = .None
+            s.wb.toggle_range_italic(s.wb.active_sheet, s.selection_range())
+            s.status_msg = "İtalik yazı güncellendi"
+        }
+        .SetAlign { align } => {
+            s.context_menu = .None
+            s.wb.set_range_align(s.wb.active_sheet, s.selection_range(), align)
+            s.status_msg = "Hizalama güncellendi"
+        }
+        .SetNumFmt { fmt } => {
+            s.context_menu = .None
+            s.wb.set_range_num_fmt(s.wb.active_sheet, s.selection_range(), fmt)
+            s.status_msg = "Sayı biçimi uygulandı"
+        }
+        .AdjustDecimals { delta } => {
+            s.context_menu = .None
+            s.wb.adjust_range_decimals(s.wb.active_sheet, s.selection_range(), delta)
+            s.status_msg = if delta > 0i32 { "Ondalık artırıldı" } else { "Ondalık azaltıldı" }
+        }
+        .CycleFillColor => {
+            s.context_menu = .None
+            let fills: [u32; 6] = [
+                core.pack_rgb(0x3b1828u32),
+                core.pack_rgb(0x102b22u32),
+                core.pack_rgb(0x172554u32),
+                core.pack_rgb(0x3b2c12u32),
+                core.pack_rgb(0x2e1065u32),
+                core.COLOR_UNSET,
+            ]
+            let color = fills[s.fill_preset_idx % 6u64]
+            s.fill_preset_idx += 1u64
+            s.wb.set_range_bg(s.wb.active_sheet, s.selection_range(), color)
+            s.status_msg = if core.has_rgb(color) { "Hücre dolgusu uygulandı" } else { "Hücre dolgusu temizlendi" }
+        }
+        .CycleTextColor => {
+            s.context_menu = .None
+            let inks: [u32; 5] = [
+                core.pack_rgb(0xfb7185u32),
+                core.pack_rgb(0x34d399u32),
+                core.pack_rgb(0x60a5fau32),
+                core.pack_rgb(0xfbbf24u32),
+                core.COLOR_UNSET,
+            ]
+            let color = inks[s.fg_preset_idx % 5u64]
+            s.fg_preset_idx += 1u64
+            s.wb.set_range_fg(s.wb.active_sheet, s.selection_range(), color)
+            s.status_msg = if core.has_rgb(color) { "Yazı rengi uygulandı" } else { "Yazı rengi sıfırlandı" }
+        }
+        .ToggleBorder => {
+            s.context_menu = .None
+            s.wb.toggle_range_border(s.wb.active_sheet, s.selection_range())
+            s.status_msg = "Kenarlık güncellendi"
+        }
+        .ToggleMerge => {
+            s.context_menu = .None
+            let merged = s.wb.toggle_merge_range(s.wb.active_sheet, s.selection_range())
+            s.status_msg = if merged { "Hücreler birleştirildi" } else { "Hücre birleştirme çözüldü" }
+        }
+        .CycleCondFormat => {
+            s.context_menu = .None
+            let range = s.selection_range()
+            let mode = s.cond_preset_idx % 3u64
+            s.cond_preset_idx += 1u64
+            s.wb.clear_cond_rules_in(s.wb.active_sheet, range)
+            if mode == 0u64 {
+                s.wb.add_cond_rule(s.wb.active_sheet, core.CondFormatRule {
+                    range,
+                    op: .DataBar,
+                    bar_rgb: core.pack_rgb(0xe11d48u32),
+                })
+                s.status_msg = "Koşullu biçim: Veri Çubuğu eklendi"
+            } else if mode == 1u64 {
+                s.wb.add_cond_rule(s.wb.active_sheet, core.CondFormatRule {
+                    range,
+                    op: .ColorScale,
+                })
+                s.status_msg = "Koşullu biçim: Renk Ölçeği eklendi"
+            } else {
+                s.status_msg = "Koşullu biçimlendirme temizlendi"
+            }
+        }
+        .ClearStyles => {
+            s.context_menu = .None
+            s.wb.clear_range_styles(s.wb.active_sheet, s.selection_range())
+            s.status_msg = "Seçili biçimlendirme temizlendi"
+        }
         .OpenFind => {
             s.context_menu = .None
             s.sheet_menu = .None

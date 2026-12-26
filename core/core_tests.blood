@@ -234,3 +234,32 @@ test "formula ref shifting autofill col insert delete find replace and duplicate
     let dup = wb.duplicate_sheet(sh)
     assert wb.get_display(dup, CellCoord.new(4u32, 1u32)) == "100"
 }
+
+test "styles number formats merges and conditional formatting" {
+    assert format_value_with_fmt(.Number { v: 189030.5 }, .CurrencyTry { decimals: 2u8 }) == "₺189.030,50"
+    assert format_value_with_fmt(.Number { v: 1234.5 }, .CurrencyUsd { decimals: 2u8 }) == "$$1,234.50"
+    assert format_value_with_fmt(.Number { v: 0.254 }, .Percent { decimals: 1u8 }) == "25,4%"
+    assert format_value_with_fmt(.Number { v: 46022.0 }, .DateTr) == "31.12.2025"
+
+    let wb = Workbook.with_sample_data()
+    assert wb.get_cell_style(0u64, CellCoord.new(0u32, 0u32)).bold
+    assert wb.get_formatted_display(0u64, CellCoord.new(7u32, 4u32)) == "₺189.030"
+    assert wb.get_formatted_display(1u64, CellCoord.new(3u32, 1u32)) == "₺226.836,00"
+
+    // Conditional formatting: DataBar on E2:E6 (E3=67200 is max -> 100%)
+    let cf_max = wb.eval_cond_format(0u64, CellCoord.new(2u32, 4u32))
+    assert cf_max.bar_pct == 100u8
+    let cf_mid = wb.eval_cond_format(0u64, CellCoord.new(1u32, 4u32))
+    assert cf_mid.bar_pct >= 50u8 && cf_mid.bar_pct <= 52u8
+
+    // Contains rule on F2 ("Yüksek")
+    let cf_txt = wb.eval_cond_format(0u64, CellCoord.new(1u32, 5u32))
+    assert has_rgb(cf_txt.fg_rgb)
+
+    // Merge & unmerge range
+    let mrange = CellRange { start: CellCoord.new(12u32, 0u32), end: CellCoord.new(12u32, 2u32) }
+    assert wb.toggle_merge_range(0u64, mrange)
+    assert wb.merge_covering(0u64, CellCoord.new(12u32, 1u32)) == .Some(mrange)
+    assert !wb.toggle_merge_range(0u64, mrange)
+    assert wb.merge_covering(0u64, CellCoord.new(12u32, 1u32)) is .None
+}
