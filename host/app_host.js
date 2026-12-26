@@ -348,6 +348,16 @@ async function openWindow(bytes, width, height, reduced) {
       if (typeof fn !== 'function') return true
       return guard(() => (fn(handle) >>> 0) !== 0)
     },
+    beginType(bytes) {
+      const fn = e.sheet_begin_type
+      if (typeof fn !== 'function') return 0
+      return withBytes(bytes, (ptr, len) => fn(handle, ptr, len) >>> 0)
+    },
+    editRev() {
+      const fn = e.sheet_edit_rev
+      if (typeof fn !== 'function') return 0
+      return guard(() => fn(handle) >>> 0)
+    },
     edit(now, id, command, anchor, caret, data = '', basis = undefined) {
       const payload = encoder.encode(data)
       if (payload.length > MAX_EDIT_BYTES) return false
@@ -1102,6 +1112,7 @@ export async function start(opts = {}) {
   function clearSchedule() {
     if (raf) { cancelAnimationFrame(raf); raf = 0 }
     if (timer) { clearTimeout(timer); timer = 0 }
+    if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = 0 }
   }
 
   function paint(frame) {
@@ -1191,6 +1202,7 @@ export async function start(opts = {}) {
       timer = setTimeout(() => { timer = 0; send() }, waitMs)
     }
     drainPendingActions()
+    scheduleAutosaveIfDirty()
     return frame
   }
 
@@ -1410,6 +1422,94 @@ export async function start(opts = {}) {
     input.click()
   }
 
+  // Local IndexedDB autosave (zero network, debounced 1.2s after edits)
+  const DB_NAME = 'bloodsheet_local_v1'
+  const STORE_NAME = 'workbooks'
+  const SAVE_KEY = 'autosave_xlsx'
+  let lastSavedRev = -1
+  let autosaveTimer = 0
+  let autosaveReady = false
+
+  function openLocalDb() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null)
+    return new Promise(resolve => {
+      try {
+        const req = indexedDB.open(DB_NAME, 1)
+        req.onupgradeneeded = () => {
+          const db = req.result
+          if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME)
+        }
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => resolve(null)
+      } catch {
+        resolve(null)
+      }
+    })
+  }
+
+  async function saveToLocalDb() {
+    if (tornDown || ui.dead || !ui.hasExport('sheet_export_xlsx_len')) return
+    let bytes
+    try {
+      bytes = ui.exportXlsx()
+    } catch {
+      return
+    }
+    if (!bytes || bytes.length < 4) return
+    const db = await openLocalDb()
+    if (!db) return
+    try {
+      await new Promise(resolve => {
+        const tx = db.transaction(STORE_NAME, 'readwrite')
+        tx.objectStore(STORE_NAME).put(bytes, SAVE_KEY)
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => resolve()
+      })
+    } finally {
+      db.close()
+    }
+  }
+
+  async function restoreFromLocalDb() {
+    if (tornDown || ui.dead || !ui.hasExport('sheet_import_xlsx')) return
+    const db = await openLocalDb()
+    if (!db) { autosaveReady = true; lastSavedRev = ui.editRev(); return }
+    let saved = null
+    try {
+      saved = await new Promise(resolve => {
+        const tx = db.transaction(STORE_NAME, 'readonly')
+        const req = tx.objectStore(STORE_NAME).get(SAVE_KEY)
+        req.onsuccess = () => resolve(req.result || null)
+        req.onerror = () => resolve(null)
+      })
+    } finally {
+      db.close()
+    }
+    if (saved && saved.length >= 4 && !tornDown && !ui.dead) {
+      try {
+        const u8 = saved instanceof Uint8Array ? saved : new Uint8Array(saved)
+        if (isZipMagic(u8)) {
+          ui.importXlsx(u8)
+          send()
+        }
+      } catch {}
+    }
+    lastSavedRev = ui.editRev()
+    autosaveReady = true
+  }
+
+  function scheduleAutosaveIfDirty() {
+    if (!autosaveReady || tornDown || ui.dead) return
+    const rev = ui.editRev()
+    if (rev === lastSavedRev) return
+    lastSavedRev = rev
+    if (autosaveTimer) clearTimeout(autosaveTimer)
+    autosaveTimer = setTimeout(() => {
+      autosaveTimer = 0
+      void saveToLocalDb()
+    }, 1200)
+  }
+
   function drainPendingActions() {
     if (draining || tornDown || ui.dead) return
     if (!ui.hasExport('sheet_take_pending_action')) return
@@ -1497,6 +1597,18 @@ export async function start(opts = {}) {
     if (keyName.length > 0 && [...keyName].length === 1) {
       e.preventDefault()
       clearPointerFocus()
+      if (!primary && !e.altKey && ui.hasExport('sheet_begin_type')) {
+        if (ui.beginType(encoder.encode(keyName))) {
+          send()
+          const formulaInput = access.querySelector('input')
+          if (formulaInput && typeof formulaInput.focus === 'function') {
+            formulaInput.focus({ preventScroll: true })
+            const end = formulaInput.value.length
+            formulaInput.setSelectionRange?.(end, end)
+          }
+          return
+        }
+      }
       const cp = primary ? keyName.toLowerCase().codePointAt(0) : keyName.codePointAt(0)
       send(ev.key, mods, cp)
     }
@@ -1600,7 +1712,7 @@ export async function start(opts = {}) {
           window.removeEventListener('pointercancel', onPointerCancel, capture)
         }
       }
-      const frame = send(ev.down, 0, pt[0], pt[1])
+      const frame = send(ev.down, (e.shiftKey ? 2 : 0), pt[0], pt[1])
       if (frame && !tornDown && !access.contains(e.target) && !accessOverlay.contains(e.target)
           && (!frame.focus || (!access.contains(document.activeElement) && !accessOverlay.contains(document.activeElement)))
           && document.activeElement !== surface) {
@@ -1691,6 +1803,7 @@ export async function start(opts = {}) {
       teardown()
     })
     resize()
+    void restoreFromLocalDb()
   } catch (err) {
     teardown()
     throw err

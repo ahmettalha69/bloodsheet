@@ -202,16 +202,40 @@ try {
   assert(xlsxScreen.includes('XLSX yüklendi'), 'expected XLSX status message')
   assert(xlsxScreen.includes('İstanbul') && xlsxScreen.includes('300') && xlsxScreen.includes('Yüksek'), 'xlsx round-trip values missing')
 
-  // 11. Right-click context menu opens on target cell, shows actions, and closes on Escape
+  // 11. Right-click context menu opens on target cell, shows Phase 5 actions, and closes on Escape
   // Cell C3 is at x = 52 + 2*112 + 30 = 306, y = 44 + 36 + 26 + 2*26 + 10 = 168
   const hCtx = step(EV.down, 1 << 16, Math.round(306 * 16), Math.round(168 * 16))
   const ctxText = readText(handle, hCtx)
   assert(ctxText.includes('Hücre C3'), `expected context menu on C3, got tail: ${ctxText.slice(-200)}`)
-  assert(ctxText.includes('Üste Satır Ekle') && ctxText.includes('Satırı Sil') && ctxText.includes('Sütunu Sırala (A-Z)'), 'missing context menu entries')
+  assert(ctxText.includes('Üste Satır Ekle') && ctxText.includes('Sola Sütun Ekle') && ctxText.includes('Sütunu Sığdır'), 'missing Phase 5 context menu entries')
   const hEsc = step(EV.key, 0, 27, 0)
   assert(!readText(handle, hEsc).includes('Üste Satır Ekle'), 'Escape should close context menu')
 
-  // 12. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
+  // 12. Phase 5: Type-to-Edit (sheet_begin_type) + Ctrl+F Find bar + Drag Range Select + edit_rev
+  const revBefore = e.sheet_edit_rev(handle) >>> 0
+  const typedOk = withBytes('İ', (ptr, len) => e.sheet_begin_type(handle, ptr, len) >>> 0)
+  assert.equal(typedOk, 1, 'sheet_begin_type should succeed')
+  const hTyped = step(0, 0, 0, 0)
+  const ctrlsTyped = readControls(handle, hTyped)
+  const fTyped = ctrlsTyped.find(c => c.role === ROLE.textField)
+  assert.equal(fTyped.value, 'İ', 'type-to-edit should populate formula field with typed Turkish char')
+  step(EV.key, 0, 13, 0) // Commit 'İ' into C3
+  const revAfter = e.sheet_edit_rev(handle) >>> 0
+  assert(revAfter > revBefore, 'sheet_edit_rev should increment after edit')
+
+  // Open Find bar with Ctrl+F and close with Escape
+  const hFind = step(EV.key, 1, 'f'.codePointAt(0), 0)
+  assert(readText(handle, hFind).includes('Ara:') && readText(handle, hFind).includes('Değiştir:'), 'Ctrl+F should open Find & Replace bar')
+  const hFindClose = step(EV.key, 0, 27, 0)
+  assert(!readText(handle, hFindClose).includes('Değiştir:'), 'Escape should close Find bar')
+
+  // Drag-select range from B2 (x=180, y=145) to D4 (x=420, y=196)
+  step(EV.down, 0, Math.round(180 * 16), Math.round(145 * 16))
+  step(EV.move, 0, Math.round(420 * 16), Math.round(196 * 16))
+  const hDrag = step(EV.up, 0, Math.round(420 * 16), Math.round(196 * 16))
+  assert(readText(handle, hDrag).includes('B2:D4'), 'drag select should select B2:D4')
+
+  // 13. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
   for (let i = 0; i < 600; i++) {
     step(EV.key, 0, 63277, 0) // HOST_KEY_PAGE_DOWN (~20 rows per press => row 12,000+)
   }

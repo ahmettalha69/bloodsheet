@@ -9,9 +9,16 @@ pub struct Cell {
     pub value: CellValue
 }
 
+pub const DEFAULT_COL_WIDTH: f32 = 112.0
+pub const MIN_COL_WIDTH: f32 = 48.0
+pub const MAX_COL_WIDTH: f32 = 480.0
+
 pub struct Sheet {
     pub name: str
     pub cells: std.SecureMap<u64, Cell>
+    pub col_widths: std.SecureMap<u32, f32>
+    pub freeze_rows: u32 = 0u32
+    pub freeze_cols: u32 = 0u32
     pub max_row: u32 = 0u32
     pub max_col: u32 = 0u32
 }
@@ -43,15 +50,98 @@ pub struct Workbook {
     pub graph: DepGraph
     pub undo_stack: Vec<UndoEntry>
     pub redo_stack: Vec<UndoEntry>
+    pub edit_rev: u64 = 0u64
 }
 
 pub fn Sheet.new(name: str, salt: u64) -> Sheet {
     Sheet {
         name: name.clone(),
         cells: std.SecureMap.with_key<u64, Cell>(make_sip_key(salt)),
+        col_widths: std.SecureMap.with_key<u32, f32>(make_sip_key(salt ^ 0x55aa_1234u64)),
+        freeze_rows: 0u32,
+        freeze_cols: 0u32,
         max_row: 0u32,
         max_col: 0u32,
     }
+}
+
+pub fn Workbook.get_col_width(wb: Workbook, sheet_idx: u64, col: u32) -> f32 {
+    if sheet_idx >= wb.sheets.len() {
+        return DEFAULT_COL_WIDTH
+    }
+    wb.sheets[sheet_idx].col_widths.get_cloned(col) ?? DEFAULT_COL_WIDTH
+}
+
+pub fn Workbook.set_col_width(mut wb: Workbook, sheet_idx: u64, col: u32, width: f32) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let w = if width < MIN_COL_WIDTH { MIN_COL_WIDTH } else if width > MAX_COL_WIDTH { MAX_COL_WIDTH } else { width }
+    wb.sheets[sheet_idx].col_widths.insert(col, w)
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.auto_fit_col(mut wb: Workbook, sheet_idx: u64, col: u32) -> f32 {
+    if sheet_idx >= wb.sheets.len() {
+        return DEFAULT_COL_WIDTH
+    }
+    let max_chars: u64 = 4u64
+    let keys = wb.sheets[sheet_idx].cells.keys_view()
+    for packed in keys {
+        let c = CellCoord.unpack(packed)
+        if c.col == col {
+            let disp = wb.get_display(sheet_idx, c)
+            let cnt: u64 = 0u64
+            for _ch in disp.chars() {
+                cnt += 1u64
+            }
+            if cnt > max_chars {
+                max_chars = cnt
+            }
+        }
+    }
+    let est = max_chars.to_f32() * 8.2 + 24.0
+    let w = if est < 68.0 { 68.0 } else if est > MAX_COL_WIDTH { MAX_COL_WIDTH } else { est }
+    wb.set_col_width(sheet_idx, col, w)
+    w
+}
+
+pub fn Workbook.set_freeze(mut wb: Workbook, sheet_idx: u64, rows: u32, cols: u32) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    wb.sheets[sheet_idx].freeze_rows = if rows > 10u32 { 10u32 } else { rows }
+    wb.sheets[sheet_idx].freeze_cols = if cols > 6u32 { 6u32 } else { cols }
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.duplicate_sheet(mut wb: Workbook, idx: u64) -> u64 {
+    if idx >= wb.sheets.len() {
+        return wb.active_sheet
+    }
+    let base_name = wb.sheets[idx].name.clone()
+    let new_idx = wb.add_sheet("${base_name} (2)")
+    wb.sheets[new_idx].freeze_rows = wb.sheets[idx].freeze_rows
+    wb.sheets[new_idx].freeze_cols = wb.sheets[idx].freeze_cols
+    let wkeys = wb.sheets[idx].col_widths.keys()
+    for c in wkeys {
+        let w = wb.sheets[idx].col_widths.get_cloned(c) ?? DEFAULT_COL_WIDTH
+        wb.sheets[new_idx].col_widths.insert(c, w)
+    }
+    let items: Vec<(CellCoord, str)> = []
+    let ckeys = wb.sheets[idx].cells.keys()
+    for packed in ckeys {
+        let coord = CellCoord.unpack(packed)
+        let raw = wb.get_raw(idx, coord)
+        items.push((coord, raw))
+    }
+    if items.len() > 0u64 {
+        wb.set_cells_batch(new_idx, items.view_of())
+        wb.undo_stack.clear()
+        wb.redo_stack.clear()
+    }
+    wb.edit_rev += 1u64
+    new_idx
 }
 
 pub fn Workbook.new() -> Workbook {
@@ -799,6 +889,7 @@ pub fn Workbook.set_cell(mut wb: Workbook, sheet_idx: u64, coord: CellCoord, raw
     let seed = apply_raw_without_recalc(mut wb, sheet_idx, coord, raw)
     let seeds: Vec<u64> = [seed]
     recalc_from_seeds(mut wb, seeds.view_of())
+    wb.edit_rev += 1u64
 }
 
 /// Sets a batch of cells in a single Undo step and incrementally recalculates all affected dependents.
@@ -821,6 +912,7 @@ pub fn Workbook.set_cells_batch(mut wb: Workbook, sheet_idx: u64, items: [(CellC
     if edits.len() > 0u64 {
         push_undo(mut wb, UndoEntry { sheet_idx, edits: move edits })
         recalc_from_seeds(mut wb, seeds.view_of())
+        wb.edit_rev += 1u64
     }
 }
 
@@ -846,6 +938,7 @@ pub fn Workbook.clear_range(mut wb: Workbook, sheet_idx: u64, range: CellRange) 
     if edits.len() > 0u64 {
         push_undo(mut wb, UndoEntry { sheet_idx, edits: move edits })
         recalc_from_seeds(mut wb, seeds.view_of())
+        wb.edit_rev += 1u64
     }
 }
 
@@ -893,7 +986,31 @@ pub fn Workbook.redo(mut wb: Workbook) -> bool {
     true
 }
 
-/// Inserts an empty row at `at_row`, shifting rows >= `at_row` down by 1.
+priv fn rewrite_all_sheets_for_shift(mut wb: Workbook, target_sheet: u64, sh: StructuralShift) {
+    let target_name = wb.sheets[target_sheet].name.clone()
+    let si: u64 = 0u64
+    while si < wb.sheets.len() {
+        let same = si == target_sheet
+        let updates: Vec<(CellCoord, str)> = []
+        let keys = wb.sheets[si].cells.keys()
+        for packed in keys {
+            let coord = CellCoord.unpack(packed)
+            let raw = wb.get_raw(si, coord)
+            if raw.trim().starts_with("=") {
+                let next_raw = shift_formula_structural(raw, same, target_name, sh)
+                if next_raw != raw {
+                    updates.push((coord, move next_raw))
+                }
+            }
+        }
+        for u in updates {
+            let _ = apply_raw_without_recalc(mut wb, si, u.0, u.1)
+        }
+        si += 1u64
+    }
+}
+
+/// Inserts an empty row at `at_row`, shifting rows >= `at_row` down by 1 and rewriting formulas.
 pub fn Workbook.insert_row(mut wb: Workbook, sheet_idx: u64, at_row: u32) {
     if sheet_idx >= wb.sheets.len() {
         return
@@ -913,12 +1030,14 @@ pub fn Workbook.insert_row(mut wb: Workbook, sheet_idx: u64, at_row: u32) {
         let new_row = if c.row >= at_row && c.row + 1u32 < MAX_ROWS { c.row + 1u32 } else { c.row }
         let _ = apply_raw_without_recalc(mut wb, sheet_idx, CellCoord { row: new_row, col: c.col }, item.1)
     }
+    rewrite_all_sheets_for_shift(mut wb, sheet_idx, StructuralShift { is_row: true, at: at_row, delta: 1i32 })
     wb.undo_stack.clear()
     wb.redo_stack.clear()
     wb.rebuild_graph_and_recalc()
+    wb.edit_rev += 1u64
 }
 
-/// Deletes row `at_row`, shifting rows > `at_row` up by 1.
+/// Deletes row `at_row`, shifting rows > `at_row` up by 1 and rewriting formulas.
 pub fn Workbook.delete_row(mut wb: Workbook, sheet_idx: u64, at_row: u32) {
     if sheet_idx >= wb.sheets.len() {
         return
@@ -939,9 +1058,244 @@ pub fn Workbook.delete_row(mut wb: Workbook, sheet_idx: u64, at_row: u32) {
     for item in old_entries {
         let _ = apply_raw_without_recalc(mut wb, sheet_idx, item.0, item.1)
     }
+    rewrite_all_sheets_for_shift(mut wb, sheet_idx, StructuralShift { is_row: true, at: at_row, delta: -1i32 })
     wb.undo_stack.clear()
     wb.redo_stack.clear()
     wb.rebuild_graph_and_recalc()
+    wb.edit_rev += 1u64
+}
+
+/// Inserts an empty column at `at_col`, shifting columns >= `at_col` right by 1 and rewriting formulas.
+pub fn Workbook.insert_col(mut wb: Workbook, sheet_idx: u64, at_col: u32) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let old_entries: Vec<(CellCoord, str)> = []
+    let keys = wb.sheets[sheet_idx].cells.keys()
+    for packed in keys {
+        let coord = CellCoord.unpack(packed)
+        let raw = wb.get_raw(sheet_idx, coord)
+        old_entries.push((coord, raw))
+    }
+    let old_widths: Vec<(u32, f32)> = []
+    let wkeys = wb.sheets[sheet_idx].col_widths.keys()
+    for c in wkeys {
+        old_widths.push((c, wb.sheets[sheet_idx].col_widths.get_cloned(c) ?? DEFAULT_COL_WIDTH))
+    }
+    wb.sheets[sheet_idx].cells.clear()
+    wb.sheets[sheet_idx].col_widths.clear()
+    wb.sheets[sheet_idx].max_row = 0u32
+    wb.sheets[sheet_idx].max_col = 0u32
+    for item in old_entries {
+        let c = item.0
+        let new_col = if c.col >= at_col && c.col + 1u32 < MAX_COLS { c.col + 1u32 } else { c.col }
+        let _ = apply_raw_without_recalc(mut wb, sheet_idx, CellCoord { row: c.row, col: new_col }, item.1)
+    }
+    for wp in old_widths {
+        let nc = if wp.0 >= at_col && wp.0 + 1u32 < MAX_COLS { wp.0 + 1u32 } else { wp.0 }
+        wb.sheets[sheet_idx].col_widths.insert(nc, wp.1)
+    }
+    rewrite_all_sheets_for_shift(mut wb, sheet_idx, StructuralShift { is_row: false, at: at_col, delta: 1i32 })
+    wb.undo_stack.clear()
+    wb.redo_stack.clear()
+    wb.rebuild_graph_and_recalc()
+    wb.edit_rev += 1u64
+}
+
+/// Deletes column `at_col`, shifting columns > `at_col` left by 1 and rewriting formulas.
+pub fn Workbook.delete_col(mut wb: Workbook, sheet_idx: u64, at_col: u32) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let old_entries: Vec<(CellCoord, str)> = []
+    let keys = wb.sheets[sheet_idx].cells.keys()
+    for packed in keys {
+        let coord = CellCoord.unpack(packed)
+        if coord.col != at_col {
+            let raw = wb.get_raw(sheet_idx, coord)
+            let new_col = if coord.col > at_col { coord.col - 1u32 } else { coord.col }
+            old_entries.push((CellCoord { row: coord.row, col: new_col }, raw))
+        }
+    }
+    let old_widths: Vec<(u32, f32)> = []
+    let wkeys = wb.sheets[sheet_idx].col_widths.keys()
+    for c in wkeys {
+        if c != at_col {
+            let nc = if c > at_col { c - 1u32 } else { c }
+            old_widths.push((nc, wb.sheets[sheet_idx].col_widths.get_cloned(c) ?? DEFAULT_COL_WIDTH))
+        }
+    }
+    wb.sheets[sheet_idx].cells.clear()
+    wb.sheets[sheet_idx].col_widths.clear()
+    wb.sheets[sheet_idx].max_row = 0u32
+    wb.sheets[sheet_idx].max_col = 0u32
+    for item in old_entries {
+        let _ = apply_raw_without_recalc(mut wb, sheet_idx, item.0, item.1)
+    }
+    for wp in old_widths {
+        wb.sheets[sheet_idx].col_widths.insert(wp.0, wp.1)
+    }
+    rewrite_all_sheets_for_shift(mut wb, sheet_idx, StructuralShift { is_row: false, at: at_col, delta: -1i32 })
+    wb.undo_stack.clear()
+    wb.redo_stack.clear()
+    wb.rebuild_graph_and_recalc()
+    wb.edit_rev += 1u64
+}
+
+/// Autofills `dst` range from `src` range: extends numeric linear series, shifts relative formulas (`$A$1` stays fixed), or repeats text.
+pub fn Workbook.autofill(mut wb: Workbook, sheet_idx: u64, src_raw: CellRange, dst_raw: CellRange) -> u32 {
+    if sheet_idx >= wb.sheets.len() {
+        return 0u32
+    }
+    let src = src_raw.normalized()
+    let dst = dst_raw.normalized()
+    if dst.cell_count() > MAX_RANGE_CELLS {
+        return 0u32
+    }
+    let src_rows = (src.end.row - src.start.row) + 1u32
+    let src_cols = (src.end.col - src.start.col) + 1u32
+    let items: Vec<(CellCoord, str)> = []
+
+    let r = dst.start.row
+    while r <= dst.end.row {
+        let c = dst.start.col
+        while c <= dst.end.col {
+            let target = CellCoord.new(r, c)
+            if !src.contains(target) {
+                let rel_r = r.to_i64() - src.start.row.to_i64()
+                let rel_c = c.to_i64() - src.start.col.to_i64()
+                let mod_r = ((rel_r % src_rows.to_i64()) + src_rows.to_i64()) % src_rows.to_i64()
+                let mod_c = ((rel_c % src_cols.to_i64()) + src_cols.to_i64()) % src_cols.to_i64()
+                let base_r = src.start.row + mod_r.to_u32()
+                let base_c = src.start.col + mod_c.to_u32()
+                let base_coord = CellCoord.new(base_r, base_c)
+                let base_raw = wb.get_raw(sheet_idx, base_coord)
+
+                let filled: str = if base_raw.trim().starts_with("=") {
+                    let dr = (r.to_i64() - base_r.to_i64()).to_i32()
+                    let dc = (c.to_i64() - base_c.to_i64()).to_i32()
+                    shift_formula_relative(base_raw, dr, dc)
+                } else if src_rows >= 2u32 && c >= src.start.col && c <= src.end.col {
+                    // Check linear numeric trend down this column
+                    let v0 = wb.get_value(sheet_idx, CellCoord.new(src.start.row, c))
+                    let v1 = wb.get_value(sheet_idx, CellCoord.new(src.start.row + 1u32, c))
+                    match (v0, v1) {
+                        (.Number { v: a }, .Number { v: b }) => {
+                            let step = b - a
+                            format_number(a + step * rel_r.to_f64())
+                        }
+                        _ => base_raw.clone(),
+                    }
+                } else if src_cols >= 2u32 && r >= src.start.row && r <= src.end.row {
+                    // Check linear numeric trend across this row
+                    let v0 = wb.get_value(sheet_idx, CellCoord.new(r, src.start.col))
+                    let v1 = wb.get_value(sheet_idx, CellCoord.new(r, src.start.col + 1u32))
+                    match (v0, v1) {
+                        (.Number { v: a }, .Number { v: b }) => {
+                            let step = b - a
+                            format_number(a + step * rel_c.to_f64())
+                        }
+                        _ => base_raw.clone(),
+                    }
+                } else {
+                    base_raw.clone()
+                }
+
+                items.push((target, move filled))
+            }
+            c += 1u32
+        }
+        r += 1u32
+    }
+    let count = items.len().to_u32()
+    wb.set_cells_batch(sheet_idx, items.view_of())
+    count
+}
+
+@derive(Copy, Eq, Show)
+pub struct FindOptions {
+    pub match_case: bool = false
+    pub all_sheets: bool = false
+}
+
+/// Finds all cells matching `query` (in raw text or evaluated display) in row-major order.
+pub fn Workbook.find_matches(wb: Workbook, sheet_idx: u64, query: str, opts: FindOptions) -> Vec<(u64, CellCoord)> {
+    let matches: Vec<(u64, CellCoord)> = []
+    if query.is_empty() {
+        return matches
+    }
+    let needle = if opts.match_case { query.clone() } else { fold_lower_tr(query) }
+    let start_sh: u64 = if opts.all_sheets { 0u64 } else { sheet_idx }
+    let end_sh: u64 = if opts.all_sheets { wb.sheets.len() } else if sheet_idx < wb.sheets.len() { sheet_idx + 1u64 } else { 0u64 }
+
+    let si = start_sh
+    while si < end_sh {
+        let found: Vec<u64> = []
+        let keys = wb.sheets[si].cells.keys_view()
+        for packed in keys {
+            let coord = CellCoord.unpack(packed)
+            let raw = wb.get_raw(si, coord)
+            let disp = wb.get_display(si, coord)
+            let h_raw = if opts.match_case { raw } else { fold_lower_tr(raw) }
+            let h_disp = if opts.match_case { disp } else { fold_lower_tr(disp) }
+            if h_raw.contains(needle) || h_disp.contains(needle) {
+                found.push(packed)
+            }
+        }
+        found.sort()
+        for packed in found {
+            matches.push((si, CellCoord.unpack(packed)))
+        }
+        si += 1u64
+    }
+    matches
+}
+
+priv fn replace_ci(src: str, needle: str, replacement: str, match_case: bool) -> str {
+    if needle.is_empty() {
+        return src.clone()
+    }
+    if match_case {
+        return src.replace(needle, replacement)
+    }
+    let low_src = ascii_lower(src)
+    let low_needle = ascii_lower(needle)
+    let nlen = low_needle.len()
+    let out = std.bytes.Bytes.new()
+    let pos: u64 = 0u64
+    while pos < src.len() {
+        let hit = try { low_src.find_from(low_needle, pos)? } catch { std.NotFound { .. } => src.len() }
+        if hit >= src.len() {
+            out.push_str(src[pos..src.len()].clone())
+            break
+        }
+        out.push_str(src[pos..hit].clone())
+        out.push_str(replacement)
+        pos = hit + nlen
+    }
+    out.to_str() ?? src.clone()
+}
+
+/// Replaces all occurrences of `query` with `replacement` in `sheet_idx` as one Undo step.
+pub fn Workbook.replace_all(mut wb: Workbook, sheet_idx: u64, query: str, replacement: str, match_case: bool) -> u32 {
+    if sheet_idx >= wb.sheets.len() || query.is_empty() {
+        return 0u32
+    }
+    let items: Vec<(CellCoord, str)> = []
+    let keys = wb.sheets[sheet_idx].cells.keys()
+    for packed in keys {
+        let coord = CellCoord.unpack(packed)
+        let raw = wb.get_raw(sheet_idx, coord)
+        let next = replace_ci(raw, query, replacement, match_case)
+        if next != raw {
+            items.push((coord, move next))
+        }
+    }
+    let changed = items.len().to_u32()
+    if changed > 0u32 {
+        wb.set_cells_batch(sheet_idx, items.view_of())
+    }
+    changed
 }
 
 priv struct SortRow {

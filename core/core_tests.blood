@@ -185,3 +185,52 @@ test "row insert delete self cycle and error codes" {
     wb.set_cell(0u64, CellCoord.new(4u32, 1u32), "=ABS(-5)+FLOOR(3.9)+CEIL(1.1)+POWER(2,3)+COUNT(A1:A2)+COUNTA(A1:A2)")
     assert wb.get_display(0u64, CellCoord.new(4u32, 1u32)) == "22"
 }
+
+test "formula ref shifting autofill col insert delete find replace and duplicate sheet" {
+    // Relative vs absolute formula shifting
+    assert shift_formula_relative("=C2*$$D$$2+A1", 2i32, 1i32) == "=D4*$$D$$2+B3"
+
+    // Structural row insert rewrites SUM range and cross-sheet ref
+    let wb = Workbook.with_sample_data()
+    wb.insert_row(0u64, 3u32)
+    // E8 moved to E9 and SUM(E2:E6) shifted to SUM(E2:E7)
+    assert wb.get_raw(0u64, CellCoord.new(8u32, 4u32)) == "=SUM(E2:E7)"
+    // Cross-sheet ref Özet!B2 shifted from =Satışlar!E8 to =Satışlar!E9
+    assert wb.get_raw(1u64, CellCoord.new(1u32, 1u32)) == "=Satışlar!E9"
+    assert wb.get_display(1u64, CellCoord.new(1u32, 1u32)) == "189030"
+
+    // Column insert & delete
+    wb.insert_col(0u64, 1u32)
+    assert wb.get_display(0u64, CellCoord.new(1u32, 2u32)) == "İstanbul"
+    assert wb.get_raw(0u64, CellCoord.new(1u32, 5u32)) == "=D2*E2"
+    wb.delete_col(0u64, 1u32)
+    assert wb.get_display(0u64, CellCoord.new(1u32, 1u32)) == "İstanbul"
+    assert wb.get_raw(0u64, CellCoord.new(1u32, 4u32)) == "=C2*D2"
+
+    // Autofill linear numeric sequence & relative formula
+    let sh = wb.add_sheet("Oto")
+    wb.set_cell(sh, CellCoord.new(0u32, 0u32), "10")
+    wb.set_cell(sh, CellCoord.new(1u32, 0u32), "20")
+    wb.set_cell(sh, CellCoord.new(0u32, 1u32), "=A1*2")
+    let n1 = wb.autofill(sh, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(1u32, 0u32) }, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(4u32, 0u32) })
+    assert n1 == 3u32
+    assert wb.get_display(sh, CellCoord.new(2u32, 0u32)) == "30"
+    assert wb.get_display(sh, CellCoord.new(4u32, 0u32)) == "50"
+
+    let n2 = wb.autofill(sh, CellRange { start: CellCoord.new(0u32, 1u32), end: CellCoord.new(0u32, 1u32) }, CellRange { start: CellCoord.new(0u32, 1u32), end: CellCoord.new(4u32, 1u32) })
+    assert n2 == 4u32
+    assert wb.get_raw(sh, CellCoord.new(4u32, 1u32)) == "=A5*2"
+    assert wb.get_display(sh, CellCoord.new(4u32, 1u32)) == "100"
+
+    // Find & Replace + Auto-fit + Duplicate sheet
+    let matches = wb.find_matches(0u64, "istanbul", FindOptions {})
+    assert matches.len() == 1u64
+    let rep = wb.replace_all(0u64, "Normal", "Standart", false)
+    assert rep == 5u32
+    assert wb.get_display(0u64, CellCoord.new(4u32, 5u32)) == "Standart"
+
+    let w = wb.auto_fit_col(0u64, 0u32)
+    assert w >= 68.0
+    let dup = wb.duplicate_sheet(sh)
+    assert wb.get_display(dup, CellCoord.new(4u32, 1u32)) == "100"
+}

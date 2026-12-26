@@ -76,6 +76,54 @@ pub fn ascii_lower(s: str) -> str {
     out.to_str() ?? s.clone()
 }
 
+/// Turkish-aware case folding for search queries (`İ/I/ı -> i`, `Ğ/ğ`, `Ü/ü`, `Ş/ş`, `Ö/ö`, `Ç/ç`).
+pub fn fold_lower_tr(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for ch in s.chars() {
+        if ch >= 65u32 && ch <= 90u32 {
+            if ch == 73u32 {
+                // 'I' -> 'i' for forgiving Turkish search
+                out.push_byte(105u8)
+            } else {
+                out.push_byte((ch + 32u32).to_u8())
+            }
+        } else if ch == 0x0130u32 || ch == 0x0131u32 {
+            // İ / ı -> i
+            out.push_byte(105u8)
+        } else if ch == 0x00c7u32 {
+            // Ç -> ç
+            out.push_str("ç")
+        } else if ch == 0x011eu32 {
+            // Ğ -> ğ
+            out.push_str("ğ")
+        } else if ch == 0x00d6u32 {
+            // Ö -> ö
+            out.push_str("ö")
+        } else if ch == 0x015eu32 {
+            // Ş -> ş
+            out.push_str("ş")
+        } else if ch == 0x00dcu32 {
+            // Ü -> ü
+            out.push_str("ü")
+        } else if ch < 128u32 {
+            out.push_byte(ch.to_u8())
+        } else if ch < 0x800u32 {
+            out.push_byte((0xc0u32 | (ch >> 6u32)).to_u8())
+            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+        } else if ch < 0x10000u32 {
+            out.push_byte((0xe0u32 | (ch >> 12u32)).to_u8())
+            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+        } else {
+            out.push_byte((0xf0u32 | (ch >> 18u32)).to_u8())
+            out.push_byte((0x80u32 | ((ch >> 12u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+        }
+    }
+    out.to_str() ?? ascii_lower(s)
+}
+
 /// Clean human-friendly decimal formatting avoiding `-0` and float noise like `0.30000000000000004`.
 pub fn format_number(raw: f64) -> str {
     if !std.f64.is_finite(raw) {

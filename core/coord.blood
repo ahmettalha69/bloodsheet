@@ -165,13 +165,30 @@ pub fn format_range(r: CellRange) -> str {
     }
 }
 
-pub fn parse_a1(s: str) -> Option<CellCoord> {
+@derive(Copy, Eq, Show)
+pub struct ParsedA1Ref {
+    pub coord: CellCoord
+    pub abs_col: bool
+    pub abs_row: bool
+}
+
+pub fn format_a1_ref(r: ParsedA1Ref) -> str {
+    let col_p = if r.abs_col { "$$" } else { "" }
+    let row_p = if r.abs_row { "$$" } else { "" }
+    let letters = col_to_letters(r.coord.col)
+    let row_1 = r.coord.row.to_u64() + 1u64
+    "${col_p}${letters}${row_p}${row_1}"
+}
+
+pub fn parse_a1_ref(s: str) -> Option<ParsedA1Ref> {
     let n = s.len()
     if n < 2u64 {
         return .None
     }
     let i: u64 = 0u64
+    let abs_col = false
     if s.byte(i) == 36u8 {
+        abs_col = true
         i += 1u64
     }
     let col_start = i
@@ -188,7 +205,9 @@ pub fn parse_a1(s: str) -> Option<CellCoord> {
     }
     let col_str = s[col_start..i].clone()
     let .Some(col) = letters_to_col(col_str) else { return .None }
+    let abs_row = false
     if i < n && s.byte(i) == 36u8 {
+        abs_row = true
         i += 1u64
     }
     if i >= n {
@@ -212,7 +231,19 @@ pub fn parse_a1(s: str) -> Option<CellCoord> {
     if digits == 0u64 || row_acc == 0u64 {
         return .None
     }
-    .Some(CellCoord { row: (row_acc - 1u64).to_u32(), col })
+    .Some(ParsedA1Ref {
+        coord: CellCoord { row: (row_acc - 1u64).to_u32(), col },
+        abs_col,
+        abs_row,
+    })
+}
+
+pub fn parse_a1(s: str) -> Option<CellCoord> {
+    if parse_a1_ref(s) is .Some(r) {
+        .Some(r.coord)
+    } else {
+        .None
+    }
 }
 
 pub fn parse_range(s: str) -> Option<CellRange> {

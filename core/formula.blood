@@ -565,3 +565,232 @@ pub fn collect_deps(ast: FormulaAst) -> Vec<DepRef> {
     }
     deps
 }
+
+/// Shifts relative (non-`$`) A1 references in `raw` by `(row_delta, col_delta)` for Autofill / Copy-Paste.
+pub fn shift_formula_relative(raw: str, row_delta: i32, col_delta: i32) -> str {
+    if !raw.trim().starts_with("=") || (row_delta == 0i32 && col_delta == 0i32) {
+        return raw.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 8u64)
+    let n = raw.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = raw.byte(i)
+        // Skip double-quoted strings verbatim
+        if b == 34u8 {
+            out.push_byte(b)
+            i += 1u64
+            while i < n {
+                let c = raw.byte(i)
+                out.push_byte(c)
+                i += 1u64
+                if c == 34u8 {
+                    if i < n && raw.byte(i) == 34u8 {
+                        out.push_byte(34u8)
+                        i += 1u64
+                    } else {
+                        break
+                    }
+                }
+            }
+            continue
+        }
+        // Skip single-quoted sheet names verbatim
+        if b == 39u8 {
+            out.push_byte(b)
+            i += 1u64
+            while i < n {
+                let c = raw.byte(i)
+                out.push_byte(c)
+                i += 1u64
+                if c == 39u8 {
+                    if i < n && raw.byte(i) == 39u8 {
+                        out.push_byte(39u8)
+                        i += 1u64
+                    } else {
+                        break
+                    }
+                }
+            }
+            continue
+        }
+        if is_ident_start(b) {
+            let start = i
+            i += 1u64
+            while i < n && is_ident_cont(raw.byte(i)) {
+                i += 1u64
+            }
+            let tok = raw[start..i].clone()
+            let next_b: u8 = if i < n { raw.byte(i) } else { 0u8 }
+            if next_b != 40u8 && next_b != 33u8 {
+                if parse_a1_ref(tok) is .Some(r) {
+                    let nr = if r.abs_row { r.coord.row.to_i64() } else { r.coord.row.to_i64() + row_delta.to_i64() }
+                    let nc = if r.abs_col { r.coord.col.to_i64() } else { r.coord.col.to_i64() + col_delta.to_i64() }
+                    if nr < 0i64 || nr >= MAX_ROWS.to_i64() || nc < 0i64 || nc >= MAX_COLS.to_i64() {
+                        out.push_str("#REF!")
+                    } else {
+                        let shifted = ParsedA1Ref {
+                            coord: CellCoord { row: nr.to_u32(), col: nc.to_u32() },
+                            abs_col: r.abs_col,
+                            abs_row: r.abs_row,
+                        }
+                        out.push_str(format_a1_ref(shifted))
+                    }
+                    continue
+                }
+            }
+            out.push_str(tok)
+            continue
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    out.to_str() ?? raw.clone()
+}
+
+@derive(Copy, Eq, Show)
+pub struct StructuralShift {
+    pub is_row: bool
+    pub at: u32
+    pub delta: i32
+}
+
+/// Rewrites A1 references in `raw` after a structural row/col insert (`delta = +1`) or delete (`delta = -1`).
+/// Only rewrites refs targeting `target_sheet_name` (or unqualified local refs when `same_sheet` is true).
+pub fn shift_formula_structural(raw: str, same_sheet: bool, target_sheet_name: str, sh: StructuralShift) -> str {
+    if !raw.trim().starts_with("=") || sh.delta == 0i32 {
+        return raw.clone()
+    }
+    let target_lower = ascii_lower(target_sheet_name)
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 8u64)
+    let n = raw.len()
+    let i: u64 = 0u64
+    let cur_sheet_matches = same_sheet
+    let expect_sheet_ref = false
+
+    while i < n {
+        let b = raw.byte(i)
+        if b == 34u8 {
+            expect_sheet_ref = false
+            out.push_byte(b)
+            i += 1u64
+            while i < n {
+                let c = raw.byte(i)
+                out.push_byte(c)
+                i += 1u64
+                if c == 34u8 {
+                    if i < n && raw.byte(i) == 34u8 {
+                        out.push_byte(34u8)
+                        i += 1u64
+                    } else {
+                        break
+                    }
+                }
+            }
+            continue
+        }
+        if b == 39u8 {
+            let start = i
+            out.push_byte(b)
+            i += 1u64
+            let sbuf = std.bytes.Bytes.new()
+            while i < n {
+                let c = raw.byte(i)
+                out.push_byte(c)
+                i += 1u64
+                if c == 39u8 {
+                    if i < n && raw.byte(i) == 39u8 {
+                        out.push_byte(39u8)
+                        sbuf.push_byte(39u8)
+                        i += 1u64
+                    } else {
+                        break
+                    }
+                } else {
+                    sbuf.push_byte(c)
+                }
+            }
+            let _ = start
+            if i < n && raw.byte(i) == 33u8 {
+                let sname = sbuf.to_str() ?? ""
+                cur_sheet_matches = ascii_lower(sname) == target_lower
+                expect_sheet_ref = true
+            }
+            continue
+        }
+        if is_ident_start(b) {
+            let start = i
+            i += 1u64
+            while i < n && is_ident_cont(raw.byte(i)) {
+                i += 1u64
+            }
+            let tok = raw[start..i].clone()
+            let next_b: u8 = if i < n { raw.byte(i) } else { 0u8 }
+            if next_b == 33u8 {
+                // Sheet qualifier: SheetName!
+                cur_sheet_matches = ascii_lower(tok) == target_lower
+                expect_sheet_ref = true
+                out.push_str(tok)
+                continue
+            }
+            let applies = if expect_sheet_ref { cur_sheet_matches } else { same_sheet }
+            if next_b != 40u8 && applies {
+                if parse_a1_ref(tok) is .Some(r) {
+                    let row_i = r.coord.row.to_i64()
+                    let col_i = r.coord.col.to_i64()
+                    let at_i = sh.at.to_i64()
+                    let del_i = sh.delta.to_i64()
+                    let mut_row = row_i
+                    let mut_col = col_i
+                    let invalid = false
+                    if sh.is_row {
+                        if del_i > 0i64 && row_i >= at_i {
+                            mut_row = row_i + del_i
+                        } else if del_i < 0i64 {
+                            if row_i == at_i {
+                                invalid = true
+                            } else if row_i > at_i {
+                                mut_row = row_i + del_i
+                            }
+                        }
+                    } else {
+                        if del_i > 0i64 && col_i >= at_i {
+                            mut_col = col_i + del_i
+                        } else if del_i < 0i64 {
+                            if col_i == at_i {
+                                invalid = true
+                            } else if col_i > at_i {
+                                mut_col = col_i + del_i
+                            }
+                        }
+                    }
+                    if invalid || mut_row < 0i64 || mut_row >= MAX_ROWS.to_i64() || mut_col < 0i64 || mut_col >= MAX_COLS.to_i64() {
+                        out.push_str("#REF!")
+                    } else {
+                        out.push_str(format_a1_ref(ParsedA1Ref {
+                            coord: CellCoord { row: mut_row.to_u32(), col: mut_col.to_u32() },
+                            abs_col: r.abs_col,
+                            abs_row: r.abs_row,
+                        }))
+                    }
+                    // Keep `expect_sheet_ref` active across `:` for ranges like `Satışlar!E2:E6`
+                    if next_b != 58u8 {
+                        expect_sheet_ref = false
+                    }
+                    continue
+                }
+            }
+            if next_b != 58u8 {
+                expect_sheet_ref = false
+            }
+            out.push_str(tok)
+            continue
+        }
+        if b != 33u8 && b != 58u8 {
+            expect_sheet_ref = false
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    out.to_str() ?? raw.clone()
+}

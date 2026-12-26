@@ -8,7 +8,7 @@ struct State {
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     let model = AppModel.new()
-    let (vr, vc) = calc_visible_dims(width, height)
+    let (vr, vc) = calc_visible_dims(width, height, false)
     model.vis_rows = vr
     model.vis_cols = vc
     model.viewport_w = width
@@ -30,25 +30,110 @@ pub fn step_surface(
 ) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
-    // Track viewport resize, right-click context menu, and wheel scrolling
+    // Track viewport resize, right-click context menu, drag selection, autofill, col resize, and wheel scrolling
     let eff_kind = kind
     if kind == ui.engine.EV_RESIZE && a > 0i32 && b > 0i32 {
         let vw = a.to_f32() / 16.0
         let vh = b.to_f32() / 16.0
-        let (vr, vc) = calc_visible_dims(vw, vh)
+        let (vr, vc) = calc_visible_dims(vw, vh, s.model.find_open)
         s.model.vis_rows = vr
         s.model.vis_cols = vc
         s.model.viewport_w = vw
         s.model.viewport_h = vh
         s.model.context_menu = .None
+        s.model.sheet_menu = .None
     } else if kind == ui.engine.EV_DOWN && (ui.engine.button_from_mods(mods) is .Right) {
         let px = a.to_f32() / 16.0
         let py = b.to_f32() / 16.0
         s.model.open_context_menu_at(px, py)
         s.surface.win.invalidate()
         eff_kind = 0u32
+    } else if kind == ui.engine.EV_DOWN && s.model.context_menu is .None && s.model.sheet_menu is .None {
+        let px = a.to_f32() / 16.0
+        let py = b.to_f32() / 16.0
+        if hit_col_border(s.model, px, py) is .Some(col) {
+            // Double-click within 380 ms auto-fits column width; drag resizes interactively
+            if s.model.last_col_border_col == col && now_ns >= s.model.last_col_border_ns && (now_ns - s.model.last_col_border_ns) < 380_000_000u64 {
+                let w = s.model.wb.auto_fit_col(s.model.wb.active_sheet, col)
+                let col_lbl = core.col_to_letters(col)
+                s.model.status_msg = "${col_lbl} genişliği sığdırıldı (${w.to_u32()} px)"
+                s.model.last_col_border_ns = 0u64
+                s.model.drag = .None
+            } else {
+                let cur_w = s.model.wb.get_col_width(s.model.wb.active_sheet, col)
+                s.model.last_col_border_col = col
+                s.model.last_col_border_ns = now_ns
+                s.model.drag = .ResizeCol { col, start_x: px, start_w: cur_w }
+            }
+            s.surface.win.invalidate()
+            eff_kind = 0u32
+        } else if hit_autofill_handle(s.model, px, py) {
+            let src = s.model.selection_range()
+            s.model.drag = .Autofill { src, dst: src }
+            s.surface.win.invalidate()
+            eff_kind = 0u32
+        } else if hit_cell_at(s.model, px, py) is .Some(coord) {
+            let shift_held = (mods & 2u32) != 0u32
+            move_active(mut s.model, coord.row, coord.col, shift_held)
+            s.model.drag = .SelectRange
+            s.surface.win.invalidate()
+            eff_kind = 0u32
+        }
+    } else if kind == ui.engine.EV_MOVE {
+        let px = a.to_f32() / 16.0
+        let py = b.to_f32() / 16.0
+        match s.model.drag {
+            .SelectRange => {
+                if hit_cell_at(s.model, px, py) is .Some(coord) {
+                    if coord != s.model.active {
+                        s.model.active = coord
+                        s.surface.win.invalidate()
+                    }
+                }
+            }
+            .Autofill { src, dst } => {
+                if hit_cell_at(s.model, px, py) is .Some(coord) {
+                    let nr0 = if coord.row < src.start.row { coord.row } else { src.start.row }
+                    let nr1 = if coord.row > src.end.row { coord.row } else { src.end.row }
+                    let nc0 = if coord.col < src.start.col { coord.col } else { src.start.col }
+                    let nc1 = if coord.col > src.end.col { coord.col } else { src.end.col }
+                    let next_dst = core.CellRange {
+                        start: core.CellCoord.new(nr0, nc0),
+                        end: core.CellCoord.new(nr1, nc1),
+                    }
+                    if next_dst != dst {
+                        s.model.drag = .Autofill { src, dst: next_dst }
+                        s.surface.win.invalidate()
+                    }
+                }
+            }
+            .ResizeCol { col, start_x, start_w } => {
+                let next_w = start_w + (px - start_x)
+                s.model.wb.set_col_width(s.model.wb.active_sheet, col, next_w)
+                s.surface.win.invalidate()
+            }
+            .None => (),
+        }
+    } else if kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR {
+        match s.model.drag {
+            .Autofill { src, dst } => {
+                s.model.drag = .None
+                if dst != src {
+                    let n = s.model.wb.autofill(s.model.wb.active_sheet, src, dst)
+                    s.model.anchor = dst.start
+                    s.model.active = dst.end
+                    sync_formula_from_active(mut s.model)
+                    s.model.status_msg = "Otomatik dolduruldu (${n} hücre)"
+                }
+                s.surface.win.invalidate()
+            }
+            .SelectRange | .ResizeCol { .. } => {
+                s.model.drag = .None
+                s.surface.win.invalidate()
+            }
+            .None => (),
+        }
     } else if kind == ui.engine.EV_SCROLL {
-        // EV_SCROLL uses content-motion sign (+b content down => viewport up => row decreases)
         let dy_rows: i32 = if b < -120i32 { 3i32 } else if b < 0i32 { 1i32 } else if b > 120i32 { -3i32 } else if b > 0i32 { -1i32 } else { 0i32 }
         let dx_cols: i32 = if a < -120i32 { 2i32 } else if a < 0i32 { 1i32 } else if a > 120i32 { -2i32 } else if a > 0i32 { -1i32 } else { 0i32 }
         if dy_rows != 0i32 || dx_cols != 0i32 {
@@ -57,6 +142,7 @@ pub fn step_surface(
             s.model.scroll_row = if next_r < 0i64 { 0u32 } else if next_r >= core.MAX_ROWS.to_i64() { core.MAX_ROWS - 1u32 } else { next_r.to_u32() }
             s.model.scroll_col = if next_c < 0i64 { 0u32 } else if next_c >= core.MAX_COLS.to_i64() { core.MAX_COLS - 1u32 } else { next_c.to_u32() }
             s.model.context_menu = .None
+            s.model.sheet_menu = .None
             s.surface.win.invalidate()
         }
     }
@@ -282,4 +368,20 @@ pub fn sheet_is_dark_theme(handle: u64) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 1u32 }
     defer { std.hot.box_put<State>(handle, move s) }
     if s.model.dark_theme { 1u32 } else { 0u32 }
+}
+
+@export("sheet_begin_type")
+pub fn sheet_begin_type(handle: u64, data: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let ok = s.model.begin_type_host(data)
+    s.surface.win.invalidate()
+    ok
+}
+
+@export("sheet_edit_rev")
+pub fn sheet_edit_rev(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.wb.edit_rev.to_u32()
 }
