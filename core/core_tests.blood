@@ -817,3 +817,48 @@ test "ie audit p0 fixes turkish decimals sql precedence orderby having distinct 
     assert prof.std_dev > 10.0
     assert prof.q1 <= prof.median_v && prof.median_v <= prof.q3
 }
+
+test "phase e1 whatif leaf drivers tornado sensitivity and local monte carlo" {
+    let wb = Workbook.with_sample_data()
+    let e8 = CellCoord.new(7u32, 4u32) // =SUM(E2:E6) = 189030
+
+    // 1. Auto-pick default KPI target when active cell is A1
+    let picked = wb.pick_default_whatif_target(0u64, CellCoord.new(0u32, 0u32))
+    assert picked == .Some(e8)
+
+    // 2. Recursive leaf driver discovery across E2:E6 -> C2:C6 & D2:D6
+    let drivers = wb.find_leaf_drivers(0u64, e8, 20u64)
+    assert drivers.len() == 10u64
+
+    // 3. Automatic Tornado Sensitivity Analysis (±10%) — highest revenue item (4K Monitör = 67.200) must be #1!
+    let undo_before = wb.undo_stack.len()
+    let torn = wb.run_tornado(0u64, e8, 10.0, 6u64)
+    assert torn.bars.len() == 6u64
+    assert std.f64.abs(torn.base_output - 189030.0) < 0.01
+    // Top driver swing for 4K Monitör (±10% of 67,200 = ±6,720 => swing = 13,440)
+    assert std.f64.abs(torn.bars[0u64].swing - 13440.0) < 0.1
+    assert wb.undo_stack.len() == undo_before
+    // Values restored intact
+    assert wb.get_display(0u64, e8) == "189030"
+
+    // 4. Local Monte Carlo Simulation (60 trials in VM for fast test, 500 in Wasm)
+    let top4: Vec<WhatIfDriver> = []
+    let i: u64 = 0u64
+    while i < 4u64 && i < drivers.len() {
+        top4.push(WhatIfDriver {
+            sheet_idx: drivers[i].sheet_idx,
+            coord: drivers[i].coord,
+            label: drivers[i].label.clone(),
+            orig_raw: drivers[i].orig_raw.clone(),
+            base_val: drivers[i].base_val,
+            delta_pct: 0i32,
+        })
+        i += 1u64
+    }
+    let mc = wb.run_monte_carlo(0u64, e8, top4.view_of(), 15.0, 60u32)
+    assert mc.trials == 60u32
+    assert mc.min_v <= mc.p10 && mc.p10 <= mc.p50 && mc.p50 <= mc.p90 && mc.p90 <= mc.max_v
+    assert mc.p90 > mc.p10
+    assert wb.get_display(0u64, e8) == "189030"
+    assert wb.undo_stack.len() == undo_before
+}

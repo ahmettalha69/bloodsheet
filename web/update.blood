@@ -298,6 +298,13 @@ pub fn hit_floating_overlay(s: AppModel, x: f32, y: f32) -> bool {
             }
         }
     }
+    if s.whatif_open {
+        let wx = if s.viewport_w > WHATIF_CARD_W + 16.0 { s.viewport_w - WHATIF_CARD_W - 12.0 } else { 12.0 }
+        let wy = s.grid_top_y() + 8.0
+        if x >= wx && x <= wx + WHATIF_CARD_W && y >= wy && y <= wy + WHATIF_CARD_H {
+            return true
+        }
+    }
     if s.profile_open {
         let pw: f32 = 340.0
         let px = if s.viewport_w > pw + 16.0 { s.viewport_w - pw - 12.0 } else { 12.0 }
@@ -1818,7 +1825,111 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .ToggleProfile => {
             close_all_popovers(mut s)
             s.profile_open = !s.profile_open
+            if s.profile_open && s.whatif_open {
+                whatif_revert_preview(mut s)
+                s.whatif_open = false
+            }
             s.status_msg = if s.profile_open { "Canlı sütun veri profili açıldı" } else { "Sütun profili kapatıldı" }
+        }
+        .ToggleWhatIf => {
+            close_all_popovers(mut s)
+            if s.whatif_open {
+                whatif_revert_preview(mut s)
+                s.whatif_open = false
+                s.status_msg = "Ya Öyle Olsaydı paneli kapatıldı"
+            } else {
+                s.profile_open = false
+                s.chart_open = false
+                whatif_init_for_active(mut s)
+                s.whatif_open = true
+            }
+        }
+        .RetargetWhatIf => {
+            if s.whatif_open {
+                whatif_revert_preview(mut s)
+                whatif_init_for_active(mut s)
+            }
+        }
+        .SetWhatIfTab { tab } => {
+            if tab is .Tornado {
+                whatif_revert_preview(mut s)
+                s.whatif_tornado = s.wb.run_tornado(s.whatif_sheet, s.whatif_target, s.whatif_shock.to_f64(), 6u64)
+            } else if tab is .MonteCarlo {
+                whatif_revert_preview(mut s)
+                if s.whatif_mc.trials == 0u32 && s.whatif_drivers.len() > 0u64 {
+                    s.whatif_mc = s.wb.run_monte_carlo(s.whatif_sheet, s.whatif_target, s.whatif_drivers.view_of(), s.whatif_mc_spread.to_f64(), 500u32)
+                }
+            }
+            s.whatif_tab = tab
+        }
+        .SetWhatIfDriverDelta { idx, delta_pct } => {
+            if idx < s.whatif_drivers.len() {
+                let clamped = if delta_pct < -50i32 { -50i32 } else if delta_pct > 50i32 { 50i32 } else { delta_pct }
+                s.whatif_drivers[idx].delta_pct = clamped
+                let drv = s.whatif_drivers[idx]
+                let new_v = drv.base_val * (1.0 + clamped.to_f64() / 100.0)
+                s.wb.set_cell(drv.sheet_idx, drv.coord, if clamped == 0i32 { drv.orig_raw.clone() } else { core.format_number(new_v) })
+                whatif_trim_undo_to_base(mut s)
+                sync_formula_from_active(mut s)
+            }
+        }
+        .NudgeWhatIfDriver { idx, step } => {
+            if idx < s.whatif_drivers.len() {
+                let next = s.whatif_drivers[idx].delta_pct + step
+                let clamped = if next < -50i32 { -50i32 } else if next > 50i32 { 50i32 } else { next }
+                s.whatif_drivers[idx].delta_pct = clamped
+                let drv = s.whatif_drivers[idx]
+                let new_v = drv.base_val * (1.0 + clamped.to_f64() / 100.0)
+                s.wb.set_cell(drv.sheet_idx, drv.coord, if clamped == 0i32 { drv.orig_raw.clone() } else { core.format_number(new_v) })
+                whatif_trim_undo_to_base(mut s)
+                sync_formula_from_active(mut s)
+            }
+        }
+        .ResetWhatIf => {
+            whatif_revert_preview(mut s)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Ya Öyle Olsaydı değerleri sıfırlandı"
+        }
+        .ApplyWhatIf => {
+            // Re-apply non-zero deltas as clean Undo entries, then refresh base snapshot
+            let changed: u32 = 0u32
+            let i: u64 = 0u64
+            while i < s.whatif_drivers.len() {
+                if s.whatif_drivers[i].delta_pct != 0i32 {
+                    let drv = s.whatif_drivers[i]
+                    let new_v = drv.base_val * (1.0 + drv.delta_pct.to_f64() / 100.0)
+                    let new_raw = core.format_number(new_v)
+                    // Revert silently first so Undo captures original -> new_raw
+                    s.wb.set_cell(drv.sheet_idx, drv.coord, drv.orig_raw.clone())
+                    whatif_trim_undo_to_base(mut s)
+                    s.wb.set_cell(drv.sheet_idx, drv.coord, new_raw.clone())
+                    s.whatif_undo_base = s.wb.undo_stack.len()
+                    s.whatif_drivers[i].base_val = new_v
+                    s.whatif_drivers[i].orig_raw = new_raw
+                    s.whatif_drivers[i].delta_pct = 0i32
+                    changed += 1u32
+                }
+                i += 1u64
+            }
+            s.whatif_base_out = match s.wb.get_value(s.whatif_sheet, s.whatif_target) {
+                .Number { v } => v,
+                _ => s.whatif_base_out,
+            }
+            s.whatif_tornado = s.wb.run_tornado(s.whatif_sheet, s.whatif_target, s.whatif_shock.to_f64(), 6u64)
+            sync_formula_from_active(mut s)
+            s.status_msg = if changed > 0u32 { "Ya Öyle Olsaydı: ${changed} girdi tabloya uygulandı (Ctrl+Z ile geri alınabilir)" } else { "Uygulanacak değişiklik yok" }
+        }
+        .SetTornadoShock { pct } => {
+            s.whatif_shock = pct
+            whatif_revert_preview(mut s)
+            s.whatif_tornado = s.wb.run_tornado(s.whatif_sheet, s.whatif_target, pct.to_f64(), 6u64)
+            s.status_msg = "Kasırga duyarlılık analizi (±%${pct}) güncellendi"
+        }
+        .RunMonteCarlo { spread_pct } => {
+            s.whatif_mc_spread = spread_pct
+            whatif_revert_preview(mut s)
+            s.whatif_mc = s.wb.run_monte_carlo(s.whatif_sheet, s.whatif_target, s.whatif_drivers.view_of(), spread_pct.to_f64(), 500u32)
+            s.status_msg = "Monte Carlo tamamlandı (${s.whatif_mc.trials} yerel tur · ±%${spread_pct})"
         }
         .ToggleTrace => {
             s.trace_active = !s.trace_active
@@ -1881,6 +1992,59 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         cmds.focus(formula_input_id())
     }
     move cmds
+}
+
+priv fn whatif_trim_undo_to_base(mut s: AppModel) {
+    while s.wb.undo_stack.len() > s.whatif_undo_base {
+        match try s.wb.undo_stack.pop() {
+            .Ok(_) => (),
+            .Err(_) => break,
+        }
+    }
+}
+
+priv fn whatif_revert_preview(mut s: AppModel) {
+    let i: u64 = 0u64
+    while i < s.whatif_drivers.len() {
+        if s.whatif_drivers[i].delta_pct != 0i32 {
+            s.wb.set_cell(s.whatif_drivers[i].sheet_idx, s.whatif_drivers[i].coord, s.whatif_drivers[i].orig_raw.clone())
+            s.whatif_drivers[i].delta_pct = 0i32
+        }
+        i += 1u64
+    }
+    whatif_trim_undo_to_base(mut s)
+}
+
+priv fn whatif_init_for_active(mut s: AppModel) {
+    let sh = s.wb.active_sheet
+    let tgt = s.wb.pick_default_whatif_target(sh, s.active) ?? s.active
+    s.whatif_sheet = sh
+    s.whatif_target = tgt
+    s.whatif_target_label = s.wb.describe_cell_label(sh, tgt, sh)
+    s.whatif_base_out = match s.wb.get_value(sh, tgt) {
+        .Number { v } => v,
+        _ => 0.0,
+    }
+    s.whatif_undo_base = s.wb.undo_stack.len()
+    s.whatif_tornado = s.wb.run_tornado(sh, tgt, s.whatif_shock.to_f64(), 6u64)
+    s.whatif_drivers.clear()
+    // Populate live sliders in Tornado impact order (most influential drivers first!)
+    for b in s.whatif_tornado.bars {
+        if s.whatif_drivers.len() >= 5u64 { break }
+        s.whatif_drivers.push(core.WhatIfDriver {
+            sheet_idx: b.sheet_idx,
+            coord: b.coord,
+            label: b.label.clone(),
+            orig_raw: s.wb.get_raw(b.sheet_idx, b.coord),
+            base_val: b.base_input,
+            delta_pct: 0i32,
+        })
+    }
+    if s.whatif_drivers.len() == 0u64 {
+        s.whatif_drivers = s.wb.find_leaf_drivers(sh, tgt, 5u64)
+    }
+    s.whatif_mc = core.MonteCarloReport {}
+    s.status_msg = "Ya Öyle Olsaydı hazır · Hedef: ${core.format_a1(tgt)} (${s.whatif_drivers.len()} etken bulundu)"
 }
 
 /// Parses either `A1` (on `default_sheet`) or `SheetName!A1` / `'Sheet Name'!A1` for cross-sheet Goal Seek.

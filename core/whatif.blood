@@ -1,0 +1,409 @@
+namespace core
+
+/// A leaf numeric input cell discovered via recursive dependency traversal (`DepGraph`).
+pub struct WhatIfDriver {
+    pub sheet_idx: u64 = 0u64
+    pub coord: CellCoord = CellCoord { row: 0u32, col: 0u32 }
+    pub label: str = ""
+    pub orig_raw: str = ""
+    pub base_val: f64 = 0.0
+    pub delta_pct: i32 = 0i32
+}
+
+/// One sensitivity row for a Tornado chart (`base_val` shocked by `-shock_pct` and `+shock_pct`).
+pub struct TornadoBar {
+    pub sheet_idx: u64 = 0u64
+    pub coord: CellCoord = CellCoord { row: 0u32, col: 0u32 }
+    pub label: str = ""
+    pub base_input: f64 = 0.0
+    pub low_output: f64 = 0.0
+    pub high_output: f64 = 0.0
+    pub swing: f64 = 0.0
+}
+
+pub struct TornadoReport {
+    pub target_sheet: u64 = 0u64
+    pub target_coord: CellCoord = CellCoord { row: 0u32, col: 0u32 }
+    pub target_label: str = ""
+    pub base_output: f64 = 0.0
+    pub shock_pct: f64 = 10.0
+    pub bars: Vec<TornadoBar> = []
+}
+
+pub struct MonteCarloReport {
+    pub trials: u32 = 0u32
+    pub spread_pct: f64 = 15.0
+    pub base_output: f64 = 0.0
+    pub min_v: f64 = 0.0
+    pub p10: f64 = 0.0
+    pub p50: f64 = 0.0
+    pub mean_v: f64 = 0.0
+    pub p90: f64 = 0.0
+    pub max_v: f64 = 0.0
+    pub prob_above_base: f64 = 0.0
+    pub bins: [u32; 8] = [0u32; 8]
+}
+
+priv fn whatif_trim_undo(mut wb: Workbook, target_len: u64) {
+    while wb.undo_stack.len() > target_len {
+        match try wb.undo_stack.pop() {
+            .Ok(_) => (),
+            .Err(_) => break,
+        }
+    }
+}
+
+/// Builds a concise human-readable label for a cell (e.g. `4K Monitör · Adet` or `NakitAkisi!D2`).
+pub fn Workbook.describe_cell_label(wb: Workbook, sheet_idx: u64, coord: CellCoord, active_sheet: u64) -> str {
+    let ref_s = format_a1(coord)
+    if sheet_idx >= wb.sheets.len() {
+        return ref_s
+    }
+    let col_h = if coord.row > 0u32 { wb.get_display(sheet_idx, CellCoord.new(0u32, coord.col)).trim() } else { "" }
+    let row_h = if coord.col > 0u32 { wb.get_display(sheet_idx, CellCoord.new(coord.row, 0u32)).trim() } else { "" }
+    let sh_prefix = if sheet_idx != active_sheet { "${wb.sheets[sheet_idx].name}!" } else { "" }
+    if !row_h.is_empty() && !col_h.is_empty() {
+        "${sh_prefix}${row_h} · ${col_h}"
+    } else if !row_h.is_empty() {
+        "${sh_prefix}${row_h} (${ref_s})"
+    } else if !col_h.is_empty() {
+        "${sh_prefix}${col_h} (${ref_s})"
+    } else {
+        "${sh_prefix}${ref_s}"
+    }
+}
+
+/// Picks the best default KPI target formula cell on `sheet_idx` when the active cell is not a numeric formula
+/// (e.g. on `Satışlar` selects `E8` `=SUM(E2:E6)` automatically).
+pub fn Workbook.pick_default_whatif_target(wb: Workbook, sheet_idx: u64, active: CellCoord) -> Option<CellCoord> {
+    if sheet_idx >= wb.sheets.len() {
+        return .None
+    }
+    // If active cell itself is a numeric formula with dependencies, use it immediately
+    let act_raw = wb.get_raw(sheet_idx, active).trim()
+    if act_raw.starts_with("=") && wb.get_value(sheet_idx, active) is .Number { .. } {
+        let key = pack_sheet_cell(sheet_idx.to_u32(), active)
+        if wb.graph.deps.get_view(key) is .Some(d) && d.len() > 0u64 {
+            return .Some(active)
+        }
+    }
+    // Otherwise scan for the formula cell with the largest transitive/direct dependency fan-in (usually Grand Total / NPV / OEE)
+    let best_coord: Option<CellCoord> = .None
+    let best_score: u64 = 0u64
+    let (mr, mc) = wb.sheet_bounds(sheet_idx)
+    let r: u32 = 0u32
+    while r < mr && r < 200u32 {
+        let c: u32 = 0u32
+        while c < mc && c < 40u32 {
+            let coord = CellCoord.new(r, c)
+            let raw = wb.get_raw(sheet_idx, coord).trim()
+            if raw.starts_with("=") && wb.get_value(sheet_idx, coord) is .Number { .. } {
+                let key = pack_sheet_cell(sheet_idx.to_u32(), coord)
+                let dep_cnt: u64 = if wb.graph.deps.get_view(key) is .Some(d) { d.len() } else { 0u64 }
+                if dep_cnt > 0u64 {
+                    // Prefer primary Total / SUM / NPV KPI cells over Min/Max/Avg footer rows
+                    let r_lbl = fold_lower_tr(wb.get_display(sheet_idx, CellCoord.new(r, 0u32)).trim())
+                    let raw_up = ascii_upper(raw)
+                    let tot_bonus: u64 = if r_lbl.starts_with("toplam") || r_lbl.starts_with("genel toplam") || r_lbl.starts_with("total") || raw_up.starts_with("=SUM(") || raw_up.starts_with("=TOPLA(") || raw_up.starts_with("=NPV(") {
+                        200u64
+                    } else if is_summary_row(wb, sheet_idx, r, mc) {
+                        80u64
+                    } else {
+                        0u64
+                    }
+                    let score = dep_cnt * 10u64 + tot_bonus + c.to_u64()
+                    if score > best_score {
+                        best_score = score
+                        best_coord = .Some(coord)
+                    }
+                }
+            }
+            c += 1u32
+        }
+        r += 1u32
+    }
+    best_coord
+}
+
+/// Recursively traverses `DepGraph` across all sheets from `(target_sheet, target_coord)`
+/// to discover leaf numeric input cells that drive the target KPI formula.
+pub fn Workbook.find_leaf_drivers(
+    wb: Workbook,
+    target_sheet: u64,
+    target_coord: CellCoord,
+    max_drivers: u64,
+) -> Vec<WhatIfDriver> {
+    let out: Vec<WhatIfDriver> = []
+    if target_sheet >= wb.sheets.len() || max_drivers == 0u64 {
+        return out
+    }
+    let visited: std.SecureMap<u64, bool> = std.SecureMap.with_key<u64, bool>(make_sip_key(0x7a11u64))
+    let queue: Vec<u64> = []
+    let start_key = pack_sheet_cell(target_sheet.to_u32(), target_coord)
+    visited.insert(start_key, true)
+    queue.push(start_key)
+
+    let head: u64 = 0u64
+    while head < queue.len() && out.len() < max_drivers && head < 512u64 {
+        let cur = queue[head]
+        head += 1u64
+        if wb.graph.deps.get_view(cur) is .Some(deps) {
+            for dk in deps.view_of() {
+                if visited.get_cloned(dk) is .Some(_) {
+                    continue
+                }
+                visited.insert(dk, true)
+                let d_sh = unpack_sheet_idx(dk).to_u64()
+                let d_coord = unpack_sheet_coord(dk)
+                if d_sh >= wb.sheets.len() {
+                    continue
+                }
+                let raw = wb.get_raw(d_sh, d_coord)
+                let trimmed = raw.trim()
+                if trimmed.starts_with("=") {
+                    queue.push(dk)
+                } else if wb.get_value(d_sh, d_coord) is .Number { v } {
+                    if std.f64.is_finite(v) && std.f64.abs(v) > 1e-12 {
+                        let lbl = wb.describe_cell_label(d_sh, d_coord, target_sheet)
+                        out.push(WhatIfDriver {
+                            sheet_idx: d_sh,
+                            coord: d_coord,
+                            label: lbl,
+                            orig_raw: raw,
+                            base_val: v,
+                            delta_pct: 0i32,
+                        })
+                        if out.len() >= max_drivers {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Runs an automatic one-click Tornado Sensitivity Analysis across all discovered leaf drivers
+/// (same-sheet and cross-sheet), probing each input at `±shock_pct` and sorting descending by swing.
+/// Never pollutes undo history and restores every cell to its exact original raw string.
+pub fn Workbook.run_tornado(
+    mut wb: Workbook,
+    target_sheet: u64,
+    target_coord: CellCoord,
+    shock_pct: f64,
+    max_bars: u64,
+) -> TornadoReport {
+    let report = TornadoReport { target_sheet, target_coord, shock_pct }
+    if target_sheet >= wb.sheets.len() {
+        return report
+    }
+    report.target_label = wb.describe_cell_label(target_sheet, target_coord, target_sheet)
+    let base_out: f64 = match wb.get_value(target_sheet, target_coord) {
+        .Number { v } => if std.f64.is_finite(v) { v } else { return report },
+        _ => return report,
+    }
+    report.base_output = base_out
+
+    let drivers = wb.find_leaf_drivers(target_sheet, target_coord, 24u64)
+    if drivers.len() == 0u64 {
+        return report
+    }
+
+    let undo_len = wb.undo_stack.len()
+    let frac = shock_pct / 100.0
+    let bars: Vec<TornadoBar> = []
+
+    for drv in drivers {
+        let lo_in = drv.base_val * (1.0 - frac)
+        let hi_in = drv.base_val * (1.0 + frac)
+
+        wb.set_cell(drv.sheet_idx, drv.coord, format_number(lo_in))
+        let lo_out: f64 = match wb.get_value(target_sheet, target_coord) {
+            .Number { v } => if std.f64.is_finite(v) { v } else { base_out },
+            _ => base_out,
+        }
+
+        wb.set_cell(drv.sheet_idx, drv.coord, format_number(hi_in))
+        let hi_out: f64 = match wb.get_value(target_sheet, target_coord) {
+            .Number { v } => if std.f64.is_finite(v) { v } else { base_out },
+            _ => base_out,
+        }
+
+        // Restore exact original raw value silently
+        wb.set_cell(drv.sheet_idx, drv.coord, drv.orig_raw)
+        whatif_trim_undo(mut wb, undo_len)
+
+        let swing = std.f64.abs(hi_out - lo_out)
+        if swing > 1e-9 {
+            bars.push(TornadoBar {
+                sheet_idx: drv.sheet_idx,
+                coord: drv.coord,
+                label: drv.label.clone(),
+                base_input: drv.base_val,
+                low_output: lo_out,
+                high_output: hi_out,
+                swing,
+            })
+        }
+    }
+
+    // Insertion sort descending by swing (widest impact bar on top -> Tornado shape)
+    let i: u64 = 1u64
+    while i < bars.len() {
+        let j = i
+        while j > 0u64 && bars[j - 1u64].swing < bars[j].swing {
+            let tmp = TornadoBar {
+                sheet_idx: bars[j - 1u64].sheet_idx,
+                coord: bars[j - 1u64].coord,
+                label: bars[j - 1u64].label.clone(),
+                base_input: bars[j - 1u64].base_input,
+                low_output: bars[j - 1u64].low_output,
+                high_output: bars[j - 1u64].high_output,
+                swing: bars[j - 1u64].swing,
+            }
+            let cur = TornadoBar {
+                sheet_idx: bars[j].sheet_idx,
+                coord: bars[j].coord,
+                label: bars[j].label.clone(),
+                base_input: bars[j].base_input,
+                low_output: bars[j].low_output,
+                high_output: bars[j].high_output,
+                swing: bars[j].swing,
+            }
+            bars[j - 1u64] = move cur
+            bars[j] = move tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+
+    let k: u64 = 0u64
+    while k < bars.len() && k < max_bars {
+        report.bars.push(TornadoBar {
+            sheet_idx: bars[k].sheet_idx,
+            coord: bars[k].coord,
+            label: bars[k].label.clone(),
+            base_input: bars[k].base_input,
+            low_output: bars[k].low_output,
+            high_output: bars[k].high_output,
+            swing: bars[k].swing,
+        })
+        k += 1u64
+    }
+    report
+}
+
+priv fn xorshift64(state: u64) -> u64 {
+    let x = state ^ (state << 13u64)
+    let y = x ^ (x >> 7u64)
+    y ^ (y << 17u64)
+}
+
+/// Pure-Blood deterministic local Monte Carlo risk simulation (`caps: []`, zero external deps).
+/// Samples every active driver symmetrically (`triangular(-spread, 0, +spread)`) across `trials` runs,
+/// restoring all inputs cleanly without polluting Undo, and computes P10/P50/P90 + probability histogram.
+pub fn Workbook.run_monte_carlo(
+    mut wb: Workbook,
+    target_sheet: u64,
+    target_coord: CellCoord,
+    drivers: [WhatIfDriver],
+    spread_pct: f64,
+    trials: u32,
+) -> MonteCarloReport {
+    let rep = MonteCarloReport { spread_pct }
+    if target_sheet >= wb.sheets.len() || drivers.len() == 0u64 || trials == 0u32 {
+        return rep
+    }
+    let base_out: f64 = match wb.get_value(target_sheet, target_coord) {
+        .Number { v } => if std.f64.is_finite(v) { v } else { return rep },
+        _ => return rep,
+    }
+    rep.base_output = base_out
+
+    let undo_len = wb.undo_stack.len()
+    let capped_trials = if trials > 1000u32 { 1000u32 } else { trials }
+    let frac = spread_pct / 100.0
+    let rng: u64 = 0x9e37_79b9_7f4a_7c15u64 ^ (target_coord.pack() + 17u64)
+
+    let samples: Vec<f64> = []
+    let sum_v: f64 = 0.0
+    let above_cnt: u32 = 0u32
+
+    let t: u32 = 0u32
+    while t < capped_trials {
+        let di: u64 = 0u64
+        while di < drivers.len() {
+            // Sum of 2 uniform [0,1) minus 1 => symmetric triangular distribution in [-1, +1]
+            rng = xorshift64(rng)
+            let u1 = (rng & 0xffff_ffffu64).to_f64() / 4294967296.0
+            rng = xorshift64(rng)
+            let u2 = (rng & 0xffff_ffffu64).to_f64() / 4294967296.0
+            let tri = (u1 + u2) - 1.0
+            let sampled = drivers[di].base_val * (1.0 + tri * frac)
+            wb.set_cell(drivers[di].sheet_idx, drivers[di].coord, format_number(sampled))
+            di += 1u64
+        }
+        if wb.get_value(target_sheet, target_coord) is .Number { v } {
+            if std.f64.is_finite(v) {
+                samples.push(v)
+                sum_v += v
+                if v >= base_out {
+                    above_cnt += 1u32
+                }
+            }
+        }
+        whatif_trim_undo(mut wb, undo_len)
+        t += 1u32
+    }
+
+    // Restore every driver to its exact original raw text
+    let ri: u64 = 0u64
+    while ri < drivers.len() {
+        wb.set_cell(drivers[ri].sheet_idx, drivers[ri].coord, drivers[ri].orig_raw.clone())
+        ri += 1u64
+    }
+    whatif_trim_undo(mut wb, undo_len)
+
+    let n = samples.len()
+    if n == 0u64 {
+        return rep
+    }
+    // Sort samples ascending (insertion sort is fast for <= 1000 items; or simple shell sort for O(n^1.3))
+    let gap: u64 = n / 2u64
+    while gap > 0u64 {
+        let i = gap
+        while i < n {
+            let tmp = samples[i]
+            let j = i
+            while j >= gap && samples[j - gap] > tmp {
+                samples[j] = samples[j - gap]
+                j -= gap
+            }
+            samples[j] = tmp
+            i += 1u64
+        }
+        gap /= 2u64
+    }
+
+    rep.trials = n.to_u32()
+    rep.min_v = samples[0u64]
+    rep.max_v = samples[n - 1u64]
+    rep.p10 = samples[(n * 10u64) / 100u64]
+    rep.p50 = samples[n / 2u64]
+    rep.p90 = samples[(n * 90u64) / 100u64]
+    rep.mean_v = sum_v / n.to_f64()
+    rep.prob_above_base = (above_cnt.to_f64() * 100.0) / n.to_f64()
+
+    let span = rep.max_v - rep.min_v
+    for v in samples {
+        let bi: u64 = if span <= 1e-12 {
+            3u64
+        } else {
+            let raw = std.f64.floor(((v - rep.min_v) / span) * 8.0).to_i64()
+            if raw < 0i64 { 0u64 } else if raw > 7i64 { 7u64 } else { raw.to_u64() }
+        }
+        rep.bins[bi] = rep.bins[bi] + 1u32
+    }
+    rep
+}

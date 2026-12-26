@@ -223,6 +223,15 @@ pub enum Msg {
     GoalChangeCellChange { change: ui.FieldChange },
     RunGoalSeek,
     ToggleProfile,
+    ToggleWhatIf,
+    SetWhatIfTab { tab: WhatIfTab },
+    SetWhatIfDriverDelta { idx: u64, delta_pct: i32 },
+    NudgeWhatIfDriver { idx: u64, step: i32 },
+    ApplyWhatIf,
+    ResetWhatIf,
+    RetargetWhatIf,
+    SetTornadoShock { pct: u32 },
+    RunMonteCarlo { spread_pct: u32 },
     ToggleTrace,
     TakeSnapshot,
     ToggleDiff,
@@ -286,6 +295,18 @@ pub struct AppModel {
     pub goal_value_field: ui.TextField = ui.TextField {}
     pub goal_change_field: ui.TextField = ui.TextField {}
     pub profile_open: bool = false
+    pub whatif_open: bool = false
+    pub whatif_tab: WhatIfTab = .Sliders
+    pub whatif_sheet: u64 = 0u64
+    pub whatif_target: core.CellCoord = core.CellCoord { row: 7u32, col: 4u32 }
+    pub whatif_target_label: str = ""
+    pub whatif_base_out: f64 = 0.0
+    pub whatif_undo_base: u64 = 0u64
+    pub whatif_drivers: Vec<core.WhatIfDriver> = []
+    pub whatif_shock: u32 = 10u32
+    pub whatif_tornado: core.TornadoReport = core.TornadoReport {}
+    pub whatif_mc_spread: u32 = 15u32
+    pub whatif_mc: core.MonteCarloReport = core.MonteCarloReport {}
     pub trace_active: bool = false
     pub snapshot: Option<core.SheetSnapshot> = .None
     pub diff_active: bool = false

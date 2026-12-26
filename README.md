@@ -27,7 +27,8 @@
   - Sanallaştırılmış ızgara (10.000+ satırda sabit düğüm), eksiksiz Undo/Redo, değişken satır yükseklikleri & sütun genişlikleri, dikey + yatay birleştirme, `Kaydır` (Wrap Text), manuel satır/sütun gizle-göster ve çoklu sütun sıralama
 - **İleri Analiz, Denetim, Sürüm Farkı & Saf Blood Grafikler:**
   - **Koşullu Biçimlendirme Yöneticisi:** Aktif sayfa kurallarını listeleme, silme ve hızlı ekleme (**Veri Çubuğu**, **Isı Haritası**, **Simge Kümesi `▲●▼`**, **Yinelenenler**, sayı/metin eşikleri)
-  - **Hedef Ara (Goal Seek / What-If):** Saf Blood sekant çözücü ile hedef hücreyi istenen değere ulaştıran girdi değerini tek Undo adımında hesaplama
+  - **Ya Öyle Olsaydı 2.0 (What-If, Kasırga & Yerel Monte Carlo):** Bağımlılık grafiğinden (`DepGraph`) tüm yaprak girdi hücrelerini (sayfa-arası dâhil) otomatik keşfederek etkileşimli **Canlı Kaydırıcılar** (`-%50 .. +%50`, anlık KPI delta, `Uygula`/`Sıfırla`), tek tıkla **Kasırga (Tornado) Duyarlılık Grafiği** (`±%10`/`±%20`/`±%30`) ve 500 turlu yerel **Monte Carlo Risk Simülasyonu** (`P10`/`P50`/`P90` + olasılık dağılım histogramı)
+  - **Hedef Ara (Goal Seek / What-If):** Saf Blood sekant çözücü ile aynı sayfa veya sayfa-arası (`Yatirim!B7` ↔ `NakitAkisi!D2`) hedef değeri tek Undo adımında hesaplama
   - **Formül Denetimi (Trace Precedents / Dependents):** Etkin hücrenin kaynaklarını (mavi) ve bağımlı hücrelerini (yeşil) ızgarada canlı vurgulama
   - **Canlı Sütun Veri Profili:** Seçili sütun için doluluk oranı, tekil/sayısal sayım, min/maks/ortalama/medyan, 8 dilimli vektör mini histogram ve en sık değerler
   - **Yerel Anlık Görüntü & Hücre Farkı (Snapshot Diff):** Çalışma sayfası anlık görüntüsü alıp sonradan eklenen (yeşil), değişen (kehribar) ve silinen (kırmızı) hücreleri canlı vurgulama
