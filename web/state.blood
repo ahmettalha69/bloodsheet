@@ -24,10 +24,11 @@ pub const FORMAT_BAR_H: f32 = 32.0
 pub const FORMULA_H: f32 = 36.0
 pub const FIND_BAR_H: f32 = 36.0
 pub const FOOTER_H: f32 = 34.0
-pub const CTX_MENU_W: f32 = 232.0
-pub const CTX_MENU_H: f32 = 574.0
+pub const CTX_MENU_W: f32 = 238.0
+pub const CTX_MENU_H: f32 = 626.0
 pub const SHEET_MENU_W: f32 = 196.0
 pub const SHEET_MENU_H: f32 = 124.0
+pub const EXPORT_MENU_W: f32 = 216.0
 pub const NAME_BAR_H: f32 = 36.0
 
 @derive(Copy, Eq, Show)
@@ -49,6 +50,8 @@ pub enum DragMode {
     SelectRange,
     Autofill { src: core.CellRange, dst: core.CellRange },
     ResizeCol { col: u32, start_x: f32, start_w: f32 },
+    ResizeRow { row: u32, start_y: f32, start_h: f32 },
+    PickFormulaRef { anchor: core.CellCoord, insert_at: u64, insert_end: u64 },
 }
 
 pub enum Msg {
@@ -101,9 +104,15 @@ pub enum Msg {
     InsertCol,
     DeleteCol,
     AutoFitCol,
+    AutoFitRow,
+    HideRow,
+    UnhideRows,
+    HideCol,
+    UnhideCols,
     ToggleFreeze,
     ToggleBold,
     ToggleItalic,
+    ToggleWrap,
     SetAlign { align: core.TextAlignMode },
     SetNumFmt { fmt: core.NumFormat },
     AdjustDecimals { delta: i32 },
@@ -132,6 +141,7 @@ pub enum Msg {
     LoadSample,
     NewBlank,
     ToggleTheme,
+    ToggleExportMenu,
     RequestOpenCsv,
     RequestSaveCsv,
     RequestSaveXlsx,
@@ -156,9 +166,13 @@ pub struct AppModel {
     pub viewport_h: f32 = 800.0
     pub context_menu: Option<ContextMenu> = .None
     pub sheet_menu: Option<SheetMenu> = .None
+    pub export_menu_open: bool = false
+    pub ac_index: u64 = 0u64
     pub drag: DragMode = .None
     pub last_col_border_ns: u64 = 0u64
     pub last_col_border_col: u32 = 0u32
+    pub last_row_border_ns: u64 = 0u64
+    pub last_row_border_row: u32 = 0u32
     pub find_open: bool = false
     pub find_field: ui.TextField = ui.TextField {}
     pub replace_field: ui.TextField = ui.TextField {}
@@ -245,7 +259,7 @@ pub fn calc_visible_dims(vw: f32, vh: f32, find_open: bool) -> (u32, u32) {
     (rows, cols)
 }
 
-/// Computes the ordered list of visible column indices (frozen columns first, then scrolled columns).
+/// Computes the ordered list of visible column indices (frozen columns first, skipping hidden columns).
 pub fn visible_col_list(s: AppModel, max_w: f32) -> Vec<u32> {
     let sh = s.wb.active_sheet
     let freeze_c = if sh < s.wb.sheets.len() { s.wb.sheets[sh].freeze_cols } else { 0u32 }
@@ -253,16 +267,22 @@ pub fn visible_col_list(s: AppModel, max_w: f32) -> Vec<u32> {
     let acc_w: f32 = 0.0
     let fc: u32 = 0u32
     while fc < freeze_c && out.len() < MAX_VIS_COLS.to_u64() {
-        out.push(fc)
-        acc_w += s.wb.get_col_width(sh, fc)
+        if !s.wb.is_col_hidden(sh, fc) {
+            out.push(fc)
+            acc_w += s.wb.get_col_width(sh, fc)
+        }
         fc += 1u32
     }
     let start_c = if s.scroll_col < freeze_c { freeze_c } else { s.scroll_col }
     let c = start_c
-    while c < core.MAX_COLS && out.len() < MAX_VIS_COLS.to_u64() && acc_w < max_w + CELL_W {
-        out.push(c)
-        acc_w += s.wb.get_col_width(sh, c)
+    let scanned: u32 = 0u32
+    while c < core.MAX_COLS && out.len() < MAX_VIS_COLS.to_u64() && acc_w < max_w + CELL_W && scanned < 256u32 {
+        if !s.wb.is_col_hidden(sh, c) {
+            out.push(c)
+            acc_w += s.wb.get_col_width(sh, c)
+        }
         c += 1u32
+        scanned += 1u32
     }
     if out.len() == 0u64 {
         out.push(0u32)

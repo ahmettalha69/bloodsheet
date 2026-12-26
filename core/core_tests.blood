@@ -473,3 +473,92 @@ test "phase 8 autofilter subtotal validation duplicates text_to_columns and pivo
     assert wb.get_display(p_idx, CellCoord.new(3u32, 0u32)) == "Genel Toplam"
     assert wb.get_display(p_idx, CellCoord.new(3u32, 1u32)) == "189030"
 }
+
+test "phase 11 full undo redo variable row heights hide unhide and multi-column sort" {
+    let wb = Workbook.with_sample_data()
+
+    // 1. Style Undo/Redo
+    let c0 = CellCoord.new(1u32, 0u32)
+    let r0 = CellRange { start: c0, end: c0 }
+    assert !wb.get_cell_style(0u64, c0).bold
+    wb.toggle_range_bold(0u64, r0)
+    assert wb.get_cell_style(0u64, c0).bold
+    assert wb.undo()
+    assert !wb.get_cell_style(0u64, c0).bold
+    assert wb.redo()
+    assert wb.get_cell_style(0u64, c0).bold
+
+    // 2. Merge Undo/Redo (including vertical rowspan merge)
+    let mrange = CellRange { start: CellCoord.new(10u32, 0u32), end: CellCoord.new(12u32, 1u32) }
+    assert wb.toggle_merge_range(0u64, mrange)
+    assert wb.merge_covering(0u64, CellCoord.new(11u32, 1u32)) == .Some(mrange)
+    assert wb.undo()
+    assert wb.merge_covering(0u64, CellCoord.new(11u32, 1u32)) is .None
+    assert wb.redo()
+    assert wb.merge_covering(0u64, CellCoord.new(11u32, 1u32)) == .Some(mrange)
+
+    // 3. Structural Row Insert / Delete Undo/Redo (formulas restored cleanly!)
+    let before_total = wb.get_display(0u64, CellCoord.new(7u32, 4u32))
+    assert before_total == "189030"
+    wb.insert_row(0u64, 2u32)
+    assert wb.get_display(0u64, CellCoord.new(8u32, 4u32)) == "189030"
+    assert wb.undo()
+    assert wb.get_display(0u64, CellCoord.new(7u32, 4u32)) == "189030"
+    assert wb.get_display(0u64, CellCoord.new(2u32, 1u32)) == "Ankara"
+    assert wb.redo()
+    assert wb.get_display(0u64, CellCoord.new(3u32, 1u32)) == "Ankara"
+    assert wb.undo()
+
+    // 4. Variable Row Heights + Wrap Text + Auto-fit
+    assert wb.get_row_height(0u64, 1u32) == DEFAULT_ROW_HEIGHT
+    wb.set_row_height(0u64, 1u32, 48.0)
+    assert wb.get_row_height(0u64, 1u32) == 48.0
+    wb.toggle_range_wrap(0u64, r0)
+    assert wb.get_cell_style(0u64, c0).wrap
+    let fit_h = wb.auto_fit_row(0u64, 1u32)
+    assert fit_h >= DEFAULT_ROW_HEIGHT
+
+    // 5. Manual Row & Column Hide / Unhide
+    wb.hide_row(0u64, 3u32)
+    assert wb.is_row_hidden(0u64, 3u32)
+    wb.unhide_all_rows(0u64)
+    assert !wb.is_row_hidden(0u64, 3u32)
+
+    wb.hide_col(0u64, 2u32)
+    assert wb.is_col_hidden(0u64, 2u32)
+    wb.unhide_all_cols(0u64)
+    assert !wb.is_col_hidden(0u64, 2u32)
+
+    // 6. Multi-column Sort (Durum ASC, then Tutar DESC) on a clean table
+    let s_sh = wb.add_sheet("CokluSirala")
+    wb.set_cell(s_sh, CellCoord.new(0u32, 0u32), "Şehir")
+    wb.set_cell(s_sh, CellCoord.new(0u32, 1u32), "Tutar")
+    wb.set_cell(s_sh, CellCoord.new(0u32, 2u32), "Durum")
+    wb.set_cell(s_sh, CellCoord.new(1u32, 0u32), "İstanbul")
+    wb.set_cell(s_sh, CellCoord.new(1u32, 1u32), "34300")
+    wb.set_cell(s_sh, CellCoord.new(1u32, 2u32), "Yüksek")
+    wb.set_cell(s_sh, CellCoord.new(2u32, 0u32), "Ankara")
+    wb.set_cell(s_sh, CellCoord.new(2u32, 1u32), "67200")
+    wb.set_cell(s_sh, CellCoord.new(2u32, 2u32), "Yüksek")
+    wb.set_cell(s_sh, CellCoord.new(3u32, 0u32), "İzmir")
+    wb.set_cell(s_sh, CellCoord.new(3u32, 1u32), "19580")
+    wb.set_cell(s_sh, CellCoord.new(3u32, 2u32), "Normal")
+    wb.set_cell(s_sh, CellCoord.new(4u32, 0u32), "Bursa")
+    wb.set_cell(s_sh, CellCoord.new(4u32, 1u32), "43650")
+    wb.set_cell(s_sh, CellCoord.new(4u32, 2u32), "Yüksek")
+    wb.set_cell(s_sh, CellCoord.new(5u32, 0u32), "Antalya")
+    wb.set_cell(s_sh, CellCoord.new(5u32, 1u32), "24300")
+    wb.set_cell(s_sh, CellCoord.new(5u32, 2u32), "Normal")
+
+    let keys: Vec<SortKey> = [
+        SortKey { col: 2u32, ascending: true },
+        SortKey { col: 1u32, ascending: false },
+    ]
+    wb.sort_by_cols(s_sh, keys.view_of(), true)
+    assert wb.get_display(s_sh, CellCoord.new(1u32, 2u32)) == "Normal"
+    assert wb.get_display(s_sh, CellCoord.new(1u32, 0u32)) == "Antalya"
+    assert wb.get_display(s_sh, CellCoord.new(2u32, 0u32)) == "İzmir"
+    assert wb.get_display(s_sh, CellCoord.new(3u32, 0u32)) == "Ankara"
+    assert wb.get_display(s_sh, CellCoord.new(4u32, 0u32)) == "Bursa"
+    assert wb.get_display(s_sh, CellCoord.new(5u32, 0u32)) == "İstanbul"
+}

@@ -12,16 +12,22 @@ pub struct Cell {
 pub const DEFAULT_COL_WIDTH: f32 = 112.0
 pub const MIN_COL_WIDTH: f32 = 48.0
 pub const MAX_COL_WIDTH: f32 = 480.0
+pub const DEFAULT_ROW_HEIGHT: f32 = 26.0
+pub const MIN_ROW_HEIGHT: f32 = 20.0
+pub const MAX_ROW_HEIGHT: f32 = 180.0
 
 pub struct Sheet {
     pub name: str
     pub cells: std.SecureMap<u64, Cell>
     pub cell_styles: std.SecureMap<u64, u32>
     pub col_widths: std.SecureMap<u32, f32>
+    pub row_heights: std.SecureMap<u32, f32>
     pub merges: Vec<CellRange>
     pub cond_rules: Vec<CondFormatRule>
     pub filters: Vec<ColumnFilter>
     pub hidden_rows: std.SecureMap<u32, bool>
+    pub manual_hidden_rows: std.SecureMap<u32, bool>
+    pub hidden_cols: std.SecureMap<u32, bool>
     pub validations: Vec<ValidationRule>
     pub freeze_rows: u32 = 0u32
     pub freeze_cols: u32 = 0u32
@@ -45,9 +51,27 @@ pub struct CellEdit {
     pub new_raw: str
 }
 
-pub struct UndoEntry {
+@derive(Copy)
+pub struct StyleEdit {
+    pub coord: CellCoord
+    pub old_sid: u32
+    pub new_sid: u32
+}
+
+pub struct SheetRawSnap {
     pub sheet_idx: u64
-    pub edits: Vec<CellEdit>
+    pub cells: Vec<(CellCoord, str)>
+}
+
+pub enum UndoOp {
+    Cells { sheet_idx: u64, edits: Vec<CellEdit> },
+    Styles { sheet_idx: u64, edits: Vec<StyleEdit> },
+    Merges { sheet_idx: u64, old_merges: Vec<CellRange>, new_merges: Vec<CellRange> },
+    Structural { before: Vec<SheetRawSnap>, after: Vec<SheetRawSnap> },
+}
+
+pub struct UndoEntry {
+    pub op: UndoOp
 }
 
 pub struct NamedTarget {
@@ -76,16 +100,90 @@ pub fn Sheet.new(name: str, salt: u64) -> Sheet {
         cells: std.SecureMap.with_key<u64, Cell>(make_sip_key(salt)),
         cell_styles: std.SecureMap.with_key<u64, u32>(make_sip_key(salt ^ 0x33cc_9876u64)),
         col_widths: std.SecureMap.with_key<u32, f32>(make_sip_key(salt ^ 0x55aa_1234u64)),
+        row_heights: std.SecureMap.with_key<u32, f32>(make_sip_key(salt ^ 0x66bb_2345u64)),
         merges: [],
         cond_rules: [],
         filters: [],
         hidden_rows: std.SecureMap.with_key<u32, bool>(make_sip_key(salt ^ 0x77ee_5511u64)),
+        manual_hidden_rows: std.SecureMap.with_key<u32, bool>(make_sip_key(salt ^ 0x88ff_6622u64)),
+        hidden_cols: std.SecureMap.with_key<u32, bool>(make_sip_key(salt ^ 0x99aa_7733u64)),
         validations: [],
         freeze_rows: 0u32,
         freeze_cols: 0u32,
         max_row: 0u32,
         max_col: 0u32,
     }
+}
+
+pub fn Workbook.get_row_height(wb: Workbook, sheet_idx: u64, row: u32) -> f32 {
+    if sheet_idx >= wb.sheets.len() {
+        return DEFAULT_ROW_HEIGHT
+    }
+    wb.sheets[sheet_idx].row_heights.get_cloned(row) ?? DEFAULT_ROW_HEIGHT
+}
+
+pub fn Workbook.set_row_height(mut wb: Workbook, sheet_idx: u64, row: u32, height: f32) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let h = if height < MIN_ROW_HEIGHT { MIN_ROW_HEIGHT } else if height > MAX_ROW_HEIGHT { MAX_ROW_HEIGHT } else { height }
+    wb.sheets[sheet_idx].row_heights.insert(row, h)
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.auto_fit_row(mut wb: Workbook, sheet_idx: u64, row: u32) -> f32 {
+    if sheet_idx >= wb.sheets.len() {
+        return DEFAULT_ROW_HEIGHT
+    }
+    let max_lines: u64 = 1u64
+    let keys = wb.sheets[sheet_idx].cells.keys_view()
+    for packed in keys {
+        let c = CellCoord.unpack(packed)
+        if c.row == row {
+            let st = wb.get_cell_style(sheet_idx, c)
+            let disp = wb.get_formatted_display(sheet_idx, c)
+            let cw = wb.get_col_width(sheet_idx, c.col)
+            let chars_per_line: u64 = if cw > 24.0 { ((cw - 14.0) / 7.2).to_u64() } else { 4u64 }
+            let eff_cpl = if chars_per_line < 4u64 { 4u64 } else { chars_per_line }
+            let cnt: u64 = 0u64
+            for _ch: u32 in disp.chars() { cnt += 1u64 }
+            let lines = if st.wrap && cnt > eff_cpl { (cnt + eff_cpl - 1u64) / eff_cpl } else { 1u64 }
+            if lines > max_lines { max_lines = lines }
+        }
+    }
+    let est = 10.0 + max_lines.to_f32() * 16.0
+    let h = if est < DEFAULT_ROW_HEIGHT { DEFAULT_ROW_HEIGHT } else if est > MAX_ROW_HEIGHT { MAX_ROW_HEIGHT } else { est }
+    wb.set_row_height(sheet_idx, row, h)
+    h
+}
+
+pub fn Workbook.hide_row(mut wb: Workbook, sheet_idx: u64, row: u32) {
+    if sheet_idx >= wb.sheets.len() { return }
+    wb.sheets[sheet_idx].manual_hidden_rows.insert(row, true)
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.unhide_all_rows(mut wb: Workbook, sheet_idx: u64) {
+    if sheet_idx >= wb.sheets.len() { return }
+    wb.sheets[sheet_idx].manual_hidden_rows.clear()
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.hide_col(mut wb: Workbook, sheet_idx: u64, col: u32) {
+    if sheet_idx >= wb.sheets.len() { return }
+    wb.sheets[sheet_idx].hidden_cols.insert(col, true)
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.unhide_all_cols(mut wb: Workbook, sheet_idx: u64) {
+    if sheet_idx >= wb.sheets.len() { return }
+    wb.sheets[sheet_idx].hidden_cols.clear()
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.is_col_hidden(wb: Workbook, sheet_idx: u64, col: u32) -> bool {
+    if sheet_idx >= wb.sheets.len() { return false }
+    wb.sheets[sheet_idx].hidden_cols.contains(col)
 }
 
 pub fn Workbook.get_cell_style(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> CellStyle {
@@ -117,24 +215,47 @@ pub fn Workbook.map_range_style(mut wb: Workbook, sheet_idx: u64, range: CellRan
     if norm.cell_count() > MAX_RANGE_CELLS {
         return
     }
+    let sedits: Vec<StyleEdit> = []
     let r = norm.start.row
     while r <= norm.end.row {
         let c = norm.start.col
         while c <= norm.end.col {
             let coord = CellCoord.new(r, c)
-            let cur = wb.get_cell_style(sheet_idx, coord)
+            let old_sid = wb.sheets[sheet_idx].cell_styles.get_cloned(coord.pack()) ?? 0u32
+            let cur = wb.styles.get(old_sid)
             let next = f(cur)
             let sid = wb.styles.intern(next)
-            if sid == 0u32 {
-                let _ = wb.sheets[sheet_idx].cell_styles.remove(coord.pack())
-            } else {
-                wb.sheets[sheet_idx].cell_styles.insert(coord.pack(), sid)
+            if sid != old_sid {
+                sedits.push(StyleEdit { coord, old_sid, new_sid: sid })
+                if sid == 0u32 {
+                    let _ = wb.sheets[sheet_idx].cell_styles.remove(coord.pack())
+                } else {
+                    wb.sheets[sheet_idx].cell_styles.insert(coord.pack(), sid)
+                }
             }
             c += 1u32
         }
         r += 1u32
     }
-    wb.edit_rev += 1u64
+    if sedits.len() > 0u64 {
+        push_undo(mut wb, UndoEntry { op: .Styles { sheet_idx, edits: move sedits } })
+        wb.edit_rev += 1u64
+    }
+}
+
+pub fn Workbook.toggle_range_wrap(mut wb: Workbook, sheet_idx: u64, range: CellRange) {
+    let norm = range.normalized()
+    let target = !wb.get_cell_style(sheet_idx, norm.start).wrap
+    wb.map_range_style(sheet_idx, norm, |st| CellStyle { wrap: target, ..st })
+    let r = norm.start.row
+    while r <= norm.end.row {
+        if target {
+            let _ = wb.auto_fit_row(sheet_idx, r)
+        } else {
+            wb.set_row_height(sheet_idx, r, DEFAULT_ROW_HEIGHT)
+        }
+        r += 1u32
+    }
 }
 
 pub fn Workbook.toggle_range_bold(mut wb: Workbook, sheet_idx: u64, range: CellRange) {
@@ -235,9 +356,11 @@ pub fn Workbook.toggle_merge_range(mut wb: Workbook, sheet_idx: u64, range: Cell
         return false
     }
     let norm = range.normalized()
+    let old_merges: Vec<CellRange> = []
     let had_overlap = false
     let kept: Vec<CellRange> = []
     for m in wb.sheets[sheet_idx].merges {
+        old_merges.push(m)
         if ranges_overlap(m, norm) {
             had_overlap = true
         } else {
@@ -245,7 +368,10 @@ pub fn Workbook.toggle_merge_range(mut wb: Workbook, sheet_idx: u64, range: Cell
         }
     }
     if had_overlap {
+        let new_merges: Vec<CellRange> = []
+        for m in kept { new_merges.push(m) }
         wb.sheets[sheet_idx].merges = move kept
+        push_undo(mut wb, UndoEntry { op: .Merges { sheet_idx, old_merges: move old_merges, new_merges: move new_merges } })
         wb.edit_rev += 1u64
         return false
     }
@@ -253,7 +379,10 @@ pub fn Workbook.toggle_merge_range(mut wb: Workbook, sheet_idx: u64, range: Cell
         return false
     }
     kept.push(norm)
+    let new_merges: Vec<CellRange> = []
+    for m in kept { new_merges.push(m) }
     wb.sheets[sheet_idx].merges = move kept
+    push_undo(mut wb, UndoEntry { op: .Merges { sheet_idx, old_merges: move old_merges, new_merges: move new_merges } })
     wb.edit_rev += 1u64
     true
 }
@@ -1212,9 +1341,6 @@ pub fn Workbook.rebuild_graph_and_recalc(mut wb: Workbook) {
 }
 
 priv fn push_undo(mut wb: Workbook, move entry: UndoEntry) {
-    if entry.edits.len() == 0u64 {
-        return
-    }
     if wb.undo_stack.len() >= MAX_UNDO {
         let trimmed: Vec<UndoEntry> = []
         let i: u64 = 1u64
@@ -1230,6 +1356,36 @@ priv fn push_undo(mut wb: Workbook, move entry: UndoEntry) {
     wb.redo_stack.clear()
 }
 
+priv fn snapshot_all_sheets_raw(wb: Workbook) -> Vec<SheetRawSnap> {
+    let snaps: Vec<SheetRawSnap> = []
+    let si: u64 = 0u64
+    while si < wb.sheets.len() {
+        let cells: Vec<(CellCoord, str)> = []
+        let keys = wb.sheets[si].cells.keys()
+        for packed in keys {
+            let c = CellCoord.unpack(packed)
+            cells.push((c, wb.get_raw(si, c)))
+        }
+        snaps.push(SheetRawSnap { sheet_idx: si, cells: move cells })
+        si += 1u64
+    }
+    snaps
+}
+
+priv fn restore_sheets_raw(mut wb: Workbook, snaps: [SheetRawSnap]) {
+    for sn in snaps {
+        if sn.sheet_idx < wb.sheets.len() {
+            wb.sheets[sn.sheet_idx].cells.clear()
+            wb.sheets[sn.sheet_idx].max_row = 0u32
+            wb.sheets[sn.sheet_idx].max_col = 0u32
+            for item in sn.cells {
+                let _ = apply_raw_without_recalc(mut wb, sn.sheet_idx, item.0, item.1)
+            }
+        }
+    }
+    wb.rebuild_graph_and_recalc()
+}
+
 /// Sets a single cell value/formula with Undo recording and incremental DAG recalculation.
 pub fn Workbook.set_cell(mut wb: Workbook, sheet_idx: u64, coord: CellCoord, raw: str) {
     if sheet_idx >= wb.sheets.len() {
@@ -1241,7 +1397,7 @@ pub fn Workbook.set_cell(mut wb: Workbook, sheet_idx: u64, coord: CellCoord, raw
     }
     let edit = CellEdit { coord, old_raw, new_raw: raw.clone() }
     let edits: Vec<CellEdit> = [move edit]
-    push_undo(mut wb, UndoEntry { sheet_idx, edits: move edits })
+    push_undo(mut wb, UndoEntry { op: .Cells { sheet_idx, edits: move edits } })
     let seed = apply_raw_without_recalc(mut wb, sheet_idx, coord, raw)
     let seeds: Vec<u64> = [seed]
     recalc_from_seeds(mut wb, seeds.view_of())
@@ -1266,7 +1422,7 @@ pub fn Workbook.set_cells_batch(mut wb: Workbook, sheet_idx: u64, items: [(CellC
         }
     }
     if edits.len() > 0u64 {
-        push_undo(mut wb, UndoEntry { sheet_idx, edits: move edits })
+        push_undo(mut wb, UndoEntry { op: .Cells { sheet_idx, edits: move edits } })
         recalc_from_seeds(mut wb, seeds.view_of())
         wb.edit_rev += 1u64
     }
@@ -1292,7 +1448,7 @@ pub fn Workbook.clear_range(mut wb: Workbook, sheet_idx: u64, range: CellRange) 
         }
     }
     if edits.len() > 0u64 {
-        push_undo(mut wb, UndoEntry { sheet_idx, edits: move edits })
+        push_undo(mut wb, UndoEntry { op: .Cells { sheet_idx, edits: move edits } })
         recalc_from_seeds(mut wb, seeds.view_of())
         wb.edit_rev += 1u64
     }
@@ -1308,37 +1464,91 @@ pub fn Workbook.can_redo(wb: Workbook) -> bool {
 
 pub fn Workbook.undo(mut wb: Workbook) -> bool {
     let entry = try { wb.undo_stack.pop()? } catch { std.NotFound { .. } => return false }
-    let sh_idx = entry.sheet_idx
-    if sh_idx >= wb.sheets.len() {
-        return false
+    match entry.op {
+        .Cells { sheet_idx, edits } => {
+            if sheet_idx >= wb.sheets.len() { return false }
+            let seeds: Vec<u64> = []
+            let i = edits.len()
+            while i > 0u64 {
+                i -= 1u64
+                let seed = apply_raw_without_recalc(mut wb, sheet_idx, edits[i].coord, edits[i].old_raw)
+                seeds.push(seed)
+            }
+            wb.redo_stack.push(UndoEntry { op: .Cells { sheet_idx, edits: move edits } })
+            recalc_from_seeds(mut wb, seeds.view_of())
+        }
+        .Styles { sheet_idx, edits } => {
+            if sheet_idx >= wb.sheets.len() { return false }
+            let i = edits.len()
+            while i > 0u64 {
+                i -= 1u64
+                let e = edits[i]
+                if e.old_sid == 0u32 {
+                    let _ = wb.sheets[sheet_idx].cell_styles.remove(e.coord.pack())
+                } else {
+                    wb.sheets[sheet_idx].cell_styles.insert(e.coord.pack(), e.old_sid)
+                }
+            }
+            wb.redo_stack.push(UndoEntry { op: .Styles { sheet_idx, edits: move edits } })
+        }
+        .Merges { sheet_idx, old_merges, new_merges } => {
+            if sheet_idx >= wb.sheets.len() { return false }
+            let restored: Vec<CellRange> = []
+            for m in old_merges { restored.push(m) }
+            wb.sheets[sheet_idx].merges = move restored
+            wb.redo_stack.push(UndoEntry { op: .Merges { sheet_idx, old_merges: move old_merges, new_merges: move new_merges } })
+        }
+        .Structural { before, after } => {
+            restore_sheets_raw(mut wb, before.view_of())
+            wb.redo_stack.push(UndoEntry { op: .Structural { before: move before, after: move after } })
+        }
     }
-    let seeds: Vec<u64> = []
-    let i = entry.edits.len()
-    while i > 0u64 {
-        i -= 1u64
-        let seed = apply_raw_without_recalc(mut wb, sh_idx, entry.edits[i].coord, entry.edits[i].old_raw)
-        seeds.push(seed)
-    }
-    wb.redo_stack.push(move entry)
-    recalc_from_seeds(mut wb, seeds.view_of())
+    wb.edit_rev += 1u64
     true
 }
 
 pub fn Workbook.redo(mut wb: Workbook) -> bool {
     let entry = try { wb.redo_stack.pop()? } catch { std.NotFound { .. } => return false }
-    let sh_idx = entry.sheet_idx
-    if sh_idx >= wb.sheets.len() {
-        return false
+    match entry.op {
+        .Cells { sheet_idx, edits } => {
+            if sheet_idx >= wb.sheets.len() { return false }
+            let seeds: Vec<u64> = []
+            let i: u64 = 0u64
+            while i < edits.len() {
+                let seed = apply_raw_without_recalc(mut wb, sheet_idx, edits[i].coord, edits[i].new_raw)
+                seeds.push(seed)
+                i += 1u64
+            }
+            wb.undo_stack.push(UndoEntry { op: .Cells { sheet_idx, edits: move edits } })
+            recalc_from_seeds(mut wb, seeds.view_of())
+        }
+        .Styles { sheet_idx, edits } => {
+            if sheet_idx >= wb.sheets.len() { return false }
+            let i: u64 = 0u64
+            while i < edits.len() {
+                let e = edits[i]
+                if e.new_sid == 0u32 {
+                    let _ = wb.sheets[sheet_idx].cell_styles.remove(e.coord.pack())
+                } else {
+                    wb.sheets[sheet_idx].cell_styles.insert(e.coord.pack(), e.new_sid)
+                }
+                i += 1u64
+            }
+            wb.undo_stack.push(UndoEntry { op: .Styles { sheet_idx, edits: move edits } })
+        }
+        .Merges { sheet_idx, old_merges, new_merges } => {
+            if sheet_idx >= wb.sheets.len() { return false }
+            let applied: Vec<CellRange> = []
+            for m in new_merges { applied.push(m) }
+            wb.sheets[sheet_idx].merges = move applied
+            wb.undo_stack.push(UndoEntry { op: .Merges { sheet_idx, old_merges: move old_merges, new_merges: move new_merges } })
+        }
+        .Structural { before, after } => {
+            restore_sheets_raw(mut wb, after.view_of())
+            wb.undo_stack.push(UndoEntry { op: .Structural { before: move before, after: move after } })
+        }
     }
-    let seeds: Vec<u64> = []
-    let i: u64 = 0u64
-    while i < entry.edits.len() {
-        let seed = apply_raw_without_recalc(mut wb, sh_idx, entry.edits[i].coord, entry.edits[i].new_raw)
-        seeds.push(seed)
-        i += 1u64
-    }
-    wb.undo_stack.push(move entry)
-    recalc_from_seeds(mut wb, seeds.view_of())
+    wb.edit_rev += 1u64
     true
 }
 
@@ -1371,6 +1581,7 @@ pub fn Workbook.insert_row(mut wb: Workbook, sheet_idx: u64, at_row: u32) {
     if sheet_idx >= wb.sheets.len() {
         return
     }
+    let before = snapshot_all_sheets_raw(wb)
     let old_entries: Vec<(CellCoord, str)> = []
     let keys = wb.sheets[sheet_idx].cells.keys()
     for packed in keys {
@@ -1387,8 +1598,8 @@ pub fn Workbook.insert_row(mut wb: Workbook, sheet_idx: u64, at_row: u32) {
         let _ = apply_raw_without_recalc(mut wb, sheet_idx, CellCoord { row: new_row, col: c.col }, item.1)
     }
     rewrite_all_sheets_for_shift(mut wb, sheet_idx, StructuralShift { is_row: true, at: at_row, delta: 1i32 })
-    wb.undo_stack.clear()
-    wb.redo_stack.clear()
+    let after = snapshot_all_sheets_raw(wb)
+    push_undo(mut wb, UndoEntry { op: .Structural { before: move before, after: move after } })
     wb.rebuild_graph_and_recalc()
     wb.edit_rev += 1u64
 }
@@ -1398,6 +1609,7 @@ pub fn Workbook.delete_row(mut wb: Workbook, sheet_idx: u64, at_row: u32) {
     if sheet_idx >= wb.sheets.len() {
         return
     }
+    let before = snapshot_all_sheets_raw(wb)
     let old_entries: Vec<(CellCoord, str)> = []
     let keys = wb.sheets[sheet_idx].cells.keys()
     for packed in keys {
@@ -1415,8 +1627,8 @@ pub fn Workbook.delete_row(mut wb: Workbook, sheet_idx: u64, at_row: u32) {
         let _ = apply_raw_without_recalc(mut wb, sheet_idx, item.0, item.1)
     }
     rewrite_all_sheets_for_shift(mut wb, sheet_idx, StructuralShift { is_row: true, at: at_row, delta: -1i32 })
-    wb.undo_stack.clear()
-    wb.redo_stack.clear()
+    let after = snapshot_all_sheets_raw(wb)
+    push_undo(mut wb, UndoEntry { op: .Structural { before: move before, after: move after } })
     wb.rebuild_graph_and_recalc()
     wb.edit_rev += 1u64
 }
@@ -1426,6 +1638,7 @@ pub fn Workbook.insert_col(mut wb: Workbook, sheet_idx: u64, at_col: u32) {
     if sheet_idx >= wb.sheets.len() {
         return
     }
+    let before = snapshot_all_sheets_raw(wb)
     let old_entries: Vec<(CellCoord, str)> = []
     let keys = wb.sheets[sheet_idx].cells.keys()
     for packed in keys {
@@ -1452,8 +1665,8 @@ pub fn Workbook.insert_col(mut wb: Workbook, sheet_idx: u64, at_col: u32) {
         wb.sheets[sheet_idx].col_widths.insert(nc, wp.1)
     }
     rewrite_all_sheets_for_shift(mut wb, sheet_idx, StructuralShift { is_row: false, at: at_col, delta: 1i32 })
-    wb.undo_stack.clear()
-    wb.redo_stack.clear()
+    let after = snapshot_all_sheets_raw(wb)
+    push_undo(mut wb, UndoEntry { op: .Structural { before: move before, after: move after } })
     wb.rebuild_graph_and_recalc()
     wb.edit_rev += 1u64
 }
@@ -1463,6 +1676,7 @@ pub fn Workbook.delete_col(mut wb: Workbook, sheet_idx: u64, at_col: u32) {
     if sheet_idx >= wb.sheets.len() {
         return
     }
+    let before = snapshot_all_sheets_raw(wb)
     let old_entries: Vec<(CellCoord, str)> = []
     let keys = wb.sheets[sheet_idx].cells.keys()
     for packed in keys {
@@ -1492,8 +1706,8 @@ pub fn Workbook.delete_col(mut wb: Workbook, sheet_idx: u64, at_col: u32) {
         wb.sheets[sheet_idx].col_widths.insert(wp.0, wp.1)
     }
     rewrite_all_sheets_for_shift(mut wb, sheet_idx, StructuralShift { is_row: false, at: at_col, delta: -1i32 })
-    wb.undo_stack.clear()
-    wb.redo_stack.clear()
+    let after = snapshot_all_sheets_raw(wb)
+    push_undo(mut wb, UndoEntry { op: .Structural { before: move before, after: move after } })
     wb.rebuild_graph_and_recalc()
     wb.edit_rev += 1u64
 }
@@ -1774,7 +1988,7 @@ pub fn Workbook.sort_by_col(mut wb: Workbook, sheet_idx: u64, col: u32, opts: So
         }
     }
     if edits.len() > 0u64 {
-        push_undo(mut wb, UndoEntry { sheet_idx, edits: move edits })
+        push_undo(mut wb, UndoEntry { op: .Cells { sheet_idx, edits: move edits } })
     }
     recompute_sheet_bounds(mut wb.sheets[sheet_idx])
     recalc_from_seeds(mut wb, seeds.view_of())

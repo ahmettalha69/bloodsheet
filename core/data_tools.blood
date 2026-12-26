@@ -133,7 +133,7 @@ pub fn Workbook.is_row_hidden(wb: Workbook, sheet_idx: u64, row: u32) -> bool {
     if sheet_idx >= wb.sheets.len() {
         return false
     }
-    wb.sheets[sheet_idx].hidden_rows.contains(row)
+    wb.sheets[sheet_idx].hidden_rows.contains(row) || wb.sheets[sheet_idx].manual_hidden_rows.contains(row)
 }
 
 pub fn Workbook.has_col_filter(wb: Workbook, sheet_idx: u64, col: u32) -> bool {
@@ -763,4 +763,23 @@ pub fn Workbook.create_pivot_sheet(mut wb: Workbook, spec: PivotSpec) -> u64 {
     })
     wb.edit_rev += 1u64
     target_idx
+}
+
+@derive(Copy, Eq, Show)
+pub struct SortKey {
+    pub col: u32
+    pub ascending: bool = true
+}
+
+/// Multi-column stable sort (primary key, secondary key, ...). Preserves row 0 if `has_header` is true.
+pub fn Workbook.sort_by_cols(mut wb: Workbook, sheet_idx: u64, keys_spec: [SortKey], has_header: bool) {
+    if sheet_idx >= wb.sheets.len() || keys_spec.len() == 0u64 {
+        return
+    }
+    // Stable sort from least-significant key back to most-significant key!
+    let k = keys_spec.len()
+    while k > 0u64 {
+        k -= 1u64
+        wb.sort_by_col(sheet_idx, keys_spec[k].col, SortOptions { ascending: keys_spec[k].ascending, has_header })
+    }
 }

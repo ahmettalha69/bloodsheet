@@ -4,6 +4,7 @@ pub fn sync_formula_from_active(mut s: AppModel) {
     let raw = s.wb.get_raw(s.wb.active_sheet, s.active)
     s.formula_field.set(raw)
     s.formula_dirty = false
+    s.ac_index = 0u64
 }
 
 pub fn commit_formula_if_dirty(mut s: AppModel) {
@@ -61,6 +62,7 @@ pub fn ensure_active_visible(mut s: AppModel) {
 pub fn move_active(mut s: AppModel, next_row: u32, next_col: u32, extend: bool) {
     s.context_menu = .None
     s.sheet_menu = .None
+    s.export_menu_open = false
     s.val_dropdown_open = false
     commit_formula_if_dirty(mut s)
     let r = if next_row >= core.MAX_ROWS { core.MAX_ROWS - 1u32 } else { next_row }
@@ -98,28 +100,126 @@ priv fn jump_to_current_match(mut s: AppModel) {
     sync_formula_from_active(mut s)
 }
 
-/// Resolves a viewport point `(x, y)` inside the grid to a cell coordinate if within bounds.
+/// Resolves a viewport point `(x, y)` inside the grid to a cell coordinate respecting variable row heights.
 pub fn hit_cell_at(s: AppModel, x: f32, y: f32) -> Option<core.CellCoord> {
     let grid_top = s.grid_top_y()
     let grid_bottom = s.viewport_h - FOOTER_H
     if y < grid_top || y >= grid_bottom || x < ROW_HEADER_W {
         return .None
     }
+    let sh = s.wb.active_sheet
     let rows = visible_row_list(s, s.vis_rows)
-    let row_ix = std.f64.floor(((y - grid_top) / CELL_H).to_f64()).to_u64()
-    if row_ix >= rows.len() {
-        return .None
+    let cur_y = grid_top
+    let hit_row: Option<u32> = .None
+    for row in rows {
+        let rh = s.wb.get_row_height(sh, row)
+        if y >= cur_y && y < cur_y + rh {
+            hit_row = .Some(row)
+            break
+        }
+        cur_y += rh
     }
+    let .Some(target_row) = hit_row else { return .None }
     let cols = visible_col_list(s, s.viewport_w - ROW_HEADER_W)
     let cur_x = ROW_HEADER_W
     for col in cols {
-        let w = s.wb.get_col_width(s.wb.active_sheet, col)
+        let w = s.wb.get_col_width(sh, col)
         if x >= cur_x && x < cur_x + w {
-            return .Some(core.CellCoord.new(rows[row_ix], col))
+            return .Some(core.CellCoord.new(target_row, col))
         }
         cur_x += w
     }
     .None
+}
+
+/// Checks if `(x, y)` hits a row header resize border (within ±5 pt of a row's bottom edge).
+pub fn hit_row_border(s: AppModel, x: f32, y: f32) -> Option<u32> {
+    let grid_top = s.grid_top_y()
+    let grid_bottom = s.viewport_h - FOOTER_H
+    if x < 0.0 || x > ROW_HEADER_W || y < grid_top || y > grid_bottom {
+        return .None
+    }
+    let sh = s.wb.active_sheet
+    let rows = visible_row_list(s, s.vis_rows)
+    let cur_y = grid_top
+    for row in rows {
+        let rh = s.wb.get_row_height(sh, row)
+        let edge = cur_y + rh
+        if std.f64.abs((y - edge).to_f64()) <= 5.0 {
+            return .Some(row)
+        }
+        cur_y = edge
+    }
+    .None
+}
+
+/// Returns true if the formula bar is currently editing a formula ready to accept a point-and-click reference.
+pub fn is_formula_picking_ready(s: AppModel) -> bool {
+    if !s.formula_dirty {
+        return false
+    }
+    let v = s.formula_field.value
+    let t = v.trim()
+    if !t.starts_with("=") || v.len() == 0u64 {
+        return false
+    }
+    let last = v.byte(v.len() - 1u64)
+    last == 61u8 || last == 40u8 || last == 44u8 || last == 59u8
+        || last == 43u8 || last == 45u8 || last == 42u8 || last == 47u8
+        || last == 38u8 || last == 60u8 || last == 62u8 || last == 58u8 || last == 32u8
+}
+
+/// Replaces bytes `[start..end]` in `formula_field` with `ref_str`, returning the new end byte offset.
+pub fn replace_formula_ref_span(mut s: AppModel, start: u64, end: u64, ref_str: str) -> u64 {
+    let cur = s.formula_field.value.clone()
+    let lo = if start <= cur.len() { start } else { cur.len() }
+    let hi = if end <= cur.len() && end >= lo { end } else { lo }
+    let left = cur[0u64..lo].clone()
+    let right = cur[hi..cur.len()].clone()
+    let next = "${left}${ref_str}${right}"
+    let new_end = lo + ref_str.len()
+    s.formula_field.set(next)
+    s.formula_field.select(new_end, new_end)
+    s.formula_dirty = true
+    new_end
+}
+
+/// Handles ArrowUp (63232), ArrowDown (63233), and Tab (9) while the formula autocomplete popover is open.
+pub fn AppModel.handle_autocomplete_key(mut s: AppModel, key_code: u32) -> u32 {
+    if !s.formula_dirty || s.context_menu is .Some(_) || s.sheet_menu is .Some(_) {
+        return 0u32
+    }
+    let .Some((start_pos, ident)) = core.extract_editing_ident(s.formula_field.value) else { return 0u32 }
+    let hints = core.suggest_functions(ident, 6u64)
+    if hints.len() == 0u64 {
+        return 0u32
+    }
+    let n = hints.len()
+    if key_code == 63233u32 {
+        // ArrowDown
+        s.ac_index = (s.ac_index + 1u64) % n
+        return 1u32
+    }
+    if key_code == 63232u32 {
+        // ArrowUp
+        s.ac_index = if s.ac_index == 0u64 { n - 1u64 } else { s.ac_index - 1u64 }
+        return 1u32
+    }
+    if key_code == 9u32 {
+        // Tab accepts highlighted suggestion
+        let idx = s.ac_index % n
+        let fname = hints[idx].name.clone()
+        let cur = s.formula_field.value.clone()
+        let prefix = if start_pos <= cur.len() { cur[0u64..start_pos].clone() } else { "=" }
+        let next = "${prefix}${fname}("
+        let nlen = next.len()
+        s.formula_field.set(next)
+        s.formula_field.select(nlen, nlen)
+        s.formula_dirty = true
+        s.ac_index = 0u64
+        return 1u32
+    }
+    0u32
 }
 
 /// Checks if `(x, y)` hits a column header resize border (within ±5 pt of a column's right edge).
@@ -144,23 +244,25 @@ pub fn hit_col_border(s: AppModel, x: f32, y: f32) -> Option<u32> {
 
 /// Checks if `(x, y)` hits the autofill handle at the bottom-right corner of the active selection range.
 pub fn hit_autofill_handle(s: AppModel, x: f32, y: f32) -> bool {
+    let sh = s.wb.active_sheet
     let sel = s.selection_range()
     let rows = visible_row_list(s, s.vis_rows)
     let cols = visible_col_list(s, s.viewport_w - ROW_HEADER_W)
-    let end_r_ix: Option<u64> = .None
-    let ri: u64 = 0u64
-    while ri < rows.len() {
-        if rows[ri] == sel.end.row {
-            end_r_ix = .Some(ri)
+    let cur_y = s.grid_top_y()
+    let handle_y: Option<f32> = .None
+    for row in rows {
+        let rh = s.wb.get_row_height(sh, row)
+        if row == sel.end.row {
+            handle_y = .Some(cur_y + rh)
             break
         }
-        ri += 1u64
+        cur_y += rh
     }
-    let .Some(r_ix) = end_r_ix else { return false }
+    let .Some(hy) = handle_y else { return false }
     let cur_x = ROW_HEADER_W
     let handle_x: Option<f32> = .None
     for col in cols {
-        let w = s.wb.get_col_width(s.wb.active_sheet, col)
+        let w = s.wb.get_col_width(sh, col)
         if col == sel.end.col {
             handle_x = .Some(cur_x + w)
             break
@@ -168,7 +270,6 @@ pub fn hit_autofill_handle(s: AppModel, x: f32, y: f32) -> bool {
         cur_x += w
     }
     let .Some(hx) = handle_x else { return false }
-    let hy = s.grid_top_y() + ((r_ix + 1u64).to_f32() * CELL_H)
     std.f64.abs((x - hx).to_f64()) <= 7.0 && std.f64.abs((y - hy).to_f64()) <= 7.0
 }
 
@@ -290,6 +391,7 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 .Select => (),
                 _ => {
                     s.formula_dirty = true
+                    s.ac_index = 0u64
                 }
             }
         }
@@ -301,6 +403,7 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.formula_field.set(next)
             s.formula_field.select(nlen, nlen)
             s.formula_dirty = true
+            s.ac_index = 0u64
             cmds.focus(formula_input_id())
         }
         .OpenNameRange => {
@@ -602,10 +705,11 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             }
         }
         .CancelFormula => {
-            if s.context_menu is .Some(_) || s.sheet_menu is .Some(_) || s.val_dropdown_open {
+            if s.context_menu is .Some(_) || s.sheet_menu is .Some(_) || s.val_dropdown_open || s.export_menu_open {
                 s.context_menu = .None
                 s.sheet_menu = .None
                 s.val_dropdown_open = false
+                s.export_menu_open = false
             } else if s.has_secondary_bar() {
                 close_all_secondary_bars(mut s)
                 s.find_matches.clear()
@@ -657,6 +761,7 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .CloseContextMenu => {
             s.context_menu = .None
             s.sheet_menu = .None
+            s.export_menu_open = false
         }
         .Undo => {
             s.context_menu = .None
@@ -719,6 +824,41 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             let w = s.wb.auto_fit_col(s.wb.active_sheet, s.active.col)
             let col_lbl = core.col_to_letters(s.active.col)
             s.status_msg = "${col_lbl} genişliği sığdırıldı (${w.to_u32()} px)"
+        }
+        .AutoFitRow => {
+            s.context_menu = .None
+            let h = s.wb.auto_fit_row(s.wb.active_sheet, s.active.row)
+            s.status_msg = "Satır ${s.active.row + 1u32} yüksekliği sığdırıldı (${h.to_u32()} px)"
+        }
+        .HideRow => {
+            s.context_menu = .None
+            s.wb.hide_row(s.wb.active_sheet, s.active.row)
+            s.status_msg = "Satır ${s.active.row + 1u32} gizlendi"
+        }
+        .UnhideRows => {
+            s.context_menu = .None
+            s.wb.unhide_all_rows(s.wb.active_sheet)
+            s.status_msg = "Gizli satırlar gösterildi"
+        }
+        .HideCol => {
+            s.context_menu = .None
+            s.wb.hide_col(s.wb.active_sheet, s.active.col)
+            s.status_msg = "${core.col_to_letters(s.active.col)} sütunu gizlendi"
+        }
+        .UnhideCols => {
+            s.context_menu = .None
+            s.wb.unhide_all_cols(s.wb.active_sheet)
+            s.status_msg = "Gizli sütunlar gösterildi"
+        }
+        .ToggleWrap => {
+            s.context_menu = .None
+            s.wb.toggle_range_wrap(s.wb.active_sheet, s.selection_range())
+            s.status_msg = "Metin kaydırma güncellendi"
+        }
+        .ToggleExportMenu => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.export_menu_open = !s.export_menu_open
         }
         .ToggleFreeze => {
             s.context_menu = .None
@@ -1011,26 +1151,31 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .RequestSaveCsv => {
             s.context_menu = .None
+            s.export_menu_open = false
             commit_formula_if_dirty(mut s)
             s.pending_action = ACTION_SAVE_CSV
         }
         .RequestSaveXlsx => {
             s.context_menu = .None
+            s.export_menu_open = false
             commit_formula_if_dirty(mut s)
             s.pending_action = ACTION_SAVE_XLSX
         }
         .RequestSaveOds => {
             s.context_menu = .None
+            s.export_menu_open = false
             commit_formula_if_dirty(mut s)
             s.pending_action = ACTION_SAVE_ODS
         }
         .RequestSavePdf => {
             s.context_menu = .None
+            s.export_menu_open = false
             commit_formula_if_dirty(mut s)
             s.pending_action = ACTION_SAVE_PDF
         }
         .RequestSaveSqlite => {
             s.context_menu = .None
+            s.export_menu_open = false
             commit_formula_if_dirty(mut s)
             s.pending_action = ACTION_SAVE_SQLITE
         }

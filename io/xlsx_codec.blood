@@ -454,13 +454,23 @@ priv struct SheetSpec {
     path: str
 }
 
-priv fn parse_workbook_sheets(xml_bytes: [u8], rels: std.SecureMap<str, str>) -> Vec<SheetSpec> {
+priv struct ParsedDefinedName {
+    name: str
+    formula: str
+}
+
+priv fn parse_workbook_meta(xml_bytes: [u8], rels: std.SecureMap<str, str>) -> (Vec<SheetSpec>, Vec<ParsedDefinedName>) {
     let out: Vec<SheetSpec> = []
+    let names: Vec<ParsedDefinedName> = []
     let sc = xml.Scanner.new()
     sc.push(xml_bytes)
     sc.finish()
 
     let idx: u64 = 0u64
+    let in_dn = false
+    let cur_dn_name = ""
+    let dn_buf = std.bytes.Bytes.new()
+
     while true {
         let step = match try sc.next() {
             .Ok(st) => st
@@ -470,34 +480,55 @@ priv fn parse_workbook_sheets(xml_bytes: [u8], rels: std.SecureMap<str, str>) ->
             .Eof | .NeedMore => break,
             .Token { token } => {
                 let buf = sc.buffer()
-                if (token.kind is .StartTag || token.kind is .EmptyTag) && token.named(buf, "sheet") {
-                    if out.len() >= MAX_XLSX_SHEETS {
-                        break
+                match token.kind {
+                    .StartTag | .EmptyTag => {
+                        let is_empty = token.kind is .EmptyTag
+                        if token.named(buf, "sheet") {
+                            if out.len() < MAX_XLSX_SHEETS {
+                                idx += 1u64
+                                let name = if token.attr(buf, "name") is .Some(na) { na.value(buf) } else { "Sayfa${idx}" }
+                                let rid_opt: Option<str> = if token.attr_qualified(buf, "r:id") is .Some(ra) {
+                                    .Some(ra.value(buf))
+                                } else if token.attr(buf, "id") is .Some(ia) {
+                                    .Some(ia.value(buf))
+                                } else {
+                                    .None
+                                }
+                                let path = if rid_opt is .Some(rid) {
+                                    rels.get_cloned_str(rid) ?? "xl/worksheets/sheet${idx}.xml"
+                                } else {
+                                    "xl/worksheets/sheet${idx}.xml"
+                                }
+                                out.push(SheetSpec { name, path })
+                            }
+                        } else if !is_empty && token.named(buf, "definedName") {
+                            if token.attr(buf, "name") is .Some(na) {
+                                cur_dn_name = na.value(buf)
+                                dn_buf.clear()
+                                in_dn = true
+                            }
+                        }
                     }
-                    idx += 1u64
-                    let name = if token.attr(buf, "name") is .Some(na) {
-                        na.value(buf)
-                    } else {
-                        "Sayfa${idx}"
+                    .EndTag => {
+                        if in_dn && token.named(buf, "definedName") {
+                            let f = (dn_buf.to_str() ?? "").trim()
+                            if !cur_dn_name.is_empty() && !f.is_empty() {
+                                names.push(ParsedDefinedName { name: cur_dn_name.clone(), formula: f })
+                            }
+                            in_dn = false
+                        }
                     }
-                    let rid_opt: Option<str> = if token.attr_qualified(buf, "r:id") is .Some(ra) {
-                        .Some(ra.value(buf))
-                    } else if token.attr(buf, "id") is .Some(ia) {
-                        .Some(ia.value(buf))
-                    } else {
-                        .None
+                    .Text => {
+                        if in_dn {
+                            dn_buf.push_str(xml.decode(token.content(buf)))
+                        }
                     }
-                    let path = if rid_opt is .Some(rid) {
-                        rels.get_cloned_str(rid) ?? "xl/worksheets/sheet${idx}.xml"
-                    } else {
-                        "xl/worksheets/sheet${idx}.xml"
-                    }
-                    out.push(SheetSpec { name, path })
+                    _ => (),
                 }
             }
         }
     }
-    out
+    (out, names)
 }
 
 priv fn escape_text_if_formula(s: str) -> str {
@@ -512,7 +543,9 @@ priv struct ParsedSheetData {
     cells: Vec<(core.CellCoord, str)>
     styles: Vec<(core.CellCoord, u64)>
     col_widths: Vec<(u32, f32)>
+    row_heights: Vec<(u32, f32)>
     merges: Vec<core.CellRange>
+    cond_rules: Vec<core.CondFormatRule>
     freeze_rows: u32 = 0u32
     freeze_cols: u32 = 0u32
     max_row: u32 = 0u32
@@ -535,9 +568,23 @@ priv fn parse_worksheet_full(
     let items: Vec<(core.CellCoord, str)> = []
     let style_refs: Vec<(core.CellCoord, u64)> = []
     let col_widths: Vec<(u32, f32)> = []
+    let row_heights: Vec<(u32, f32)> = []
     let merges: Vec<core.CellRange> = []
+    let cond_rules: Vec<core.CondFormatRule> = []
     let freeze_rows: u32 = 0u32
     let freeze_cols: u32 = 0u32
+    let cur_cf_range: Option<core.CellRange> = .None
+    let cur_cf_type = ""
+    let cur_cf_op = ""
+    let cur_cf_text = ""
+    let cur_cf_bar_rgb: u32 = core.COLOR_UNSET
+    let cur_cf_bg_rgb: u32 = core.COLOR_UNSET
+    let cur_cf_fg_rgb: u32 = core.COLOR_UNSET
+    let cur_cf_f1 = ""
+    let cur_cf_f2 = ""
+    let in_cf_formula = false
+    let cf_formula_idx: u32 = 0u32
+    let cf_f_buf = std.bytes.Bytes.new()
 
     let sc = xml.Scanner.new()
     sc.push(xml_bytes)
@@ -602,11 +649,37 @@ priv fn parse_worksheet_full(
                                     merges.push(mr)
                                 }
                             }
+                        } else if token.named(buf, "conditionalFormatting") {
+                            cur_cf_range = if token.attr(buf, "sqref") is .Some(sq) {
+                                parse_a1_range_ref(sq.value(buf))
+                            } else { .None }
+                        } else if token.named(buf, "cfRule") {
+                            cur_cf_type = if token.attr(buf, "type") is .Some(a) { a.value(buf) } else { "" }
+                            cur_cf_op = if token.attr(buf, "operator") is .Some(a) { a.value(buf) } else { "" }
+                            cur_cf_text = if token.attr(buf, "text") is .Some(a) { a.value(buf) } else { "" }
+                            cur_cf_bar_rgb = if token.attr(buf, "bsBarRgb") is .Some(a) { parse_hex_rgb(a.value(buf)) } else { core.COLOR_UNSET }
+                            cur_cf_bg_rgb = if token.attr(buf, "bsBgRgb") is .Some(a) { parse_hex_rgb(a.value(buf)) } else { core.COLOR_UNSET }
+                            cur_cf_fg_rgb = if token.attr(buf, "bsFgRgb") is .Some(a) { parse_hex_rgb(a.value(buf)) } else { core.COLOR_UNSET }
+                            cur_cf_f1 = ""
+                            cur_cf_f2 = ""
+                            cf_formula_idx = 0u32
+                        } else if token.named(buf, "color") && cur_cf_type == "dataBar" {
+                            if token.attr(buf, "rgb") is .Some(a) {
+                                cur_cf_bar_rgb = parse_hex_rgb(a.value(buf))
+                            }
+                        } else if token.named(buf, "formula") && cur_cf_range is .Some(_) {
+                            in_cf_formula = true
+                            cf_f_buf.clear()
                         } else if token.named(buf, "row") {
                             if token.attr(buf, "r") is .Some(ra) {
                                 let parsed_r = parse_u64_safe(ra.value(buf), cur_row.to_u64() + 1u64)
                                 if parsed_r > 0u64 && parsed_r <= core.MAX_ROWS.to_u64() {
                                     cur_row = (parsed_r - 1u64).to_u32()
+                                }
+                            }
+                            if token.attr(buf, "ht") is .Some(hta) {
+                                if core.parse_f64_strict(hta.value(buf)) is .Some(ht_pt) {
+                                    row_heights.push((cur_row, (ht_pt * 1.333).to_f32()))
                                 }
                             }
                             next_col = 0u32
@@ -681,6 +754,22 @@ priv fn parse_worksheet_full(
                                     merges.push(mr)
                                 }
                             }
+                        } else if token.named(buf, "color") && cur_cf_type == "dataBar" {
+                            if token.attr(buf, "rgb") is .Some(a) {
+                                cur_cf_bar_rgb = parse_hex_rgb(a.value(buf))
+                            }
+                        } else if token.named(buf, "cfRule") {
+                            if cur_cf_range is .Some(rng) {
+                                let t = if token.attr(buf, "type") is .Some(a) { a.value(buf) } else { "" }
+                                let txt = if token.attr(buf, "text") is .Some(a) { a.value(buf) } else { "" }
+                                let bg = if token.attr(buf, "bsBgRgb") is .Some(a) { parse_hex_rgb(a.value(buf)) } else { core.COLOR_UNSET }
+                                let fg = if token.attr(buf, "bsFgRgb") is .Some(a) { parse_hex_rgb(a.value(buf)) } else { core.COLOR_UNSET }
+                                if t == "containsText" && !txt.is_empty() {
+                                    cond_rules.push(core.CondFormatRule { range: rng, op: .Contains, text_query: txt, bg_rgb: bg, fg_rgb: fg })
+                                } else if t == "colorScale" {
+                                    cond_rules.push(core.CondFormatRule { range: rng, op: .ColorScale })
+                                }
+                            }
                         } else if token.named(buf, "row") {
                             cur_row += 1u32
                             next_col = 0u32
@@ -700,7 +789,35 @@ priv fn parse_worksheet_full(
                         }
                     }
                     .EndTag => {
-                        if token.named(buf, "row") {
+                        if token.named(buf, "formula") && in_cf_formula {
+                            let fs = (cf_f_buf.to_str() ?? "").trim()
+                            if cf_formula_idx == 0u32 { cur_cf_f1 = fs } else { cur_cf_f2 = fs }
+                            cf_formula_idx += 1u32
+                            in_cf_formula = false
+                        } else if token.named(buf, "cfRule") {
+                            if cur_cf_range is .Some(rng) {
+                                if cur_cf_type == "dataBar" {
+                                    cond_rules.push(core.CondFormatRule { range: rng, op: .DataBar, bar_rgb: cur_cf_bar_rgb })
+                                } else if cur_cf_type == "colorScale" {
+                                    cond_rules.push(core.CondFormatRule { range: rng, op: .ColorScale })
+                                } else if cur_cf_type == "containsText" && !cur_cf_text.is_empty() {
+                                    cond_rules.push(core.CondFormatRule { range: rng, op: .Contains, text_query: cur_cf_text.clone(), bg_rgb: cur_cf_bg_rgb, fg_rgb: cur_cf_fg_rgb })
+                                } else if cur_cf_type == "cellIs" {
+                                    let t1 = core.parse_f64_strict(cur_cf_f1) ?? 0.0
+                                    let t2 = core.parse_f64_strict(cur_cf_f2) ?? 0.0
+                                    let op: core.CondOp = if cur_cf_op == "greaterThan" { .Gt }
+                                        else if cur_cf_op == "lessThan" { .Lt }
+                                        else if cur_cf_op == "greaterThanOrEqual" { .Ge }
+                                        else if cur_cf_op == "lessThanOrEqual" { .Le }
+                                        else if cur_cf_op == "between" { .Between }
+                                        else { .Eq }
+                                    cond_rules.push(core.CondFormatRule { range: rng, op, threshold1: t1, threshold2: t2, bg_rgb: cur_cf_bg_rgb, fg_rgb: cur_cf_fg_rgb })
+                                }
+                            }
+                            cur_cf_type = ""
+                        } else if token.named(buf, "conditionalFormatting") {
+                            cur_cf_range = .None
+                        } else if token.named(buf, "row") {
                             cur_row += 1u32
                         } else if token.named(buf, "f") {
                             in_f = false
@@ -757,7 +874,9 @@ priv fn parse_worksheet_full(
                         }
                     }
                     .Text => {
-                        if in_c {
+                        if in_cf_formula {
+                            cf_f_buf.push_str(xml.decode(token.content(buf)))
+                        } else if in_c {
                             if in_f {
                                 f_buf.push_str(xml.decode(token.content(buf)))
                             } else if in_v {
@@ -787,7 +906,9 @@ priv fn parse_worksheet_full(
         cells: move items,
         styles: move style_refs,
         col_widths: move col_widths,
+        row_heights: move row_heights,
         merges: move merges,
+        cond_rules: move cond_rules,
         freeze_rows,
         freeze_cols,
         max_row: max_row_seen,
@@ -821,10 +942,12 @@ pub fn import_xlsx_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats f
         std.SecureMap.with_key<str, str>(core.make_sip_key(0x3232u64))
     }
 
-    let specs: Vec<SheetSpec> = if read_zip_entry_opt(archive, "xl/workbook.xml", opts) is .Some(wb_bytes) {
-        parse_workbook_sheets(wb_bytes.view_of(), rels)
+    let (specs, def_names) = if read_zip_entry_opt(archive, "xl/workbook.xml", opts) is .Some(wb_bytes) {
+        parse_workbook_meta(wb_bytes.view_of(), rels)
     } else {
-        [SheetSpec { name: "Sayfa1", path: "xl/worksheets/sheet1.xml" }]
+        let def_specs: Vec<SheetSpec> = [SheetSpec { name: "Sayfa1", path: "xl/worksheets/sheet1.xml" }]
+        let empty_names: Vec<ParsedDefinedName> = []
+        (move def_specs, move empty_names)
     }
 
     if specs.len() == 0u64 {
@@ -863,14 +986,40 @@ pub fn import_xlsx_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats f
             for wp in parsed.col_widths {
                 next_wb.set_col_width(idx, wp.0, wp.1)
             }
+            for hp in parsed.row_heights {
+                next_wb.set_row_height(idx, hp.0, hp.1)
+            }
             for mr in parsed.merges {
                 let _ = next_wb.toggle_merge_range(idx, mr)
+            }
+            for cr in move parsed.cond_rules {
+                next_wb.add_cond_rule(idx, move cr)
             }
             if parsed.freeze_rows > 0u32 || parsed.freeze_cols > 0u32 {
                 next_wb.set_freeze(idx, parsed.freeze_rows, parsed.freeze_cols)
             }
         }
         idx += 1u64
+    }
+
+    // Restore workbook-level <definedNames>
+    for dn in def_names {
+        let f = dn.formula.trim()
+        let bang = try { f.find("!")? } catch { std.NotFound { .. } => f.len() }
+        if bang < f.len() {
+            let sh_part = f[0u64..bang].trim()
+            let clean_sh = if sh_part.starts_with("'") && sh_part.ends_with("'") && sh_part.len() >= 2u64 {
+                sh_part[1u64..(sh_part.len() - 1u64)].clone()
+            } else { sh_part }
+            let ref_part = f[(bang + 1u64)..f.len()].trim()
+            if next_wb.find_sheet(clean_sh) is .Some(sh_i) {
+                if parse_a1_range_ref(ref_part) is .Some(rng) {
+                    let _ = next_wb.define_name(dn.name, sh_i, rng)
+                } else if core.parse_a1(ref_part) is .Some(c0) {
+                    let _ = next_wb.define_name(dn.name, sh_i, core.CellRange { start: c0, end: c0 })
+                }
+            }
+        }
     }
 
     next_wb.undo_stack.clear()
@@ -1154,7 +1303,12 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
             sort_u32_vec(mut cols)
             out.push_str("<row r=\"")
             out.push_u64(r.to_u64() + 1u64)
-            out.push_str("\">")
+            out.push_str("\"")
+            if wb.sheets[sheet_idx].row_heights.get_cloned(r) is .Some(rh_px) {
+                let ht_pt = core.format_number(rh_px.to_f64() / 1.333)
+                out.push_str(" ht=\"${ht_pt}\" customHeight=\"1\"")
+            }
+            out.push_str(">")
             for col in cols {
                 let coord = core.CellCoord.new(r, col)
                 let a1 = core.format_a1(coord)
@@ -1250,6 +1404,47 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
         out.push_str("</mergeCells>")
     }
 
+    // Conditional formatting (<conditionalFormatting>)
+    let rules = wb.sheets[sheet_idx].cond_rules.view_of()
+    let r_pri: u64 = 1u64
+    for rule in rules {
+        let sq = core.format_range(rule.range.normalized())
+        out.push_str("<conditionalFormatting sqref=\"${sq}\">")
+        let bg_attr = if core.has_rgb(rule.bg_rgb) { " bsBgRgb=\"${format_hex_argb(rule.bg_rgb)}\"" } else { "" }
+        let fg_attr = if core.has_rgb(rule.fg_rgb) { " bsFgRgb=\"${format_hex_argb(rule.fg_rgb)}\"" } else { "" }
+        match rule.op {
+            .DataBar => {
+                let bcol = if core.has_rgb(rule.bar_rgb) { format_hex_argb(rule.bar_rgb) } else { "FFE11D48" }
+                out.push_str("<cfRule type=\"dataBar\" priority=\"${r_pri}\" bsBarRgb=\"${bcol}\"><dataBar><cfvo type=\"min\"/><cfvo type=\"max\"/><color rgb=\"${bcol}\"/></dataBar></cfRule>")
+            }
+            .ColorScale => {
+                out.push_str("<cfRule type=\"colorScale\" priority=\"${r_pri}\"><colorScale><cfvo type=\"min\"/><cfvo type=\"percentile\" val=\"50\"/><cfvo type=\"max\"/><color rgb=\"FFF43F5E\"/><color rgb=\"FFF59E0B\"/><color rgb=\"FF10B981\"/></colorScale></cfRule>")
+            }
+            .Contains => {
+                out.push_str("<cfRule type=\"containsText\" operator=\"containsText\" priority=\"${r_pri}\" text=\"")
+                xml.escape_attr(mut out, rule.text_query)
+                out.push_str("\"${bg_attr}${fg_attr}/>")
+            }
+            _ => {
+                let op_s = match rule.op {
+                    .Gt => "greaterThan",
+                    .Lt => "lessThan",
+                    .Ge => "greaterThanOrEqual",
+                    .Le => "lessThanOrEqual",
+                    .Between => "between",
+                    _ => "equal",
+                }
+                out.push_str("<cfRule type=\"cellIs\" operator=\"${op_s}\" priority=\"${r_pri}\"${bg_attr}${fg_attr}><formula>${core.format_number(rule.threshold1)}</formula>")
+                if rule.op is .Between {
+                    out.push_str("<formula>${core.format_number(rule.threshold2)}</formula>")
+                }
+                out.push_str("</cfRule>")
+            }
+        }
+        out.push_str("</conditionalFormatting>")
+        r_pri += 1u64
+    }
+
     out.push_str("</worksheet>")
     out
 }
@@ -1311,7 +1506,29 @@ priv fn build_workbook_xml(wb: core.Workbook) -> std.bytes.Bytes {
         out.push_str("\" sheetId=\"${num}\" r:id=\"rId${num}\"/>")
         i += 1u64
     }
-    out.push_str("</sheets></workbook>")
+    out.push_str("</sheets>")
+    let nkeys = wb.named_ranges.keys()
+    if nkeys.len() > 0u64 {
+        out.push_str("<definedNames>")
+        for k in nkeys {
+            if wb.named_ranges.get_view(k) is .Some(nt) {
+                if nt.sheet_idx < wb.sheets.len() {
+                    let sh_n = wb.sheets[nt.sheet_idx].name.clone()
+                    let norm = nt.range.normalized()
+                    let s_ref = core.format_a1_ref(core.ParsedA1Ref { coord: norm.start, abs_col: true, abs_row: true })
+                    let e_ref = core.format_a1_ref(core.ParsedA1Ref { coord: norm.end, abs_col: true, abs_row: true })
+                    let rng_s = if norm.start == norm.end { s_ref } else { "${s_ref}:${e_ref}" }
+                    out.push_str("<definedName name=\"")
+                    xml.escape_attr(mut out, nt.display_name)
+                    out.push_str("\">'")
+                    xml.escape_text(mut out, sh_n)
+                    out.push_str("'!${rng_s}</definedName>")
+                }
+            }
+        }
+        out.push_str("</definedNames>")
+    }
+    out.push_str("</workbook>")
     out
 }
 

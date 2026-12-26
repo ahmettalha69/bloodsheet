@@ -239,8 +239,7 @@ try {
   const hDrag = step(EV.up, 0, Math.round(420 * 16), Math.round(228 * 16))
   assert(readText(handle, hDrag).includes('B2:D4'), 'drag select should select B2:D4')
 
-  // 13. Phase 7: Formula Engine 2.0 (SUMIFS, INDEX+MATCH, REGEXEXTRACT, TODAY, Named Range, Autocomplete)
-  // Reload fresh sample via toolbar or test directly on current sheet
+  // 13. Phase 7 & 11: Formula Engine 2.0 + Keyboard Autocomplete Navigation (ArrowDown + Tab)
   e.sheet_set_today_serial(handle, 46022.0, 46022.5)
   step(EV.down, 0, Math.round(180 * 16), Math.round(350 * 16)) // Select an empty cell around row 8-9
   const acOk = withBytes('=SUM', (ptr, len) => e.sheet_begin_type(handle, ptr, len) >>> 0)
@@ -248,6 +247,20 @@ try {
   const hAc = step(0, 0, 0, 0)
   const acText = readText(handle, hAc)
   assert(acText.includes('SUMIFS') && acText.includes('SUMPRODUCT'), 'formula autocomplete popover should list SUMIFS & SUMPRODUCT')
+
+  // Phase 11 keyboard autocomplete: ArrowDown (63233) selects second suggestion (SUMIF), Tab (9) completes it
+  assert.equal(e.sheet_autocomplete_key(handle, 63233) >>> 0, 1, 'autocomplete ArrowDown should be handled')
+  assert.equal(e.sheet_autocomplete_key(handle, 9) >>> 0, 1, 'autocomplete Tab should accept suggestion')
+  const hAcTab = step(0, 0, 0, 0)
+  const acField = readControls(handle, hAcTab).find(c => c.role === ROLE.textField)
+  assert(acField && acField.value.startsWith('=SUMIF('), `expected =SUMIF( after ArrowDown+Tab, got ${acField?.value}`)
+
+  // Phase 11 point-and-click formula ref insertion: click E2 (x=540, y=176) while editing =SUMIF(
+  step(EV.down, 0, Math.round(540 * 16), Math.round(176 * 16))
+  const hPick = step(EV.up, 0, Math.round(540 * 16), Math.round(176 * 16))
+  const pickField = readControls(handle, hPick).find(c => c.role === ROLE.textField)
+  assert(pickField && pickField.value.includes('=SUMIF(E2'), `expected point-and-click ref E2, got ${pickField?.value}`)
+  step(EV.key, 0, 27, 0) // Escape formula edit
 
   // Test REGEXEXTRACT + TODAY + DATE via paste_tsv
   const p7Count = withBytes(
@@ -260,13 +273,13 @@ try {
   assert(p7Text.includes('9052'), 'REGEXEXTRACT should evaluate to 9052')
   assert(p7Text.includes('46022'), 'TODAY() should evaluate to synced serial 46022')
 
-  // 14. Phase 8 & 9: Data Tools UI controls + LibreOffice .ods round-trip + Pure Blood PDF export
+  // 14. Phase 8, 9 & 11: Data Tools UI controls + unified Dışa Aktar ▾ menu + ODS/PDF export
   const p8Check = withBytes('=SUBTOTAL(9,B1:B3)', (ptr, len) => e.sheet_paste_tsv(handle, ptr, len) >>> 0)
   assert.equal(p8Check, 1, 'SUBTOTAL paste failed')
   const hP8 = step(0, 0, 0, 0)
   const p8Text = readText(handle, hP8)
   assert(p8Text.includes('Filtre') && p8Text.includes('Doğrula') && p8Text.includes('Pivot') && p8Text.includes('Grafik'), 'Phase 8/9 ribbon buttons missing')
-  assert(p8Text.includes('ODS') && p8Text.includes('PDF'), 'Phase 9 ODS/PDF toolbar buttons missing')
+  assert(p8Text.includes('Kaydır') && p8Text.includes('Dışa Aktar'), 'Phase 11 Kaydır & Dışa Aktar toolbar controls missing')
 
   // Export ODS -> verify ZIP magic -> re-import ODS
   const odsLen = e.sheet_export_ods_len(handle) >>> 0
@@ -305,7 +318,6 @@ try {
   assert(pdfStr.startsWith('%PDF-1.4\n') && pdfStr.endsWith('%%EOF\n'), 'invalid PDF 1.4 structure')
 
   // 15. Phase 10: Pure Blood SQLite 3 binary export -> header check -> re-import round-trip
-  assert(p8Text.includes('SQLite'), 'Phase 10 SQLite toolbar button missing')
   const sqLen = e.sheet_export_sqlite_len(handle) >>> 0
   assert(sqLen >= 8192 && (sqLen % 4096) === 0, `expected valid sqlite 4096-aligned size, got ${sqLen}`)
   const sqPtr = alloc(sqLen)

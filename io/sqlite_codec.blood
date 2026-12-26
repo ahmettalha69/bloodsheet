@@ -562,8 +562,95 @@ priv fn quote_sql_ident(name: str) -> str {
     "\"${clean}\""
 }
 
+/// Packs leaf cells into one or more 4096-byte leaf pages (`0x0d`), creating an interior B-tree
+/// root page (`0x05`) automatically when cells exceed a single page. Returns `(root_page_num, all_pages)`.
+priv fn build_table_btree_pages(cells: [Vec<u8>], first_page_num: u64) -> (u64, Vec<Vec<u8>>) {
+    // Partition cells into leaf pages (each holding up to SQLITE_PAGE_SIZE bytes)
+    let leaf_chunks: Vec<(u64, Vec<Vec<u8>>)> = [] // (max_rowid, cells)
+    let cur_cells: Vec<Vec<u8>> = []
+    let cur_used: u64 = 8u64 // leaf header = 8 bytes
+    let cur_max_id: u64 = 0u64
+
+    let idx: u64 = 0u64
+    while idx < cells.len() {
+        let clen = cells[idx].len()
+        let need = clen + 2u64
+        if cur_cells.len() > 0u64 && cur_used + need > SQLITE_PAGE_SIZE {
+            leaf_chunks.push((cur_max_id, move cur_cells))
+            cur_cells = []
+            cur_used = 8u64
+        }
+        let cp: Vec<u8> = []
+        for b in cells[idx] { cp.push(b) }
+        cur_cells.push(move cp)
+        cur_used += need
+        cur_max_id = idx + 1u64
+        idx += 1u64
+    }
+    if cur_cells.len() > 0u64 || leaf_chunks.len() == 0u64 {
+        leaf_chunks.push((cur_max_id, move cur_cells))
+    }
+
+    if leaf_chunks.len() == 1u64 {
+        let pg = pack_leaf_page(leaf_chunks[0u64].1.view_of(), 0u64)
+        return (first_page_num, [move pg])
+    }
+
+    // Multiple leaf pages -> page `first_page_num` is Interior Table B-tree (`0x05`),
+    // followed by leaf pages `first_page_num + 1 .. first_page_num + leaf_chunks.len()`.
+    let pages: Vec<Vec<u8>> = []
+    let interior: Vec<u8> = []
+    let z: u64 = 0u64
+    while z < SQLITE_PAGE_SIZE {
+        interior.push(0u8)
+        z += 1u64
+    }
+    let content_top: u64 = SQLITE_PAGE_SIZE
+    let ptr_pos: u64 = 12u64 // Interior header = 12 bytes
+    let n_leaves = leaf_chunks.len()
+    let written_keys: u64 = 0u64
+
+    let li: u64 = 0u64
+    while li + 1u64 < n_leaves {
+        let child_page = first_page_num + 1u64 + li
+        let max_key = leaf_chunks[li].0
+        let cell_b = std.bytes.Bytes.new()
+        push_be_u32(mut cell_b, child_page)
+        push_varint(mut cell_b, max_key)
+        let cv = cell_b.view_of()
+        if ptr_pos + 2u64 + cv.len() <= content_top {
+            content_top -= cv.len()
+            let k: u64 = 0u64
+            while k < cv.len() {
+                interior[content_top + k] = cv[k]
+                k += 1u64
+            }
+            write_be_u16_at(mut interior, ptr_pos, content_top)
+            ptr_pos += 2u64
+            written_keys += 1u64
+        }
+        li += 1u64
+    }
+
+    let right_child_page = first_page_num + n_leaves
+    interior[0u64] = 0x05u8 // Interior table B-tree
+    write_be_u16_at(mut interior, 1u64, 0u64)
+    write_be_u16_at(mut interior, 3u64, written_keys)
+    write_be_u16_at(mut interior, 5u64, content_top)
+    interior[7u64] = 0u8
+    write_be_u32_at(mut interior, 8u64, right_child_page)
+    pages.push(move interior)
+
+    let ci: u64 = 0u64
+    while ci < n_leaves {
+        pages.push(pack_leaf_page(leaf_chunks[ci].1.view_of(), 0u64))
+        ci += 1u64
+    }
+    (first_page_num, move pages)
+}
+
 /// Serializes the entire multi-sheet `Workbook` into a standard SQLite 3 binary database (`.sqlite`).
-/// Each sheet becomes a real SQLite table queryable in `sqlite3`, Python `sqlite3`, DB Browser, and BloodSheet.
+/// Supports multi-page B-trees (`0x05` interior + `0x0d` leaf) for large sheets.
 pub fn export_sqlite_bytes(wb: core.Workbook) -> Vec<u8> fails { IoCodecError } {
     let sheet_count = wb.sheets.len()
     if sheet_count == 0u64 {
@@ -572,11 +659,11 @@ pub fn export_sqlite_bytes(wb: core.Workbook) -> Vec<u8> fails { IoCodecError } 
 
     let master_cells: Vec<Vec<u8>> = []
     let table_pages: Vec<Vec<u8>> = []
+    let next_page_num: u64 = 2u64
 
     let si: u64 = 0u64
     while si < sheet_count && si < MAX_SQLITE_TABLES {
         let tname = wb.sheets[si].name.clone()
-        let rootpage = si + 2u64
         let (raw_mr, raw_mc) = wb.sheet_bounds(si)
         let mc = if raw_mc == 0u32 { 1u32 } else if raw_mc > 32u32 { 32u32 } else { raw_mc }
         let mr = if raw_mr == 0u32 { 1u32 } else { raw_mr }
@@ -593,17 +680,7 @@ pub fn export_sqlite_bytes(wb: core.Workbook) -> Vec<u8> fails { IoCodecError } 
         }
         let sql = "CREATE TABLE ${quote_sql_ident(tname)} (${col_defs.to_str() ?? "c1"})"
 
-        let m_fields: Vec<SqliteField> = [
-            .Text { s: "table" },
-            .Text { s: tname.clone() },
-            .Text { s: tname.clone() },
-            .Int { v: rootpage.to_i64() },
-            .Text { s: sql },
-        ]
-        let m_rec = encode_sqlite_record(m_fields.view_of())
-        master_cells.push(build_leaf_cell(si + 1u64, m_rec.view_of()))
-
-        // Pack data rows (row >= 1) into table leaf page
+        // Pack data rows (row >= 1) into one or more leaf pages (with interior root if > 1 page)
         let data_cells: Vec<Vec<u8>> = []
         let rowid: u64 = 1u64
         let r: u32 = 1u32
@@ -644,7 +721,22 @@ pub fn export_sqlite_bytes(wb: core.Workbook) -> Vec<u8> fails { IoCodecError } 
             r += 1u32
         }
 
-        table_pages.push(pack_leaf_page(data_cells.view_of(), 0u64))
+        let (rootpage, built_pages) = build_table_btree_pages(data_cells.view_of(), next_page_num)
+        next_page_num += built_pages.len()
+        for pg in move built_pages {
+            table_pages.push(move pg)
+        }
+
+        let m_fields: Vec<SqliteField> = [
+            .Text { s: "table" },
+            .Text { s: tname.clone() },
+            .Text { s: tname.clone() },
+            .Int { v: rootpage.to_i64() },
+            .Text { s: sql },
+        ]
+        let m_rec = encode_sqlite_record(m_fields.view_of())
+        master_cells.push(build_leaf_cell(si + 1u64, m_rec.view_of()))
+
         si += 1u64
     }
 

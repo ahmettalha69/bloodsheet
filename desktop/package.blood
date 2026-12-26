@@ -2,7 +2,7 @@ Package {
     name: "desktop"
     version: "0.1.0"
     entry: "desktop.main"
-    caps: []
+    caps: [.Env, .Fs]
     deps: [
         Dep { name: "core", source: .Path { path: "../core" } },
         Dep { name: "io", source: .Path { path: "../io" } },

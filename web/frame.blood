@@ -48,7 +48,7 @@ pub fn step_surface(
         s.model.open_context_menu_at(px, py)
         s.surface.win.invalidate()
         eff_kind = 0u32
-    } else if kind == ui.engine.EV_DOWN && s.model.context_menu is .None && s.model.sheet_menu is .None {
+    } else if kind == ui.engine.EV_DOWN && s.model.context_menu is .None && s.model.sheet_menu is .None && !s.model.export_menu_open {
         let px = a.to_f32() / 16.0
         let py = b.to_f32() / 16.0
         if hit_col_border(s.model, px, py) is .Some(col) {
@@ -67,17 +67,42 @@ pub fn step_surface(
             }
             s.surface.win.invalidate()
             eff_kind = 0u32
-        } else if hit_autofill_handle(s.model, px, py) {
+        } else if hit_row_border(s.model, px, py) is .Some(row) {
+            // Double-click auto-fits row height; drag resizes row height interactively
+            if s.model.last_row_border_row == row && now_ns >= s.model.last_row_border_ns && (now_ns - s.model.last_row_border_ns) < 380_000_000u64 {
+                let h = s.model.wb.auto_fit_row(s.model.wb.active_sheet, row)
+                s.model.status_msg = "Satır ${row + 1u32} yüksekliği sığdırıldı (${h.to_u32()} px)"
+                s.model.last_row_border_ns = 0u64
+                s.model.drag = .None
+            } else {
+                let cur_h = s.model.wb.get_row_height(s.model.wb.active_sheet, row)
+                s.model.last_row_border_row = row
+                s.model.last_row_border_ns = now_ns
+                s.model.drag = .ResizeRow { row, start_y: py, start_h: cur_h }
+            }
+            s.surface.win.invalidate()
+            eff_kind = 0u32
+        } else if hit_autofill_handle(s.model, px, py) && !is_formula_picking_ready(s.model) {
             let src = s.model.selection_range()
             s.model.drag = .Autofill { src, dst: src }
             s.surface.win.invalidate()
             eff_kind = 0u32
         } else if hit_cell_at(s.model, px, py) is .Some(coord) {
-            let shift_held = (mods & 2u32) != 0u32
-            move_active(mut s.model, coord.row, coord.col, shift_held)
-            s.model.drag = .SelectRange
-            s.surface.win.invalidate()
-            eff_kind = 0u32
+            if is_formula_picking_ready(s.model) {
+                let insert_at = s.model.formula_field.value.len()
+                let ref_s = core.format_a1(coord)
+                let new_end = replace_formula_ref_span(mut s.model, insert_at, insert_at, ref_s)
+                s.model.drag = .PickFormulaRef { anchor: coord, insert_at, insert_end: new_end }
+                s.model.status_msg = "Formüle eklendi: ${ref_s}"
+                s.surface.win.invalidate()
+                eff_kind = 0u32
+            } else {
+                let shift_held = (mods & 2u32) != 0u32
+                move_active(mut s.model, coord.row, coord.col, shift_held)
+                s.model.drag = .SelectRange
+                s.surface.win.invalidate()
+                eff_kind = 0u32
+            }
         }
     } else if kind == ui.engine.EV_MOVE {
         let px = a.to_f32() / 16.0
@@ -89,6 +114,14 @@ pub fn step_surface(
                         s.model.active = coord
                         s.surface.win.invalidate()
                     }
+                }
+            }
+            .PickFormulaRef { anchor, insert_at, insert_end } => {
+                if hit_cell_at(s.model, px, py) is .Some(coord) {
+                    let ref_s = core.format_range(core.CellRange { start: anchor, end: coord }.normalized())
+                    let new_end = replace_formula_ref_span(mut s.model, insert_at, insert_end, ref_s)
+                    s.model.drag = .PickFormulaRef { anchor, insert_at, insert_end: new_end }
+                    s.surface.win.invalidate()
                 }
             }
             .Autofill { src, dst } => {
@@ -112,6 +145,11 @@ pub fn step_surface(
                 s.model.wb.set_col_width(s.model.wb.active_sheet, col, next_w)
                 s.surface.win.invalidate()
             }
+            .ResizeRow { row, start_y, start_h } => {
+                let next_h = start_h + (py - start_y)
+                s.model.wb.set_row_height(s.model.wb.active_sheet, row, next_h)
+                s.surface.win.invalidate()
+            }
             .None => (),
         }
     } else if kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR {
@@ -127,7 +165,7 @@ pub fn step_surface(
                 }
                 s.surface.win.invalidate()
             }
-            .SelectRange | .ResizeCol { .. } => {
+            .SelectRange | .ResizeCol { .. } | .ResizeRow { .. } | .PickFormulaRef { .. } => {
                 s.model.drag = .None
                 s.surface.win.invalidate()
             }
@@ -466,4 +504,15 @@ pub fn sheet_set_today_serial(handle: u64, today_serial: f64, now_serial: f64) -
     s.model.wb.rebuild_graph_and_recalc()
     s.surface.win.invalidate()
     1u32
+}
+
+@export("sheet_autocomplete_key")
+pub fn sheet_autocomplete_key(handle: u64, key_code: u32) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let handled = s.model.handle_autocomplete_key(key_code)
+    if handled != 0u32 {
+        s.surface.win.invalidate()
+    }
+    handled
 }

@@ -1,9 +1,37 @@
 namespace desktop
 
+priv fn load_initial_file_if_set(mut model: web.AppModel) needs { std.sys.Env, std.sys.Fs } {
+    let path = match std.sys.Env.var_non_empty("BLOODSHEET_FILE") {
+        .Some(p) => p
+        .None => return
+    }
+    let bytes = match try std.sys.Fs.read_regular_bounded(path, 32_000_000u64) {
+        .Ok(b) => move b
+        .Err(_) => {
+            model.status_msg = "Dosya okunamadı: ${path}"
+            return
+        }
+    }
+    let slice = bytes.view_of()
+    if io.is_parquet_magic(slice) {
+        let _ = model.import_parquet_host(slice)
+    } else if io.is_sqlite_magic(slice) {
+        let _ = model.import_sqlite_host(slice)
+    } else if io.is_ods_archive(slice) {
+        let _ = model.import_ods_host(slice)
+    } else if io.is_xlsx_magic(slice) {
+        let _ = model.import_xlsx_host(slice)
+    } else {
+        let _ = model.import_csv_host(slice)
+    }
+}
+
 /// Launches BloodSheet as a native GPU desktop application
 /// (D3D12 + DirectWrite + Win32 on Windows, Metal on macOS, Vulkan/Wayland on Linux).
-pub fn main() -> u8 {
+/// Set `BLOODSHEET_FILE=path/to/file.xlsx` (or `.ods`/`.csv`/`.sqlite`/`.parquet`) to open a local file directly.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
     let model = web.AppModel.new()
+    load_initial_file_if_set(mut model)
     provide { ui.WindowHost } {
         ui.run("BloodSheet", 1280.0, 820.0, move model, web.draw, web.on)
     }

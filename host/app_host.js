@@ -387,6 +387,11 @@ async function openWindow(bytes, width, height, reduced) {
       if (typeof fn !== 'function') return 0
       return guard(() => fn(handle, todaySerial, nowSerial) >>> 0)
     },
+    autocompleteKey(keyCode) {
+      const fn = e.sheet_autocomplete_key
+      if (typeof fn !== 'function') return 0
+      return guard(() => fn(handle, keyCode) >>> 0)
+    },
     edit(now, id, command, anchor, caret, data = '', basis = undefined) {
       const payload = encoder.encode(data)
       if (payload.length > MAX_EDIT_BYTES) return false
@@ -1647,6 +1652,19 @@ export async function start(opts = {}) {
     const inInput = isSheetInput(e.target) || isSheetInput(active)
     const mods = modsFor(e)
     if (inInput) {
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Tab') && ui.hasExport('sheet_autocomplete_key')) {
+        const acCode = e.key === 'ArrowDown' ? 63233 : e.key === 'ArrowUp' ? 63232 : 9
+        if (ui.autocompleteKey(acCode)) {
+          e.preventDefault()
+          send()
+          const formulaInput = access.querySelector('input')
+          if (formulaInput && typeof formulaInput.setSelectionRange === 'function') {
+            const end = formulaInput.value.length
+            formulaInput.setSelectionRange(end, end)
+          }
+          return
+        }
+      }
       if (e.key === 'Escape') {
         e.preventDefault()
         clearPointerFocus()

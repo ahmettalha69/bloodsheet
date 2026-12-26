@@ -274,6 +274,9 @@ priv fn draw_context_menu(s: AppModel, menu: ContextMenu, pal: Palette, mut v: u
                 ctx_menu_row(mut v, "m-insc", "Sola Sütun Ekle", "", item_st, lbl_st, kbd_st, .InsertCol)
                 ctx_menu_row(mut v, "m-delc", "Sütunu Sil", "", danger_item_st, danger_lbl_st, kbd_st, .DeleteCol)
                 ctx_menu_row(mut v, "m-fitc", "Sütunu Sığdır", "", item_st, lbl_st, kbd_st, .AutoFitCol)
+                ctx_menu_row(mut v, "m-hider", "Satırı Gizle", "", item_st, lbl_st, kbd_st, .HideRow)
+                ctx_menu_row(mut v, "m-hidec", "Sütunu Gizle", "", item_st, lbl_st, kbd_st, .HideCol)
+                ctx_menu_row(mut v, "m-unhide", "Gizlileri Göster", "", item_st, lbl_st, kbd_st, .UnhideRows)
 
                 v.rect("sep3", ui.Box { w: .Fill, h: .Fixed(1.0), style: sep_st })
 
@@ -412,6 +415,45 @@ priv fn find_selection_named_label(s: AppModel, sel: core.CellRange) -> Option<s
     .None
 }
 
+priv fn draw_export_menu(pal: Palette, mut v: ui.View<Msg>) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(pal.toolbar_bg),
+        border_w: 1.0,
+        border: .Some(pal.border),
+        radius: 10.0,
+        pad: ui.Insets.all(6.0),
+        shadow_blur: 20.0,
+        shadow_dy: 8.0,
+        shadow_alpha: 0.45,
+        clip_children: true,
+    })
+    let item_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.btn_hover),
+        pressed_bg: .Some(pal.btn_pressed),
+        radius: 6.0,
+        pad: ui.Insets.xy(10.0, 4.0),
+    })
+    let lbl_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+    let kbd_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+
+    v.stack("exp-menu-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .CloseContextMenu)
+        v.rect("exp-backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.CloseContextMenu)
+        let pos_pad = ui.Insets { left: 268.0, top: TOOLBAR_H + 2.0, right: 0.0, bottom: 0.0, specified: true }
+        v.col("exp-pos", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
+            v.col("exp-card", ui.Box { w: .Fixed(EXPORT_MENU_W), h: .Hug, gap: 2.0, style: card_st }) { mut v =>
+                ctx_menu_row(mut v, "ex-xlsx", "Excel Çalışma Kitabı", ".xlsx", item_st, lbl_st, kbd_st, .RequestSaveXlsx)
+                ctx_menu_row(mut v, "ex-ods", "LibreOffice Calc", ".ods", item_st, lbl_st, kbd_st, .RequestSaveOds)
+                ctx_menu_row(mut v, "ex-csv", "Virgülle Ayrılmış", ".csv", item_st, lbl_st, kbd_st, .RequestSaveCsv)
+                ctx_menu_row(mut v, "ex-pdf", "PDF Raporu (A4)", ".pdf", item_st, lbl_st, kbd_st, .RequestSavePdf)
+                ctx_menu_row(mut v, "ex-sq", "SQLite 3 Veritabanı", ".sqlite", item_st, lbl_st, kbd_st, .RequestSaveSqlite)
+            }
+        }
+    }
+}
+
 priv fn draw_formula_autocomplete(
     s: AppModel,
     start_pos: u64,
@@ -438,10 +480,17 @@ priv fn draw_formula_autocomplete(
         radius: 5.0,
         pad: ui.Insets.xy(8.0, 4.0),
     })
+    let row_sel_st = v.style(ui.Style {
+        bg: .Some(pal.btn_hover),
+        border_w: 1.0,
+        border: .Some(pal.accent.with_alpha(0.6)),
+        radius: 5.0,
+        pad: ui.Insets.xy(8.0, 3.0),
+    })
     let fn_st = v.style(ui.Style { color: .Some(pal.accent), font: ui.Font.sized(12.0, ui.FACE_BOLD) })
     let sig_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(11.5, ui.FACE_MONO) })
     let desc_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
-    let _ = s
+    let active_ix = if hints.len() > 0u64 { s.ac_index % hints.len() } else { 0u64 }
 
     let top_y = TOOLBAR_H + FORMAT_BAR_H + FORMULA_H + 2.0
     let pos_pad = ui.Insets { left: 120.0, top: top_y, right: 0.0, bottom: 0.0, specified: true }
@@ -451,7 +500,8 @@ priv fn draw_formula_autocomplete(
             while i < hints.len() {
                 let h = hints[i]
                 let fname = h.name.clone()
-                v.row("ac_${i}", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 10.0, align: .Center, style: row_st }) { mut v =>
+                let rst = if i == active_ix { row_sel_st } else { row_st }
+                v.row("ac_${i}", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 10.0, align: .Center, style: rst }) { mut v =>
                     v.on_click(.ApplyFormulaSuggestion { name: fname, start_pos })
                     v.text_box("n", h.name.clone(), .Fixed(112.0), .Fixed(20.0), fn_st)
                     v.text_box("s", h.sig.clone(), .Fill, .Fixed(20.0), sig_st)
@@ -711,18 +761,14 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 v.text("sec-badge", "Yerel · 0 Ağ", badge_st)
                 v.spacer("sp1", .Fixed(4.0), .Fixed(1.0))
                 tool_btn(mut v, "open-file", "Dosya Aç", accent_btn_st, .RequestOpenCsv)
-                tool_btn(mut v, "save-csv", "CSV", btn_st, .RequestSaveCsv)
-                tool_btn(mut v, "save-xlsx", "XLSX", btn_st, .RequestSaveXlsx)
-                tool_btn(mut v, "save-ods", "ODS", btn_st, .RequestSaveOds)
-                tool_btn(mut v, "save-pdf", "PDF", btn_st, .RequestSavePdf)
-                tool_btn(mut v, "save-sqlite", "SQLite", btn_st, .RequestSaveSqlite)
+                tool_btn(mut v, "export-menu", "Dışa Aktar ▾", if s.export_menu_open { accent_btn_st } else { btn_st }, .ToggleExportMenu)
                 tool_btn(mut v, "undo", "Geri", btn_st, .Undo)
                 tool_btn(mut v, "redo", "İleri", btn_st, .Redo)
                 tool_btn(mut v, "sort-asc", "A-Z", btn_st, .SortCol { ascending: true })
                 tool_btn(mut v, "sort-desc", "Z-A", btn_st, .SortCol { ascending: false })
                 tool_btn(mut v, "ins-row", "+Satır", btn_st, .InsertRow)
                 tool_btn(mut v, "ins-col", "+Sütun", btn_st, .InsertCol)
-                tool_btn(mut v, "freeze", if has_freeze { "Çöz" } else { "Dondur" }, if has_freeze { accent_btn_st } else { btn_st }, .ToggleFreeze)
+                tool_btn(mut v, "freeze", if has_freeze { "Çöz" } else { "Sabit" }, if has_freeze { accent_btn_st } else { btn_st }, .ToggleFreeze)
                 tool_btn(mut v, "find", "Bul", if s.find_open { accent_btn_st } else { btn_st }, .OpenFind)
                 tool_btn(mut v, "sample", "Örnek", btn_st, .LoadSample)
                 tool_btn(mut v, "blank", "Yeni", btn_st, .NewBlank)
@@ -751,6 +797,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
             v.row("format-bar", ui.Box { w: .Fill, h: .Fixed(FORMAT_BAR_H), gap: 4.0, align: .Center, style: formula_bar_st }) { mut v =>
                 tool_btn(mut v, "f-bold", "B", if act_st.bold { fmt_on_st } else { fmt_btn_st }, .ToggleBold)
                 tool_btn(mut v, "f-ital", "I", if act_st.italic { fmt_on_st } else { fmt_btn_st }, .ToggleItalic)
+                tool_btn(mut v, "f-wrap", "Kaydır", if act_st.wrap { fmt_on_st } else { fmt_btn_st }, .ToggleWrap)
                 v.spacer("fsp1", .Fixed(4.0), .Fixed(1.0))
                 tool_btn(mut v, "f-al", "Sol", if act_st.align is .Left { fmt_on_st } else { fmt_btn_st }, .SetAlign { align: .Left })
                 tool_btn(mut v, "f-ac", "Ort", if act_st.align is .Center { fmt_on_st } else { fmt_btn_st }, .SetAlign { align: .Center })
@@ -943,14 +990,15 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     }
                 }
 
-                // Visible rows
+                // Visible rows (supports variable row heights, horizontal & vertical merges, and sleek bottom Data Bars)
                 let vr_ix: u64 = 0u64
                 while vr_ix < vis_rows_list.len() {
                     let row = vis_rows_list[vr_ix]
+                    let row_h = s.wb.get_row_height(sh_idx, row)
                     let is_row_active = row >= sel_range.start.row && row <= sel_range.end.row
                     let row_hdr_st = if is_row_active { hdr_active_st } else { hdr_st }
-                    v.row_ix(vr_ix, ui.Box { w: .Fill, h: .Fixed(CELL_H) }) { mut v =>
-                        v.col("rh", ui.Box { w: .Fixed(ROW_HEADER_W), h: .Fixed(CELL_H), style: row_hdr_st }) { mut v =>
+                    v.row_ix(vr_ix, ui.Box { w: .Fill, h: .Fixed(row_h) }) { mut v =>
+                        v.col("rh", ui.Box { w: .Fixed(ROW_HEADER_W), h: .Fixed(row_h), style: row_hdr_st }) { mut v =>
                             v.on_click(.SelectCell { row, col: s.scroll_col })
                             v.text("rn", "${row + 1u32}", row_hdr_st)
                         }
@@ -958,17 +1006,27 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                         while vc_ix < vis_cols_list.len() {
                             let col = vis_cols_list[vc_ix]
                             let coord = core.CellCoord.new(row, col)
-                            // Handle merged cells spanning horizontally
+                            // Handle horizontal & vertical merged cells
                             let skip_cell = false
                             let span_w = s.wb.get_col_width(sh_idx, col)
+                            let span_h = row_h
                             if s.wb.merge_covering(sh_idx, coord) is .Some(m) {
                                 if coord != m.start {
                                     skip_cell = true
-                                } else if m.end.col > m.start.col {
-                                    let extra_c = m.start.col + 1u32
-                                    while extra_c <= m.end.col {
-                                        span_w += s.wb.get_col_width(sh_idx, extra_c)
-                                        extra_c += 1u32
+                                } else {
+                                    if m.end.col > m.start.col {
+                                        let extra_c = m.start.col + 1u32
+                                        while extra_c <= m.end.col {
+                                            span_w += s.wb.get_col_width(sh_idx, extra_c)
+                                            extra_c += 1u32
+                                        }
+                                    }
+                                    if m.end.row > m.start.row {
+                                        let extra_r = m.start.row + 1u32
+                                        while extra_r <= m.end.row {
+                                            span_h += s.wb.get_row_height(sh_idx, extra_r)
+                                            extra_r += 1u32
+                                        }
                                     }
                                 }
                             }
@@ -1071,20 +1129,23 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                 }
 
                                 if cf.bar_pct > 0u8 {
-                                    let bar_w = (span_w - 10.0) * (cf.bar_pct.to_f32() / 100.0)
-                                    let bar_col = ui.Color.from_rgb(core.unpack_rgb(cf.bar_rgb), 0.28)
-                                    let bar_st = v.style(ui.Style { bg: .Some(bar_col), radius: 3.0 })
-                                    v.stack("c_${vc_ix}", ui.Box { w: .Fixed(span_w), h: .Fixed(CELL_H), style: cst }) { mut v =>
+                                    let bar_w = (span_w - 12.0) * (cf.bar_pct.to_f32() / 100.0)
+                                    let bar_accent = ui.Color.from_rgb(core.unpack_rgb(cf.bar_rgb), 0.92)
+                                    let strip_st = v.style(ui.Style { bg: .Some(bar_accent), radius: 1.5 })
+                                    v.stack("c_${vc_ix}", ui.Box { w: .Fixed(span_w), h: .Fixed(span_h), style: cst }) { mut v =>
                                         v.on_click(.SelectCell { row, col })
                                         if bar_w > 2.0 {
-                                            v.rect("bar", ui.Box { w: .Fixed(bar_w), h: .Fill, style: bar_st })
+                                            v.col("bar-wrap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                                                v.space()
+                                                v.rect("bs", ui.Box { w: .Fixed(bar_w), h: .Fixed(2.5), style: strip_st })
+                                            }
                                         }
                                         if !disp.is_empty() {
                                             v.text_box("v", disp, .Fill, .Fill, tst)
                                         }
                                     }
                                 } else {
-                                    v.col_ix(vc_ix, ui.Box { w: .Fixed(span_w), h: .Fixed(CELL_H), style: cst }) { mut v =>
+                                    v.col_ix(vc_ix, ui.Box { w: .Fixed(span_w), h: .Fixed(span_h), style: cst }) { mut v =>
                                         v.on_click(.SelectCell { row, col })
                                         if !disp.is_empty() {
                                             v.text_box("v", disp, .Fill, .Fill, tst)
@@ -1093,7 +1154,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                 }
                             }
                             if freeze_c > 0u32 && vc_ix + 1u64 == freeze_c.to_u64() {
-                                v.rect("fcol-sep", ui.Box { w: .Fixed(2.0), h: .Fixed(CELL_H), style: freeze_sep_st })
+                                v.rect("fcol-sep", ui.Box { w: .Fixed(2.0), h: .Fixed(row_h), style: freeze_sep_st })
                             }
                             vc_ix += 1u64
                         }
@@ -1165,6 +1226,9 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     draw_formula_autocomplete(s, start_pos, hints.view_of(), pal, mut v)
                 }
             }
+        }
+        if s.export_menu_open {
+            draw_export_menu(pal, mut v)
         }
         if s.context_menu is .Some(menu) {
             draw_context_menu(s, menu, pal, mut v)

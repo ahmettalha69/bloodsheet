@@ -184,3 +184,56 @@ test "parquet magic detection and invalid byte rejection" {
     let res = try import_parquet_bytes(mut wb, bad.view_of())
     assert res.is_err()
 }
+
+test "phase 11 xlsx lossless definedNames conditionalFormatting and row heights roundtrip" {
+    let wb = core.Workbook.with_sample_data()
+    wb.set_row_height(0u64, 1u32, 42.0)
+    let _ = wb.define_name("KdvSatiri", 1u64, core.CellRange { start: core.CellCoord.new(2u32, 1u32), end: core.CellCoord.new(2u32, 1u32) })
+
+    let bytes = export_xlsx_bytes(wb)?
+    let wb2 = core.Workbook.new()
+    let _ = import_xlsx_bytes(mut wb2, bytes.view_of())?
+
+    // Named ranges preserved & usable in live formulas
+    wb2.set_cell(0u64, core.CellCoord.new(12u32, 0u32), "=SUM(Tutarlar)")
+    assert wb2.get_display(0u64, core.CellCoord.new(12u32, 0u32)) == "189030"
+    wb2.set_cell(0u64, core.CellCoord.new(12u32, 1u32), "=SUM(KdvSatiri)")
+    assert wb2.get_display(0u64, core.CellCoord.new(12u32, 1u32)) == "37806"
+    // Row heights preserved
+    assert wb2.get_row_height(0u64, 1u32) == 42.0
+    // Conditional formatting preserved (DataBar + Contains rules)
+    assert wb2.sheets[0u64].cond_rules.len() >= 2u64
+    let cf_max = wb2.eval_cond_format(0u64, core.CellCoord.new(2u32, 4u32))
+    assert cf_max.bar_pct == 100u8
+}
+
+test "phase 11 sqlite 3 multi-page btree interior split with 200 rows" {
+    let wb = core.Workbook.new()
+    wb.rename_sheet(0u64, "BuyukTablo")
+    let items: Vec<(core.CellCoord, str)> = [
+        (core.CellCoord.new(0u32, 0u32), "Kod"),
+        (core.CellCoord.new(0u32, 1u32), "Aciklama"),
+        (core.CellCoord.new(0u32, 2u32), "Tutar"),
+    ]
+    let r: u32 = 1u32
+    while r <= 200u32 {
+        items.push((core.CellCoord.new(r, 0u32), "KOD-${r}"))
+        items.push((core.CellCoord.new(r, 1u32), "İstanbul-Ankara-İzmir Sipariş Kaydı #${r}"))
+        items.push((core.CellCoord.new(r, 2u32), "${r * 125u32}"))
+        r += 1u32
+    }
+    wb.set_cells_batch(0u64, items.view_of())
+
+    let db = export_sqlite_bytes(wb)?
+    assert is_sqlite_magic(db.view_of())
+    // Must exceed single leaf page (1 schema + 1 interior + >=3 leaves => >= 5 pages)
+    assert db.len() >= 5u64 * SQLITE_PAGE_SIZE
+
+    let wb2 = core.Workbook.new()
+    let stats = import_sqlite_bytes(mut wb2, db.view_of())?
+    assert stats.sheets == 1u32
+    assert stats.rows == 201u32
+    assert wb2.get_display(0u64, core.CellCoord.new(1u32, 0u32)) == "KOD-1"
+    assert wb2.get_display(0u64, core.CellCoord.new(200u32, 0u32)) == "KOD-200"
+    assert wb2.get_display(0u64, core.CellCoord.new(200u32, 2u32)) == "25000"
+}
