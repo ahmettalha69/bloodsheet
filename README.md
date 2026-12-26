@@ -11,10 +11,9 @@
   - 24+ fonksiyon + Türkçe takma adlar: `SUM`/`TOPLA`, `AVERAGE`/`AVG`/`ORTALAMA`, `MIN`, `MAX`/`MAK`, `COUNT`/`SAY`, `COUNTA`, `IF`/`EĞER`, `AND`/`VE`, `OR`/`VEYA`, `NOT`/`DEĞİL`, `IFERROR`/`EĞERHATA`, `ROUND`/`YUVARLA`, `ABS`/`MUTLAK`, `FLOOR`/`TABANAYUVARLA`, `CEIL`/`TAVANAYUVARLA`, `SQRT`/`KAREKÖK`, `POWER`/`KUVVET`, `LEN`/`UZUNLUK`, `CONCAT`/`BİRLEŞTİR`, `UPPER`/`BÜYÜKHARF`, `LOWER`/`KÜÇÜKHARF`, `TRIM`/`KIRP`, `VLOOKUP`/`DÜŞEYARA`, `XLOOKUP`/`ÇAPRAZARA`
   - `std.SecureMap` tabanlı sparse grid ve artımlı DAG bağımlılık grafı (`#CYCLE!` tespiti ve otomatik kurtarma)
   - Çoklu sayfa (`Sayfa1!A1`), sınırlı `Undo`/`Redo`, sütun sıralama (`A→Z` / `Z→A`), satır ekle/sil, TSV pano kopyala/yapıştır
-- **CSV / TSV desteği (`io/`):**
-  - `pkg/csv` ile RFC-4180 okuma/yazma
-  - Virgül (`,`), noktalı virgül (`;` — Türkçe Excel) ve sekme (`\t`) otomatik ayırıcı algılama
-  - UTF-8 BOM temizleme ve opsiyonel formül enjeksiyon koruması
+- **CSV / TSV ve `.xlsx` (OOXML) desteği (`io/`):**
+  - `pkg/csv` ile RFC-4180 CSV/TSV okuma/yazma, `,` / `;` (Türkçe Excel) / `\t` otomatik ayırıcı algılama, UTF-8 BOM temizleme ve opsiyonel formül enjeksiyon koruması
+  - `pkg/zip` + `pkg/xml` ile saf Blood çoklu sayfa `.xlsx` okuma ve yazma (formüller, paylaşılan metinler, Türkçe UTF-8, zip-bomb sınırları, XXE korumalı)
 - **%100 Blood Arayüz & PWA (`web/` + `host/`):**
   - Sanallaştırılmış (virtualized) ızgara penceresi (10.000+ satırda sabit düğüm sayısı)
   - Formül çubuğu (`ui.TextField` + DOM IME köprüsü ile Türkçe `ğ, ü, ş, ı, İ, ö, ç` desteği)

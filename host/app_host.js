@@ -318,6 +318,14 @@ async function openWindow(bytes, width, height, reduced) {
     exportCsv() {
       return copyOut('sheet_export_csv_len', 'sheet_export_csv_copy')
     },
+    importXlsx(bytes) {
+      const fn = e.sheet_import_xlsx
+      if (typeof fn !== 'function') return null
+      return withBytes(bytes, (ptr, len) => fn(handle, ptr, len) >>> 0)
+    },
+    exportXlsx() {
+      return copyOut('sheet_export_xlsx_len', 'sheet_export_xlsx_copy')
+    },
     takePendingAction() {
       const fn = e.sheet_take_pending_action
       if (typeof fn !== 'function') return 0
@@ -1326,12 +1334,45 @@ export async function start(opts = {}) {
     setTimeout(() => URL.revokeObjectURL(url), 1500)
   }
 
-  async function importFile(file) {
-    if (!file || tornDown || ui.dead) return
-    if (!ui.hasExport('sheet_import_csv')) {
-      showError('Bu derleme CSV içe aktarmayı desteklemiyor.')
+  function saveXlsx() {
+    if (tornDown || ui.dead) return
+    let bytes
+    try {
+      bytes = ui.exportXlsx()
+    } catch (err) {
+      handleOpError(err)
       return
     }
+    if (!bytes || bytes.length === 0) return
+    let name = ''
+    try {
+      name = ui.activeName()
+    } catch (err) {
+      handleOpError(err)
+      return
+    }
+    let fileName = String(name || 'bloodsheet').trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/^\.+/, '')
+    if (!fileName) fileName = 'bloodsheet'
+    if (!/\.xlsx$/i.test(fileName)) fileName += '.xlsx'
+    const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = fileName
+    a.rel = 'noopener'
+    a.style.display = 'none'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1500)
+  }
+
+  function isZipMagic(bytes) {
+    return bytes && bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
+  }
+
+  async function importFile(file) {
+    if (!file || tornDown || ui.dead) return
     let bytes
     try {
       bytes = new Uint8Array(await file.arrayBuffer())
@@ -1340,8 +1381,21 @@ export async function start(opts = {}) {
       return
     }
     if (tornDown || ui.dead) return
+    const wantsXlsx = /\.xlsx$/i.test(file.name || '') || isZipMagic(bytes)
     try {
-      ui.importCsv(bytes)
+      if (wantsXlsx) {
+        if (!ui.hasExport('sheet_import_xlsx')) {
+          showError('Bu derleme XLSX içe aktarmayı desteklemiyor.')
+          return
+        }
+        ui.importXlsx(bytes)
+      } else {
+        if (!ui.hasExport('sheet_import_csv')) {
+          showError('Bu derleme CSV içe aktarmayı desteklemiyor.')
+          return
+        }
+        ui.importCsv(bytes)
+      }
     } catch (err) {
       handleOpError(err)
       return
@@ -1374,6 +1428,7 @@ export async function start(opts = {}) {
         else if (action === 2) saveCsv()
         else if (action === 3) void copySelectionToClipboard()
         else if (action === 4) void pasteClipboardToSheet()
+        else if (action === 5) saveXlsx()
       }
     } finally {
       draining = false

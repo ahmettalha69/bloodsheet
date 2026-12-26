@@ -201,6 +201,30 @@ pub fn sheet_export_csv_copy(handle: u64, mut out: [u8]) -> u32 {
     copy_bytes_out(s.model.export_cache.view_of(), mut out[0u64..len])
 }
 
+@export("sheet_import_xlsx")
+pub fn sheet_import_xlsx(handle: u64, data: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0xffff_ffffu32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let res = s.model.import_xlsx_host(data)
+    s.surface.win.invalidate()
+    res
+}
+
+@export("sheet_export_xlsx_len")
+pub fn sheet_export_xlsx_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.prepare_export_xlsx()
+}
+
+@export("sheet_export_xlsx_copy")
+pub fn sheet_export_xlsx_copy(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    copy_bytes_out(s.model.xlsx_cache.view_of(), mut out[0u64..len])
+}
+
 @export("sheet_copy_selection_tsv_len")
 pub fn sheet_copy_selection_tsv_len(handle: u64) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }

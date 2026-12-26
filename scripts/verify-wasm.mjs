@@ -174,7 +174,35 @@ try {
   const pastedCount = withBytes('Bursa\t500\t=B1+10', (ptr, len) => e.sheet_paste_tsv(handle, ptr, len) >>> 0)
   assert.equal(pastedCount, 3)
 
-  // 10. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
+  // 10. Pure Blood OOXML .xlsx export -> ZIP magic check -> re-import multi-sheet round-trip
+  const xlsxLen = e.sheet_export_xlsx_len(handle) >>> 0
+  assert(xlsxLen > 400, `expected valid xlsx size, got ${xlsxLen}`)
+  const xlsxPtr = alloc(xlsxLen)
+  let xlsxBytes
+  try {
+    const got = e.sheet_export_xlsx_copy(handle, xlsxPtr, xlsxLen) >>> 0
+    assert.equal(got, xlsxLen, 'xlsx copy length mismatch')
+    xlsxBytes = new Uint8Array(e.memory.buffer, xlsxPtr, got).slice()
+  } finally {
+    e.blood_free(xlsxPtr, xlsxLen)
+  }
+  assert(xlsxBytes[0] === 0x50 && xlsxBytes[1] === 0x4b && xlsxBytes[2] === 0x03 && xlsxBytes[3] === 0x04, 'xlsx must start with PK\\x03\\x04')
+
+  const impPtr = alloc(xlsxBytes.length)
+  let xlsxRows
+  try {
+    new Uint8Array(e.memory.buffer, impPtr, xlsxBytes.length).set(xlsxBytes)
+    xlsxRows = e.sheet_import_xlsx(handle, impPtr, xlsxBytes.length) >>> 0
+  } finally {
+    e.blood_free(impPtr, xlsxBytes.length)
+  }
+  assert.equal(xlsxRows, 5, 'xlsx multi-sheet re-import should return max rows (5 from Özet sheet)')
+  const hXlsx = step(0, 0, 0, 0)
+  const xlsxScreen = readText(handle, hXlsx)
+  assert(xlsxScreen.includes('XLSX yüklendi'), 'expected XLSX status message')
+  assert(xlsxScreen.includes('İstanbul') && xlsxScreen.includes('300') && xlsxScreen.includes('Yüksek'), 'xlsx round-trip values missing')
+
+  // 11. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
   for (let i = 0; i < 600; i++) {
     step(EV.key, 0, 63277, 0) // HOST_KEY_PAGE_DOWN (~20 rows per press => row 12,000+)
   }
@@ -186,6 +214,7 @@ try {
   console.log('ALL WASM INTEGRATION CHECKS PASSED:', {
     imports: 0,
     wasmBytes: bytes.length,
+    xlsxBytes: xlsxBytes.length,
     initialQuads: h0.quads,
     deepRowQuads: hDeep.quads,
     importedRows,

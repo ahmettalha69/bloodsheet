@@ -80,6 +80,67 @@ priv fn tool_btn(mut v: ui.View<Msg>, key: str, label: str, st: ui.StyleId, move
     v.button_styled(key, label, st, move msg)
 }
 
+/// Draws a crisp crimson blood-drop vector emblem using rounded canvas strokes
+/// so it renders identically on both WebGPU and Canvas 2D backends.
+priv fn paint_blood_drop(mut c: ui.canvas.Ctx) {
+    let cx: f32 = 9.0
+    let cy: f32 = 12.6
+    let r: f32 = 5.8
+
+    let col_deep = ui.Color.from_rgb(0x9f1239u32, 1.0)
+    let col_mid = ui.Color.from_rgb(0xe11d48u32, 1.0)
+    let col_bright = ui.Color.from_rgb(0xf43f5eu32, 1.0)
+
+    // Solid teardrop silhouette built from smooth horizontal rounded strokes from tip (y=2.2) to base (y=18.2)
+    let steps: u64 = 28u64
+    let y_top: f32 = 2.2
+    let y_bot: f32 = cy + r
+    let i: u64 = 0u64
+    while i <= steps {
+        let t = i.to_f32() / steps.to_f32()
+        let y = y_top + (y_bot - y_top) * t
+        let half_w: f32 = if y <= cy {
+            // Smooth concave-to-convex teardrop taper from tip to equator
+            let u = (y - y_top) / (cy - y_top)
+            r * std.f64.pow(u.to_f64(), 1.25).to_f32()
+        } else {
+            let dy = (y - cy).to_f64()
+            let r2 = (r * r).to_f64()
+            let rem = r2 - dy * dy
+            if rem > 0.0 { std.f64.sqrt(rem).to_f32() } else { 0.0 }
+        }
+        let ink = if t > 0.72 { col_deep } else if t > 0.35 { col_mid } else { col_bright }
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink, caps: 1u32 }
+        if half_w <= 0.35 {
+            c.line(ui.canvas.Pt.new(cx - 0.15, y), ui.canvas.Pt.new(cx + 0.15, y), st)
+        } else {
+            c.line(ui.canvas.Pt.new(cx - half_w, y), ui.canvas.Pt.new(cx + half_w, y), st)
+        }
+        i += 1u64
+    }
+
+    // Subtle inner bright ruby glow on upper-left bulb
+    let glow_st = ui.canvas.StrokeStyle {
+        width: 3.2,
+        ink: ui.Color.from_rgb(0xfb7185u32, 0.45),
+        caps: 1u32,
+    }
+    c.line(ui.canvas.Pt.new(cx - 1.6, cy - 2.0), ui.canvas.Pt.new(cx - 2.2, cy + 0.5), glow_st)
+
+    // Glossy specular liquid highlight on the upper-left curve of the drop
+    let sheen = ui.canvas.StrokeStyle {
+        width: 1.7,
+        ink: ui.Color.from_rgb(0xffffffu32, 0.78),
+        caps: 1u32,
+    }
+    c.quad_bezier(
+        ui.canvas.Pt.new(6.3, 14.4),
+        ui.canvas.Pt.new(4.9, 12.2),
+        ui.canvas.Pt.new(6.3, 9.6),
+        sheen,
+    )
+}
+
 priv fn register_shortcuts(mut v: ui.View<Msg>) {
     let none_mod = ui.Mods {}
     let shift_mod = ui.Mods { shift: true }
@@ -291,11 +352,15 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
         // 1. Top Toolbar
         v.row("toolbar", ui.Box { w: .Fill, h: .Fixed(TOOLBAR_H), gap: 6.0, align: .Center, style: toolbar_st }) { mut v =>
-            v.text("brand", "BloodSheet", brand_st)
+            v.row("brand-wrap", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                v.canvas_static("blood-drop", ui.Size { w: 18.0, h: 20.0 }, paint_blood_drop)
+                v.text("brand", "BloodSheet", brand_st)
+            }
             v.text("sec-badge", "Yerel · 0 Ağ", badge_st)
-            v.spacer("sp1", .Fixed(6.0), .Fixed(1.0))
-            tool_btn(mut v, "open-csv", "Aç CSV", accent_btn_st, .RequestOpenCsv)
+            v.spacer("sp1", .Fixed(4.0), .Fixed(1.0))
+            tool_btn(mut v, "open-file", "Dosya Aç", accent_btn_st, .RequestOpenCsv)
             tool_btn(mut v, "save-csv", "Kaydet CSV", btn_st, .RequestSaveCsv)
+            tool_btn(mut v, "save-xlsx", "Kaydet XLSX", btn_st, .RequestSaveXlsx)
             tool_btn(mut v, "undo", "Geri Al", btn_st, .Undo)
             tool_btn(mut v, "redo", "İleri Al", btn_st, .Redo)
             tool_btn(mut v, "sort-asc", "A-Z", btn_st, .SortCol { ascending: true })
@@ -325,8 +390,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
         }
 
         // 3. Virtualized Grid Viewport (fixed window ~vis_rows x vis_cols)
-        let grid_st = v.style(ui.Style { clip_children: true })
-        v.col("grid", ui.Box { w: .Fill, h: .Fill, style: grid_st }) { mut v =>
+        v.col("grid", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             // Column headers
             v.row("col-headers", ui.Box { w: .Fill, h: .Fixed(HEADER_H) }) { mut v =>
                 v.text_box("corner", "#", .Fixed(ROW_HEADER_W), .Fixed(HEADER_H), hdr_st)

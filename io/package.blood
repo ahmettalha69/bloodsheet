@@ -5,5 +5,7 @@ Package {
     deps: [
         Dep { name: "core", source: .Path { path: "../core" } },
         Dep { name: "csv", source: .Blood },
+        Dep { name: "xml", source: .Blood },
+        Dep { name: "zip", source: .Blood },
     ]
 }

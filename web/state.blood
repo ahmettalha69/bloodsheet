@@ -5,6 +5,7 @@ pub const ACTION_OPEN_CSV: u32 = 1u32
 pub const ACTION_SAVE_CSV: u32 = 2u32
 pub const ACTION_COPY_TSV: u32 = 3u32
 pub const ACTION_PASTE_TSV: u32 = 4u32
+pub const ACTION_SAVE_XLSX: u32 = 5u32
 
 pub const DEFAULT_VIS_ROWS: u32 = 24u32
 pub const DEFAULT_VIS_COLS: u32 = 10u32
@@ -44,6 +45,7 @@ pub enum Msg {
     ToggleTheme,
     RequestOpenCsv,
     RequestSaveCsv,
+    RequestSaveXlsx,
     RequestCopyTsv,
     RequestPasteTsv,
 }
@@ -62,6 +64,7 @@ pub struct AppModel {
     pub status_msg: str = "Yerel · Çevrimdışı · 0 dış istek"
     pub pending_action: u32 = ACTION_NONE
     pub export_cache: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub xlsx_cache: Vec<u8> = []
     pub tsv_cache: std.bytes.Bytes = std.bytes.Bytes.new()
     pub name_cache: std.bytes.Bytes = std.bytes.Bytes.new()
 }

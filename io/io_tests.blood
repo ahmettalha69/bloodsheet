@@ -53,3 +53,39 @@ test "csv export roundtrip and formula injection guard" {
     let safe_csv = export_csv_str(wb, 0u64, CsvExportOptions { sanitize_formulas: true })
     assert safe_csv.contains("'=10+20")
 }
+
+test "xlsx multisheet roundtrip with turkish utf8 xml escapes and formulas" {
+    let wb = core.Workbook.with_sample_data()
+    // Add special XML characters & boolean values on sheet 1
+    wb.set_cell(0u64, core.CellCoord.new(12u32, 0u32), "A < B & \"Çay\" 'Şeker'")
+    wb.set_cell(0u64, core.CellCoord.new(12u32, 1u32), "TRUE")
+    wb.set_cell(0u64, core.CellCoord.new(12u32, 2u32), "FALSE")
+
+    let bytes = export_xlsx_bytes(wb)?
+    assert is_xlsx_magic(bytes.view_of())
+    assert bytes.len() > 500u64
+
+    let wb2 = core.Workbook.new()
+    let stats = import_xlsx_bytes(mut wb2, bytes.view_of())?
+    assert stats.sheets == 2u32
+    assert stats.cells >= 40u32
+
+    assert wb2.sheets[0u64].name == "Satışlar"
+    assert wb2.sheets[1u64].name == "Özet"
+    assert wb2.get_display(0u64, core.CellCoord.new(1u32, 0u32)) == "Mekanik Klavye"
+    assert wb2.get_display(0u64, core.CellCoord.new(1u32, 1u32)) == "İstanbul"
+    assert wb2.get_raw(0u64, core.CellCoord.new(7u32, 4u32)) == "=SUM(E2:E6)"
+    assert wb2.get_display(0u64, core.CellCoord.new(7u32, 4u32)) == "189030"
+    assert wb2.get_display(1u64, core.CellCoord.new(1u32, 1u32)) == "189030"
+    assert wb2.get_display(1u64, core.CellCoord.new(3u32, 1u32)) == "226836"
+    assert wb2.get_display(0u64, core.CellCoord.new(12u32, 0u32)) == "A < B & \"Çay\" 'Şeker'"
+    assert wb2.get_display(0u64, core.CellCoord.new(12u32, 1u32)) == "TRUE"
+    assert wb2.get_display(0u64, core.CellCoord.new(12u32, 2u32)) == "FALSE"
+}
+
+test "xlsx rejects non-zip invalid bytes" {
+    let wb = core.Workbook.new()
+    let bad = std.bytes.of_str("not a zip archive")
+    let res = try import_xlsx_bytes(mut wb, bad.view_of())
+    assert res.is_err()
+}

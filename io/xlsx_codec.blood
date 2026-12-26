@@ -1,0 +1,745 @@
+namespace io
+
+pub const MAX_XLSX_ARCHIVE_BYTES: u64 = 32_000_000u64
+pub const MAX_XLSX_ENTRY_BYTES: u64 = 32_000_000u64
+pub const MAX_XLSX_INFLATED_BYTES: u64 = 64_000_000u64
+pub const MAX_XLSX_ENTRIES: u64 = 1024u64
+pub const MAX_XLSX_SHEETS: u64 = 64u64
+
+@derive(Copy, Eq, Show)
+pub struct XlsxImportStats {
+    pub sheets: u32
+    pub rows: u32
+    pub cells: u32
+}
+
+pub fn is_xlsx_magic(data: [u8]) -> bool {
+    data.len() >= 4u64
+        && data[0u64] == 0x50u8
+        && data[1u64] == 0x4bu8
+        && data[2u64] == 0x03u8
+        && data[3u64] == 0x04u8
+}
+
+priv fn xlsx_zip_options() -> zip.Options {
+    zip.Options {
+        max_entries: MAX_XLSX_ENTRIES,
+        max_archive_bytes: MAX_XLSX_ARCHIVE_BYTES,
+        max_entry_bytes: MAX_XLSX_ENTRY_BYTES,
+        max_inflated_bytes: MAX_XLSX_INFLATED_BYTES,
+        max_inflate_bytes: MAX_XLSX_ENTRY_BYTES,
+    }
+}
+
+priv fn normalize_zip_path(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0u64
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        let ch = if b == 92u8 { 47u8 } else { b }
+        if out.len() == 0u64 && ch == 47u8 {
+            i += 1u64
+            continue
+        }
+        out.push_byte(ch)
+        i += 1u64
+    }
+    let s = out.to_str() ?? raw.clone()
+    if s.starts_with("./") {
+        s[2u64..s.len()].clone()
+    } else {
+        s
+    }
+}
+
+priv fn read_zip_entry_opt(archive: zip.Archive, wanted: str, opts: zip.Options) -> Option<Vec<u8>> {
+    let clean = normalize_zip_path(wanted)
+    if archive.find(clean) is .Some(idx) {
+        return match try archive.bytes_at(idx, opts) {
+            .Ok(data) => .Some(data)
+            .Err(_) => .None
+        }
+    }
+    let lower_wanted = core.ascii_lower(clean)
+    let entries = archive.entries()
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let ename = normalize_zip_path(entries[i].path)
+        if core.ascii_lower(ename) == lower_wanted {
+            return match try archive.bytes_at(i, opts) {
+                .Ok(data) => .Some(data)
+                .Err(_) => .None
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn parse_shared_strings(xml_bytes: [u8]) -> Vec<str> {
+    let strings: Vec<str> = []
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+
+    let in_si = false
+    let in_t = false
+    let cur = std.bytes.Bytes.new()
+
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof => break,
+            .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag => {
+                        if token.named(buf, "si") {
+                            in_si = true
+                            cur.clear()
+                        } else if in_si && token.named(buf, "t") {
+                            in_t = true
+                        }
+                    }
+                    .EmptyTag => {
+                        if token.named(buf, "si") {
+                            strings.push("")
+                        }
+                    }
+                    .EndTag => {
+                        if token.named(buf, "t") {
+                            in_t = false
+                        } else if token.named(buf, "si") {
+                            if in_si {
+                                strings.push(cur.to_str() ?? "")
+                                cur.clear()
+                            }
+                            in_si = false
+                            in_t = false
+                        }
+                    }
+                    .Text => {
+                        if in_si && in_t {
+                            let decoded = xml.decode(token.content(buf))
+                            cur.push_str(decoded)
+                        }
+                    }
+                    .Cdata => {
+                        if in_si && in_t {
+                            cur.push_bytes(token.content(buf))
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    strings
+}
+
+priv fn parse_workbook_rels(xml_bytes: [u8]) -> std.SecureMap<str, str> {
+    let map: std.SecureMap<str, str> = std.SecureMap.with_key<str, str>(core.make_sip_key(0x3131u64))
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof => break,
+            .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                if (token.kind is .StartTag || token.kind is .EmptyTag) && token.named(buf, "Relationship") {
+                    if token.attr(buf, "Id") is .Some(id_attr) {
+                        if token.attr(buf, "Target") is .Some(tgt_attr) {
+                            let rid = id_attr.value(buf)
+                            let raw_target = normalize_zip_path(tgt_attr.value(buf))
+                            let full_target = if raw_target.starts_with("xl/") {
+                                raw_target
+                            } else {
+                                "xl/${raw_target}"
+                            }
+                            map.insert(move rid, move full_target)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+priv struct SheetSpec {
+    name: str
+    path: str
+}
+
+priv fn parse_workbook_sheets(xml_bytes: [u8], rels: std.SecureMap<str, str>) -> Vec<SheetSpec> {
+    let out: Vec<SheetSpec> = []
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+
+    let idx: u64 = 0u64
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof => break,
+            .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                if (token.kind is .StartTag || token.kind is .EmptyTag) && token.named(buf, "sheet") {
+                    if out.len() >= MAX_XLSX_SHEETS {
+                        break
+                    }
+                    idx += 1u64
+                    let name = if token.attr(buf, "name") is .Some(na) {
+                        na.value(buf)
+                    } else {
+                        "Sayfa${idx}"
+                    }
+                    let rid_opt: Option<str> = if token.attr_qualified(buf, "r:id") is .Some(ra) {
+                        .Some(ra.value(buf))
+                    } else if token.attr(buf, "id") is .Some(ia) {
+                        .Some(ia.value(buf))
+                    } else {
+                        .None
+                    }
+                    let path = if rid_opt is .Some(rid) {
+                        rels.get_cloned_str(rid) ?? "xl/worksheets/sheet${idx}.xml"
+                    } else {
+                        "xl/worksheets/sheet${idx}.xml"
+                    }
+                    out.push(SheetSpec { name, path })
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn escape_text_if_formula(s: str) -> str {
+    if !s.is_empty() && s.byte(0u64) == 61u8 {
+        "'${s}"
+    } else {
+        s.clone()
+    }
+}
+
+priv fn parse_worksheet_cells(
+    xml_bytes: [u8],
+    shared: [str],
+) -> (Vec<(core.CellCoord, str)>, u32) {
+    let items: Vec<(core.CellCoord, str)> = []
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+
+    let cur_row: u32 = 0u32
+    let next_col: u32 = 0u32
+    let max_row_seen: u32 = 0u32
+
+    let in_c = false
+    let cur_coord = core.CellCoord.new(0u32, 0u32)
+    let cell_type = ""
+    let in_f = false
+    let in_v = false
+    let in_is = false
+    let in_t = false
+    let f_buf = std.bytes.Bytes.new()
+    let v_buf = std.bytes.Bytes.new()
+    let is_buf = std.bytes.Bytes.new()
+
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof => break,
+            .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag => {
+                        if token.named(buf, "row") {
+                            if token.attr(buf, "r") is .Some(ra) {
+                                let r_str = ra.value(buf)
+                                let parsed_r = try { std.num.parse_u64(r_str)? } catch {
+                                    std.Malformed { .. } => cur_row.to_u64() + 1u64
+                                    std.Overflow { .. } => cur_row.to_u64() + 1u64
+                                }
+                                if parsed_r > 0u64 && parsed_r <= core.MAX_ROWS.to_u64() {
+                                    cur_row = (parsed_r - 1u64).to_u32()
+                                }
+                            }
+                            next_col = 0u32
+                        } else if token.named(buf, "c") {
+                            in_c = true
+                            f_buf.clear()
+                            v_buf.clear()
+                            is_buf.clear()
+                            in_f = false
+                            in_v = false
+                            in_is = false
+                            in_t = false
+                            cell_type = if token.attr(buf, "t") is .Some(ta) { ta.value(buf) } else { "" }
+                            if token.attr(buf, "r") is .Some(ra) {
+                                if core.parse_a1(ra.value(buf)) is .Some(cc) {
+                                    cur_coord = cc
+                                    next_col = cc.col + 1u32
+                                } else {
+                                    cur_coord = core.CellCoord.new(cur_row, next_col)
+                                    next_col += 1u32
+                                }
+                            } else {
+                                cur_coord = core.CellCoord.new(cur_row, next_col)
+                                next_col += 1u32
+                            }
+                        } else if in_c && token.named(buf, "f") {
+                            in_f = true
+                        } else if in_c && token.named(buf, "v") {
+                            in_v = true
+                        } else if in_c && token.named(buf, "is") {
+                            in_is = true
+                        } else if in_c && in_is && token.named(buf, "t") {
+                            in_t = true
+                        }
+                    }
+                    .EmptyTag => {
+                        if token.named(buf, "row") {
+                            cur_row += 1u32
+                            next_col = 0u32
+                        } else if token.named(buf, "c") {
+                            next_col += 1u32
+                        }
+                    }
+                    .EndTag => {
+                        if token.named(buf, "row") {
+                            cur_row += 1u32
+                        } else if token.named(buf, "f") {
+                            in_f = false
+                        } else if token.named(buf, "v") {
+                            in_v = false
+                        } else if token.named(buf, "t") {
+                            in_t = false
+                        } else if token.named(buf, "is") {
+                            in_is = false
+                        } else if token.named(buf, "c") {
+                            if in_c {
+                                let raw_val = if f_buf.len() > 0u64 {
+                                    let f_str = f_buf.to_str() ?? ""
+                                    if f_str.trim().starts_with("=") { f_str } else { "=${f_str}" }
+                                } else if cell_type == "s" {
+                                    let idx_s = v_buf.to_str() ?? ""
+                                    let idx_res = try { std.num.parse_u64(idx_s.trim())? } catch {
+                                        std.Malformed { .. } => shared.len()
+                                        std.Overflow { .. } => shared.len()
+                                    }
+                                    if idx_res < shared.len() {
+                                        escape_text_if_formula(shared[idx_res])
+                                    } else {
+                                        ""
+                                    }
+                                } else if cell_type == "inlineStr" {
+                                    let is_s = is_buf.to_str() ?? ""
+                                    escape_text_if_formula(is_s)
+                                } else if cell_type == "b" {
+                                    let bs = (v_buf.to_str() ?? "").trim()
+                                    if bs == "1" || core.ascii_upper(bs) == "TRUE" { "TRUE" } else { "FALSE" }
+                                } else if cell_type == "str" {
+                                    let ss = v_buf.to_str() ?? ""
+                                    escape_text_if_formula(ss)
+                                } else {
+                                    v_buf.to_str() ?? ""
+                                }
+
+                                if !raw_val.is_empty() && cur_coord.row < MAX_IMPORT_ROWS && cur_coord.col < MAX_IMPORT_COLS {
+                                    items.push((cur_coord, move raw_val))
+                                    if cur_coord.row + 1u32 > max_row_seen {
+                                        max_row_seen = cur_coord.row + 1u32
+                                    }
+                                }
+                            }
+                            in_c = false
+                            in_f = false
+                            in_v = false
+                            in_is = false
+                            in_t = false
+                        }
+                    }
+                    .Text => {
+                        if in_c {
+                            if in_f {
+                                f_buf.push_str(xml.decode(token.content(buf)))
+                            } else if in_v {
+                                v_buf.push_str(xml.decode(token.content(buf)))
+                            } else if in_is && in_t {
+                                is_buf.push_str(xml.decode(token.content(buf)))
+                            }
+                        }
+                    }
+                    .Cdata => {
+                        if in_c {
+                            if in_f {
+                                f_buf.push_bytes(token.content(buf))
+                            } else if in_v {
+                                v_buf.push_bytes(token.content(buf))
+                            } else if in_is && in_t {
+                                is_buf.push_bytes(token.content(buf))
+                            }
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    (items, max_row_seen)
+}
+
+/// Imports an OOXML `.xlsx` archive into `wb` (replacing its sheets with all sheets in the workbook).
+/// Pure Blood (`caps: []`), bounded against zip bombs, and XXE-free (`pkg/xml` never loads external entities).
+pub fn import_xlsx_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats fails { IoCodecError } {
+    if !is_xlsx_magic(data) {
+        fail IoCodecError.InvalidCsv
+    }
+    let opts = xlsx_zip_options()
+    let archive = try { zip.Archive.from_bytes_with(data, opts)? } catch { _ => fail IoCodecError.InvalidCsv }
+
+    let shared: Vec<str> = if read_zip_entry_opt(archive, "xl/sharedStrings.xml", opts) is .Some(ss_bytes) {
+        parse_shared_strings(ss_bytes.view_of())
+    } else {
+        []
+    }
+
+    let rels: std.SecureMap<str, str> = if read_zip_entry_opt(archive, "xl/_rels/workbook.xml.rels", opts) is .Some(rel_bytes) {
+        parse_workbook_rels(rel_bytes.view_of())
+    } else {
+        std.SecureMap.with_key<str, str>(core.make_sip_key(0x3232u64))
+    }
+
+    let specs: Vec<SheetSpec> = if read_zip_entry_opt(archive, "xl/workbook.xml", opts) is .Some(wb_bytes) {
+        parse_workbook_sheets(wb_bytes.view_of(), rels)
+    } else {
+        [SheetSpec { name: "Sayfa1", path: "xl/worksheets/sheet1.xml" }]
+    }
+
+    if specs.len() == 0u64 {
+        fail IoCodecError.InvalidCsv
+    }
+
+    let next_wb = core.Workbook.new()
+    next_wb.rename_sheet(0u64, specs[0u64].name)
+    let si: u64 = 1u64
+    while si < specs.len() {
+        let _ = next_wb.add_sheet(specs[si].name)
+        si += 1u64
+    }
+
+    let total_rows: u32 = 0u32
+    let total_cells: u32 = 0u32
+    let idx: u64 = 0u64
+    while idx < specs.len() {
+        if read_zip_entry_opt(archive, specs[idx].path, opts) is .Some(sh_bytes) {
+            let (batch, max_r) = parse_worksheet_cells(sh_bytes.view_of(), shared.view_of())
+            total_cells += batch.len().to_u32()
+            if max_r > total_rows {
+                total_rows = max_r
+            }
+            if batch.len() > 0u64 {
+                next_wb.set_cells_batch(idx, batch.view_of())
+            }
+        }
+        idx += 1u64
+    }
+
+    next_wb.undo_stack.clear()
+    next_wb.redo_stack.clear()
+    next_wb.rebuild_graph_and_recalc()
+    wb = move next_wb
+
+    XlsxImportStats {
+        sheets: specs.len().to_u32(),
+        rows: total_rows,
+        cells: total_cells,
+    }
+}
+
+// --- OOXML .xlsx Writer ---
+
+priv struct SharedStringTable {
+    items: Vec<str>
+    index: std.SecureMap<str, u64>
+}
+
+priv fn SharedStringTable.new() -> SharedStringTable {
+    SharedStringTable {
+        items: [],
+        index: std.SecureMap.with_key<str, u64>(core.make_sip_key(0x4141u64)),
+    }
+}
+
+priv fn SharedStringTable.intern(mut tbl: SharedStringTable, s: str) -> u64 {
+    if tbl.index.get_cloned_str(s) is .Some(i) {
+        return i
+    }
+    let idx = tbl.items.len()
+    tbl.items.push(s.clone())
+    tbl.index.insert(s.clone(), idx)
+    idx
+}
+
+priv fn sort_u32_vec(mut xs: Vec<u32>) {
+    let n = xs.len()
+    let i: u64 = 1u64
+    while i < n {
+        let key = xs[i]
+        let j = i
+        while j > 0u64 && xs[j - 1u64] > key {
+            xs[j] = xs[j - 1u64]
+            j -= 1u64
+        }
+        xs[j] = key
+        i += 1u64
+    }
+}
+
+priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedStringTable) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>")
+
+    let row_cols: std.SecureMap<u32, Vec<u32>> = std.SecureMap.with_key<u32, Vec<u32>>(core.make_sip_key(0x4242u64))
+    let row_nums: Vec<u32> = []
+    let keys = wb.sheets[sheet_idx].cells.keys()
+    for packed in keys {
+        let c = core.CellCoord.unpack(packed)
+        if row_cols.remove(c.row) is .Some(cols) {
+            cols.push(c.col)
+            row_cols.insert(c.row, move cols)
+        } else {
+            row_nums.push(c.row)
+            let cols: Vec<u32> = [c.col]
+            row_cols.insert(c.row, move cols)
+        }
+    }
+    sort_u32_vec(mut row_nums)
+
+    for r in row_nums {
+        if row_cols.remove(r) is .Some(cols) {
+            sort_u32_vec(mut cols)
+            out.push_str("<row r=\"")
+            out.push_u64(r.to_u64() + 1u64)
+            out.push_str("\">")
+            for col in cols {
+                let coord = core.CellCoord.new(r, col)
+                let a1 = core.format_a1(coord)
+                let raw = wb.get_raw(sheet_idx, coord)
+                let val = wb.get_value(sheet_idx, coord)
+                if raw.trim().starts_with("=") {
+                    let trimmed = raw.trim()
+                    let expr = trimmed[1u64..trimmed.len()].clone()
+                    match val {
+                        .Number { v } => {
+                            out.push_str("<c r=\"${a1}\"><f>")
+                            xml.escape_text(mut out, expr)
+                            out.push_str("</f><v>")
+                            out.push_str(core.format_number(v))
+                            out.push_str("</v></c>")
+                        }
+                        .Bool { b } => {
+                            out.push_str("<c r=\"${a1}\" t=\"b\"><f>")
+                            xml.escape_text(mut out, expr)
+                            out.push_str("</f><v>")
+                            out.push_str(if b { "1" } else { "0" })
+                            out.push_str("</v></c>")
+                        }
+                        .Text { s } => {
+                            out.push_str("<c r=\"${a1}\" t=\"str\"><f>")
+                            xml.escape_text(mut out, expr)
+                            out.push_str("</f><v>")
+                            xml.escape_text(mut out, s)
+                            out.push_str("</v></c>")
+                        }
+                        .Error { e } => {
+                            out.push_str("<c r=\"${a1}\" t=\"e\"><f>")
+                            xml.escape_text(mut out, expr)
+                            out.push_str("</f><v>")
+                            xml.escape_text(mut out, e.code())
+                            out.push_str("</v></c>")
+                        }
+                        .Empty => {
+                            out.push_str("<c r=\"${a1}\"><f>")
+                            xml.escape_text(mut out, expr)
+                            out.push_str("</f></c>")
+                        }
+                    }
+                } else {
+                    match val {
+                        .Number { v } => {
+                            out.push_str("<c r=\"${a1}\"><v>")
+                            out.push_str(core.format_number(v))
+                            out.push_str("</v></c>")
+                        }
+                        .Bool { b } => {
+                            out.push_str("<c r=\"${a1}\" t=\"b\"><v>")
+                            out.push_str(if b { "1" } else { "0" })
+                            out.push_str("</v></c>")
+                        }
+                        .Text { s } => {
+                            let si = sst.intern(s)
+                            out.push_str("<c r=\"${a1}\" t=\"s\"><v>")
+                            out.push_u64(si)
+                            out.push_str("</v></c>")
+                        }
+                        .Error { e } => {
+                            out.push_str("<c r=\"${a1}\" t=\"e\"><v>")
+                            xml.escape_text(mut out, e.code())
+                            out.push_str("</v></c>")
+                        }
+                        .Empty => (),
+                    }
+                }
+            }
+            out.push_str("</row>")
+        }
+    }
+
+    out.push_str("</sheetData></worksheet>")
+    out
+}
+
+priv fn build_shared_strings_xml(sst: SharedStringTable) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let count = sst.items.len()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" count=\"")
+    out.push_u64(count)
+    out.push_str("\" uniqueCount=\"")
+    out.push_u64(count)
+    out.push_str("\">")
+    for s in sst.items {
+        out.push_str("<si><t xml:space=\"preserve\">")
+        xml.escape_text(mut out, s)
+        out.push_str("</t></si>")
+    }
+    out.push_str("</sst>")
+    out
+}
+
+priv fn build_content_types_xml(sheet_count: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">")
+    out.push_str("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>")
+    out.push_str("<Default Extension=\"xml\" ContentType=\"application/xml\"/>")
+    out.push_str("<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>")
+    out.push_str("<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>")
+    out.push_str("<Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml\"/>")
+    let i: u64 = 1u64
+    while i <= sheet_count {
+        out.push_str("<Override PartName=\"/xl/worksheets/sheet${i}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>")
+        i += 1u64
+    }
+    out.push_str("</Types>")
+    out
+}
+
+priv fn build_root_rels_xml() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+    out.push_str("<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>")
+    out.push_str("</Relationships>")
+    out
+}
+
+priv fn build_workbook_xml(wb: core.Workbook) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>")
+    let i: u64 = 0u64
+    while i < wb.sheets.len() {
+        let num = i + 1u64
+        out.push_str("<sheet name=\"")
+        xml.escape_attr(mut out, wb.sheets[i].name)
+        out.push_str("\" sheetId=\"${num}\" r:id=\"rId${num}\"/>")
+        i += 1u64
+    }
+    out.push_str("</sheets></workbook>")
+    out
+}
+
+priv fn build_workbook_rels_xml(sheet_count: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+    let i: u64 = 1u64
+    while i <= sheet_count {
+        out.push_str("<Relationship Id=\"rId${i}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet${i}.xml\"/>")
+        i += 1u64
+    }
+    let style_id = sheet_count + 1u64
+    let ss_id = sheet_count + 2u64
+    out.push_str("<Relationship Id=\"rId${style_id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>")
+    out.push_str("<Relationship Id=\"rId${ss_id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" Target=\"sharedStrings.xml\"/>")
+    out.push_str("</Relationships>")
+    out
+}
+
+priv fn build_styles_xml() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
+    out.push_str("<fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>")
+    out.push_str("<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>")
+    out.push_str("<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>")
+    out.push_str("<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>")
+    out.push_str("<cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs>")
+    out.push_str("</styleSheet>")
+    out
+}
+
+/// Serializes the entire multi-sheet `Workbook` into a standard OOXML `.xlsx` ZIP archive.
+pub fn export_xlsx_bytes(wb: core.Workbook) -> Vec<u8> fails { IoCodecError } {
+    let archive = zip.Archive.new()
+    let sst = SharedStringTable.new()
+    let sheet_count = wb.sheets.len()
+
+    let i: u64 = 0u64
+    while i < sheet_count {
+        let sh_xml = build_worksheet_xml(wb, i, mut sst)
+        let path = "xl/worksheets/sheet${i + 1u64}.xml"
+        try { archive.put(path, sh_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+        i += 1u64
+    }
+
+    let ct = build_content_types_xml(sheet_count)
+    let rrels = build_root_rels_xml()
+    let wbx = build_workbook_xml(wb)
+    let wrels = build_workbook_rels_xml(sheet_count)
+    let styles = build_styles_xml()
+    let ss_xml = build_shared_strings_xml(sst)
+
+    try { archive.put("[Content_Types].xml", ct.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("_rels/.rels", rrels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/workbook.xml", wbx.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/_rels/workbook.xml.rels", wrels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/styles.xml", styles.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/sharedStrings.xml", ss_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+
+    zip.Archive.to_bytes(archive)
+}
