@@ -11,6 +11,8 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     let (vr, vc) = calc_visible_dims(width, height)
     model.vis_rows = vr
     model.vis_cols = vc
+    model.viewport_w = width
+    model.viewport_h = height
     std.hot.box_new<State>(State {
         model,
         surface: ui.web.Surface.open<Msg>(width, height, reduced),
@@ -28,13 +30,23 @@ pub fn step_surface(
 ) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
-    // Track viewport resize & wheel scrolling for virtualized spreadsheet viewport
+    // Track viewport resize, right-click context menu, and wheel scrolling
+    let eff_kind = kind
     if kind == ui.engine.EV_RESIZE && a > 0i32 && b > 0i32 {
         let vw = a.to_f32() / 16.0
         let vh = b.to_f32() / 16.0
         let (vr, vc) = calc_visible_dims(vw, vh)
         s.model.vis_rows = vr
         s.model.vis_cols = vc
+        s.model.viewport_w = vw
+        s.model.viewport_h = vh
+        s.model.context_menu = .None
+    } else if kind == ui.engine.EV_DOWN && (ui.engine.button_from_mods(mods) is .Right) {
+        let px = a.to_f32() / 16.0
+        let py = b.to_f32() / 16.0
+        s.model.open_context_menu_at(px, py)
+        s.surface.win.invalidate()
+        eff_kind = 0u32
     } else if kind == ui.engine.EV_SCROLL {
         // EV_SCROLL uses content-motion sign (+b content down => viewport up => row decreases)
         let dy_rows: i32 = if b < -120i32 { 3i32 } else if b < 0i32 { 1i32 } else if b > 120i32 { -3i32 } else if b > 0i32 { -1i32 } else { 0i32 }
@@ -44,10 +56,11 @@ pub fn step_surface(
             let next_c = s.model.scroll_col.to_i64() + dx_cols.to_i64()
             s.model.scroll_row = if next_r < 0i64 { 0u32 } else if next_r >= core.MAX_ROWS.to_i64() { core.MAX_ROWS - 1u32 } else { next_r.to_u32() }
             s.model.scroll_col = if next_c < 0i64 { 0u32 } else if next_c >= core.MAX_COLS.to_i64() { core.MAX_COLS - 1u32 } else { next_c.to_u32() }
+            s.model.context_menu = .None
             s.surface.win.invalidate()
         }
     }
-    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, draw, on)
+    let h = s.surface.step_with(mut s.model, now_ns, eff_kind, mods, a, b, draw, on)
     ui.web.write_header(h, mut header)
 }
 

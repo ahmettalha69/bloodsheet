@@ -19,6 +19,14 @@ pub const HEADER_H: f32 = 26.0
 pub const TOOLBAR_H: f32 = 44.0
 pub const FORMULA_H: f32 = 36.0
 pub const FOOTER_H: f32 = 34.0
+pub const CTX_MENU_W: f32 = 224.0
+pub const CTX_MENU_H: f32 = 322.0
+
+@derive(Copy, Eq, Show)
+pub struct ContextMenu {
+    pub x: f32
+    pub y: f32
+}
 
 pub enum Msg {
     SelectCell { row: u32, col: u32 },
@@ -33,6 +41,8 @@ pub enum Msg {
     CancelFormula,
     FocusFormula,
     ClearSelection,
+    CutSelection,
+    CloseContextMenu,
     Undo,
     Redo,
     SortCol { ascending: bool },
@@ -58,6 +68,10 @@ pub struct AppModel {
     pub scroll_col: u32 = 0u32
     pub vis_rows: u32 = DEFAULT_VIS_ROWS
     pub vis_cols: u32 = DEFAULT_VIS_COLS
+    pub viewport_w: f32 = 1280.0
+    pub viewport_h: f32 = 800.0
+    pub context_menu: Option<ContextMenu> = .None
+    pub has_cached_tsv: bool = false
     pub formula_field: ui.TextField = ui.TextField {}
     pub formula_dirty: bool = false
     pub dark_theme: bool = true

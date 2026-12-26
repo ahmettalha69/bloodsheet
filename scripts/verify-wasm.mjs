@@ -202,7 +202,16 @@ try {
   assert(xlsxScreen.includes('XLSX yüklendi'), 'expected XLSX status message')
   assert(xlsxScreen.includes('İstanbul') && xlsxScreen.includes('300') && xlsxScreen.includes('Yüksek'), 'xlsx round-trip values missing')
 
-  // 11. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
+  // 11. Right-click context menu opens on target cell, shows actions, and closes on Escape
+  // Cell C3 is at x = 52 + 2*112 + 30 = 306, y = 44 + 36 + 26 + 2*26 + 10 = 168
+  const hCtx = step(EV.down, 1 << 16, Math.round(306 * 16), Math.round(168 * 16))
+  const ctxText = readText(handle, hCtx)
+  assert(ctxText.includes('Hücre C3'), `expected context menu on C3, got tail: ${ctxText.slice(-200)}`)
+  assert(ctxText.includes('Üste Satır Ekle') && ctxText.includes('Satırı Sil') && ctxText.includes('Sütunu Sırala (A-Z)'), 'missing context menu entries')
+  const hEsc = step(EV.key, 0, 27, 0)
+  assert(!readText(handle, hEsc).includes('Üste Satır Ekle'), 'Escape should close context menu')
+
+  // 12. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
   for (let i = 0; i < 600; i++) {
     step(EV.key, 0, 63277, 0) // HOST_KEY_PAGE_DOWN (~20 rows per press => row 12,000+)
   }

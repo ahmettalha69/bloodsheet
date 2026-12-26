@@ -173,11 +173,114 @@ priv fn register_shortcuts(mut v: ui.View<Msg>) {
     v.key(.F { n: 2u8 }, none_mod, .FocusFormula)
 
     // Primary shortcuts (Ctrl/Cmd)
+    v.key(.Char { ch: 'x' }, cmd_mod, .CutSelection)
     v.key(.Char { ch: 'z' }, cmd_mod, .Undo)
     v.key(.Char { ch: 'y' }, cmd_mod, .Redo)
     v.key(.Char { ch: 'z' }, cmd_shift, .Redo)
     v.key(.Char { ch: 'o' }, cmd_mod, .RequestOpenCsv)
     v.key(.Char { ch: 's' }, cmd_mod, .RequestSaveCsv)
+}
+
+priv fn ctx_menu_row(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    shortcut: str,
+    row_st: ui.StyleId,
+    lbl_st: ui.StyleId,
+    kbd_st: ui.StyleId,
+    move msg: Msg,
+) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(28.0), align: .Center, style: row_st }) { mut v =>
+        v.on_click(move msg)
+        v.text("l", label, lbl_st)
+        v.space()
+        if !shortcut.is_empty() {
+            v.text("k", shortcut, kbd_st)
+        }
+    }
+}
+
+priv fn draw_context_menu(s: AppModel, menu: ContextMenu, pal: Palette, mut v: ui.View<Msg>) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(pal.toolbar_bg),
+        border_w: 1.0,
+        border: .Some(pal.border),
+        radius: 10.0,
+        pad: ui.Insets.all(6.0),
+        shadow_blur: 22.0,
+        shadow_dy: 8.0,
+        shadow_alpha: 0.45,
+        clip_children: true,
+    })
+    let head_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+        pad: ui.Insets.xy(8.0, 4.0),
+    })
+    let sep_st = v.style(ui.Style {
+        bg: .Some(pal.border),
+    })
+    let item_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.btn_hover),
+        pressed_bg: .Some(pal.btn_pressed),
+        radius: 6.0,
+        pad: ui.Insets.xy(8.0, 4.0),
+    })
+    let danger_item_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.accent.with_alpha(0.18)),
+        pressed_bg: .Some(pal.accent.with_alpha(0.3)),
+        radius: 6.0,
+        pad: ui.Insets.xy(8.0, 4.0),
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR),
+    })
+    let danger_lbl_st = v.style(ui.Style {
+        color: .Some(pal.err_text),
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM),
+    })
+    let kbd_st = v.style(ui.Style {
+        color: .Some(pal.muted),
+        font: ui.Font.sized(11.0, ui.FACE_MONO),
+    })
+
+    v.stack("ctx-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .CloseContextMenu)
+        v.rect("ctx-backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.CloseContextMenu)
+
+        let pos_pad = ui.Insets { left: menu.x, top: menu.y, right: 0.0, bottom: 0.0, specified: true }
+        v.col("ctx-pos", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
+            v.col("ctx-card", ui.Box { w: .Fixed(CTX_MENU_W), h: .Hug, gap: 2.0, style: card_st }) { mut v =>
+                let sel_lbl = core.format_range(s.selection_range())
+                v.text("ctx-title", "Hücre ${sel_lbl}", head_st)
+                v.rect("sep0", ui.Box { w: .Fill, h: .Fixed(1.0), style: sep_st })
+
+                ctx_menu_row(mut v, "m-cut", "Kes", "Ctrl+X", item_st, lbl_st, kbd_st, .CutSelection)
+                ctx_menu_row(mut v, "m-copy", "Kopyala", "Ctrl+C", item_st, lbl_st, kbd_st, .RequestCopyTsv)
+                ctx_menu_row(mut v, "m-paste", "Yapıştır", "Ctrl+V", item_st, lbl_st, kbd_st, .RequestPasteTsv)
+
+                v.rect("sep1", ui.Box { w: .Fill, h: .Fixed(1.0), style: sep_st })
+
+                ctx_menu_row(mut v, "m-edit", "Formül / Düzenle", "F2", item_st, lbl_st, kbd_st, .FocusFormula)
+                ctx_menu_row(mut v, "m-clear", "İçeriği Temizle", "Del", item_st, lbl_st, kbd_st, .ClearSelection)
+
+                v.rect("sep2", ui.Box { w: .Fill, h: .Fixed(1.0), style: sep_st })
+
+                ctx_menu_row(mut v, "m-ins", "Üste Satır Ekle", "", item_st, lbl_st, kbd_st, .InsertRow)
+                ctx_menu_row(mut v, "m-del", "Satırı Sil", "", danger_item_st, danger_lbl_st, kbd_st, .DeleteRow)
+
+                v.rect("sep3", ui.Box { w: .Fill, h: .Fixed(1.0), style: sep_st })
+
+                ctx_menu_row(mut v, "m-sasc", "Sütunu Sırala (A-Z)", "", item_st, lbl_st, kbd_st, .SortCol { ascending: true })
+                ctx_menu_row(mut v, "m-sdesc", "Sütunu Sırala (Z-A)", "", item_st, lbl_st, kbd_st, .SortCol { ascending: false })
+            }
+        }
+    }
 }
 
 pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
@@ -349,6 +452,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
         radius: 5.0,
     })
 
+    v.stack("app-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
         // 1. Top Toolbar
         v.row("toolbar", ui.Box { w: .Fill, h: .Fixed(TOOLBAR_H), gap: 6.0, align: .Center, style: toolbar_st }) { mut v =>
@@ -481,5 +585,9 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 v.text("stats", "Adet: ${stats.count} · Satır ${s.scroll_row + 1u32}", muted_st)
             }
         }
+    }
+    if s.context_menu is .Some(menu) {
+        draw_context_menu(s, menu, pal, mut v)
+    }
     }
 }

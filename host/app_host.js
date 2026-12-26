@@ -1558,6 +1558,17 @@ export async function start(opts = {}) {
       releasePointer()
       send(ev.cancel)
     }
+    listen(surface, 'contextmenu', e => {
+      if (tornDown || ui.dead) return
+      if (isInputElement(e.target)) return
+      e.preventDefault()
+      lastInputWasPointer = true
+      access.classList.add('pointer-focus')
+      accessOverlay.classList.add('pointer-focus')
+      const pt = readPoint(e)
+      if (!pt) return
+      send(ev.down, 1 << 16, pt[0], pt[1])
+    })
     listen(surface, 'pointerdown', e => {
       if (tornDown) return
       lastInputWasPointer = true

@@ -44,6 +44,7 @@ pub fn ensure_active_visible(mut s: AppModel) {
 }
 
 pub fn move_active(mut s: AppModel, next_row: u32, next_col: u32, extend: bool) {
+    s.context_menu = .None
     commit_formula_if_dirty(mut s)
     let r = if next_row >= core.MAX_ROWS { core.MAX_ROWS - 1u32 } else { next_row }
     let c = if next_col >= core.MAX_COLS { core.MAX_COLS - 1u32 } else { next_col }
@@ -53,6 +54,34 @@ pub fn move_active(mut s: AppModel, next_row: u32, next_col: u32, extend: bool) 
     }
     ensure_active_visible(mut s)
     sync_formula_from_active(mut s)
+}
+
+/// Opens the right-click context menu at viewport point `(x, y)` (in points).
+/// If the click is inside a grid cell outside the current selection range, selects that cell first.
+pub fn AppModel.open_context_menu_at(mut s: AppModel, x: f32, y: f32) {
+    let grid_top = TOOLBAR_H + FORMULA_H + HEADER_H
+    let grid_bottom = s.viewport_h - FOOTER_H
+    if y >= grid_top && y < grid_bottom && x >= ROW_HEADER_W {
+        let row_off = std.f64.floor(((y - grid_top) / CELL_H).to_f64()).to_u32()
+        let col_off = std.f64.floor(((x - ROW_HEADER_W) / CELL_W).to_f64()).to_u32()
+        let target_r = s.scroll_row + row_off
+        let target_c = s.scroll_col + col_off
+        if target_r < core.MAX_ROWS && target_c < core.MAX_COLS {
+            let target = core.CellCoord.new(target_r, target_c)
+            let cur_range = s.selection_range()
+            if !cur_range.contains(target) {
+                commit_formula_if_dirty(mut s)
+                s.active = target
+                s.anchor = target
+                sync_formula_from_active(mut s)
+            }
+        }
+    }
+    let max_x = if s.viewport_w > CTX_MENU_W + 8.0 { s.viewport_w - CTX_MENU_W - 8.0 } else { 8.0 }
+    let max_y = if s.viewport_h > CTX_MENU_H + 8.0 { s.viewport_h - CTX_MENU_H - 8.0 } else { 8.0 }
+    let mx = if x < 8.0 { 8.0 } else if x > max_x { max_x } else { x }
+    let my = if y < 8.0 { 8.0 } else if y > max_y { max_y } else { y }
+    s.context_menu = .Some(ContextMenu { x: mx, y: my })
 }
 
 pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -108,22 +137,45 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             cmds.focus(ui.Id.none())
         }
         .CancelFormula => {
-            sync_formula_from_active(mut s)
-            s.status_msg = "Düzenleme iptal edildi"
-            cmds.focus(ui.Id.none())
+            if s.context_menu is .Some(_) {
+                s.context_menu = .None
+            } else {
+                sync_formula_from_active(mut s)
+                s.status_msg = "Düzenleme iptal edildi"
+                cmds.focus(ui.Id.none())
+            }
         }
         .FocusFormula => {
-            let root_id = ui.Id.root().child("root")
+            s.context_menu = .None
+            let root_id = ui.Id.root().child("app-stack").child("root")
             let fbar_id = root_id.child("formula-bar")
             let fid = fbar_id.child("formula-input")
             cmds.focus(fid)
         }
         .ClearSelection => {
+            s.context_menu = .None
             s.formula_dirty = false
             let range = s.selection_range()
             s.wb.clear_range(s.wb.active_sheet, range)
             sync_formula_from_active(mut s)
             s.status_msg = "Seçim temizlendi"
+        }
+        .CutSelection => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            let range = s.selection_range()
+            let tsv = s.wb.copy_tsv(s.wb.active_sheet, range)
+            let b = std.bytes.Bytes.with_capacity(tsv.len())
+            b.push_str(tsv)
+            s.tsv_cache = move b
+            s.has_cached_tsv = true
+            s.wb.clear_range(s.wb.active_sheet, range)
+            sync_formula_from_active(mut s)
+            s.pending_action = ACTION_COPY_TSV
+            s.status_msg = "Seçim kesildi"
+        }
+        .CloseContextMenu => {
+            s.context_menu = .None
         }
         .Undo => {
             s.formula_dirty = false
@@ -144,6 +196,7 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             }
         }
         .SortCol { ascending } => {
+            s.context_menu = .None
             commit_formula_if_dirty(mut s)
             s.wb.sort_by_col(s.wb.active_sheet, s.active.col, core.SortOptions { ascending, has_header: true })
             sync_formula_from_active(mut s)
@@ -151,12 +204,14 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.status_msg = if ascending { "${col_lbl} sütunu A→Z sıralandı" } else { "${col_lbl} sütunu Z→A sıralandı" }
         }
         .InsertRow => {
+            s.context_menu = .None
             commit_formula_if_dirty(mut s)
             s.wb.insert_row(s.wb.active_sheet, s.active.row)
             sync_formula_from_active(mut s)
             s.status_msg = "Satır eklendi"
         }
         .DeleteRow => {
+            s.context_menu = .None
             commit_formula_if_dirty(mut s)
             s.wb.delete_row(s.wb.active_sheet, s.active.row)
             sync_formula_from_active(mut s)
@@ -220,10 +275,12 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.pending_action = ACTION_SAVE_XLSX
         }
         .RequestCopyTsv => {
+            s.context_menu = .None
             commit_formula_if_dirty(mut s)
             s.pending_action = ACTION_COPY_TSV
         }
         .RequestPasteTsv => {
+            s.context_menu = .None
             commit_formula_if_dirty(mut s)
             s.pending_action = ACTION_PASTE_TSV
         }
@@ -296,6 +353,10 @@ pub fn AppModel.prepare_export_xlsx(mut s: AppModel) -> u32 {
 }
 
 pub fn AppModel.prepare_copy_tsv(mut s: AppModel) -> u32 {
+    if s.has_cached_tsv {
+        s.has_cached_tsv = false
+        return s.tsv_cache.len().to_u32()
+    }
     commit_formula_if_dirty(mut s)
     let tsv = s.wb.copy_tsv(s.wb.active_sheet, s.selection_range())
     let b = std.bytes.Bytes.with_capacity(tsv.len())
