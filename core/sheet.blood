@@ -520,6 +520,40 @@ pub fn Workbook.eval_cond_format(wb: Workbook, sheet_idx: u64, coord: CellCoord)
                     }
                 }
             }
+            .IconSet => {
+                if val is .Number { v } {
+                    let st = wb.selection_stats(sheet_idx, rule.range)
+                    if st.numeric_count > 1u64 && st.max > st.min {
+                        let ratio = (v - st.min) / (st.max - st.min)
+                        out.icon_kind = if ratio >= 0.66 { 1u8 } else if ratio >= 0.33 { 2u8 } else { 3u8 }
+                    } else if st.numeric_count > 0u64 {
+                        out.icon_kind = 2u8
+                    }
+                }
+            }
+            .Duplicates => {
+                let d_cur = fold_lower_tr(val.display().trim())
+                if !d_cur.is_empty() {
+                    let norm = rule.range.normalized()
+                    let seen: u32 = 0u32
+                    let rr = norm.start.row
+                    while rr <= norm.end.row && seen < 2u32 {
+                        let cc = norm.start.col
+                        while cc <= norm.end.col && seen < 2u32 {
+                            let dv = fold_lower_tr(wb.get_display(sheet_idx, CellCoord.new(rr, cc)).trim())
+                            if dv == d_cur {
+                                seen += 1u32
+                            }
+                            cc += 1u32
+                        }
+                        rr += 1u32
+                    }
+                    if seen >= 2u32 {
+                        out.bg_rgb = if has_rgb(rule.bg_rgb) { rule.bg_rgb } else { pack_rgb(0x4c0519u32) }
+                        out.fg_rgb = if has_rgb(rule.fg_rgb) { rule.fg_rgb } else { pack_rgb(0xfda4afu32) }
+                    }
+                }
+            }
             .Contains => {
                 let disp = fold_lower_tr(val.display())
                 let q = fold_lower_tr(rule.text_query)

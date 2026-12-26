@@ -409,6 +409,9 @@ async function openWindow(bytes, width, height, reduced) {
     copyMarkdown() {
       return copyOut('sheet_copy_markdown_len', 'sheet_copy_markdown_copy')
     },
+    exportChartSvg() {
+      return copyOut('sheet_export_chart_svg_len', 'sheet_export_chart_svg_copy')
+    },
     runSql(queryBytes) {
       const fn = e.sheet_run_sql
       if (typeof fn !== 'function') return null
@@ -1514,6 +1517,15 @@ export async function start(opts = {}) {
     }
   }
 
+  function saveChartSvg() {
+    if (tornDown || ui.dead) return
+    try {
+      saveBinary(ui.exportChartSvg(), '-grafik.svg', 'image/svg+xml;charset=utf-8')
+    } catch (err) {
+      handleOpError(err)
+    }
+  }
+
   async function copyMarkdownToClipboard() {
     if (tornDown || ui.dead) return
     try {
@@ -1946,6 +1958,7 @@ export async function start(opts = {}) {
         else if (action === 10) void saveBsheet()
         else if (action === 11) void copyMarkdownToClipboard()
         else if (action === 12) openBooksModal()
+        else if (action === 13) saveChartSvg()
       }
     } finally {
       draining = false

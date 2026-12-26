@@ -619,6 +619,21 @@ pub fn sheet_copy_markdown_copy(handle: u64, mut out: [u8]) -> u32 {
     copy_bytes_out(s.model.md_cache.view_of(), mut out[0u64..len])
 }
 
+@export("sheet_export_chart_svg_len")
+pub fn sheet_export_chart_svg_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.prepare_export_chart_svg()
+}
+
+@export("sheet_export_chart_svg_copy")
+pub fn sheet_export_chart_svg_copy(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    copy_bytes_out(s.model.svg_cache.view_of(), mut out[0u64..len])
+}
+
 @export("sheet_run_sql")
 pub fn sheet_run_sql(handle: u64, query: [u8]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0xffff_ffffu32 }

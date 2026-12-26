@@ -13,6 +13,7 @@ pub const ACTION_SAVE_JSON: u32 = 9u32
 pub const ACTION_SAVE_BSHEET: u32 = 10u32
 pub const ACTION_COPY_MD: u32 = 11u32
 pub const ACTION_MANAGE_BOOKS: u32 = 12u32
+pub const ACTION_SAVE_CHART_SVG: u32 = 13u32
 
 pub const DEFAULT_VIS_ROWS: u32 = 24u32
 pub const DEFAULT_VIS_COLS: u32 = 12u32
@@ -209,6 +210,21 @@ pub enum Msg {
     RequestPasteTsv,
     ToggleChart,
     SetChartKind { kind: ChartKind },
+    ToggleChartTrendline,
+    RequestSaveChartSvg,
+    ToggleCfManager,
+    AddCfRuleKind { kind: u8 },
+    RemoveCfRule { idx: u64 },
+    OpenGoalBar,
+    CloseGoalBar,
+    GoalTargetChange { change: ui.FieldChange },
+    GoalValueChange { change: ui.FieldChange },
+    GoalChangeCellChange { change: ui.FieldChange },
+    RunGoalSeek,
+    ToggleProfile,
+    ToggleTrace,
+    TakeSnapshot,
+    ToggleDiff,
     OpenSqlBar,
     CloseSqlBar,
     SqlChange { change: ui.FieldChange },
@@ -259,8 +275,19 @@ pub struct AppModel {
     pub pivot_agg: core.PivotAgg = .Sum
     pub chart_open: bool = false
     pub chart_kind: ChartKind = .Bar
+    pub chart_trendline: bool = false
     pub chart_x: f32 = -1.0
     pub chart_y: f32 = -1.0
+    pub cf_mgr_open: bool = false
+    pub goal_bar_open: bool = false
+    pub goal_target_field: ui.TextField = ui.TextField {}
+    pub goal_value_field: ui.TextField = ui.TextField {}
+    pub goal_change_field: ui.TextField = ui.TextField {}
+    pub profile_open: bool = false
+    pub trace_active: bool = false
+    pub snapshot: Option<core.SheetSnapshot> = .None
+    pub diff_active: bool = false
+    pub svg_cache: std.bytes.Bytes = std.bytes.Bytes.new()
     pub color_picker: ColorPickerTarget = .None
     pub hex_field: ui.TextField = ui.TextField {}
     pub border_menu_open: bool = false
@@ -342,7 +369,7 @@ pub fn chart_card_origin(s: AppModel) -> (f32, f32) {
 }
 
 pub fn AppModel.has_secondary_bar(s: AppModel) -> bool {
-    s.find_open || s.name_bar_open || s.filter_bar_open || s.val_bar_open || s.pivot_bar_open || s.sql_bar_open || s.note_bar_open
+    s.find_open || s.name_bar_open || s.filter_bar_open || s.val_bar_open || s.pivot_bar_open || s.sql_bar_open || s.note_bar_open || s.goal_bar_open
 }
 
 pub fn AppModel.eff_row_header_w(s: AppModel) -> f32 {
@@ -363,6 +390,7 @@ pub fn AppModel.has_any_modal_popover(s: AppModel) -> bool {
         || s.table_menu_open
         || s.paste_menu_open
         || s.freeze_menu_open
+        || s.cf_mgr_open
 }
 
 pub fn AppModel.grid_top_y(s: AppModel) -> f32 {

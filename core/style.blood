@@ -97,6 +97,8 @@ pub enum CondOp {
     Contains,
     DataBar,
     ColorScale,
+    IconSet,
+    Duplicates,
 }
 
 pub struct CondFormatRule {
@@ -116,6 +118,7 @@ pub struct CondEvalResult {
     pub fg_rgb: u32 = COLOR_UNSET
     pub bar_pct: u8 = 0u8
     pub bar_rgb: u32 = COLOR_UNSET
+    pub icon_kind: u8 = 0u8
 }
 
 /// Formats `raw` with fixed decimal count and optional thousands/decimal separators.

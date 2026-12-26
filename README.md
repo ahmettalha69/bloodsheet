@@ -19,13 +19,20 @@
   - Formül otomatik tamamlama (`↑`/`↓`/`Tab` klavye gezintisi), ızgarada 4 renkli referans vurgulama ve fareyle tıkla/sürükle referans ekleme
 - **Yerel SQL Sorgu Motoru (`core/sql_engine.blood`):**
   - Çalışma sayfaları üzerinde sıfır sunuculu `SELECT ... FROM <Sayfa> [WHERE ...] [GROUP BY ...] [ORDER BY ...] [LIMIT N]` sorguları (`SUM`, `AVG`, `COUNT`, `MIN`, `MAX`, `LIKE`, `CONTAINS`, `AS`) ve sonucu doğrudan biçimli **`SQL Sonuç`** sayfasına aktarma
-- **Günlük Excel UX & Ofis Konfor Paketi (`web/`):**
-  - Sanallaştırılmış ızgara (10.000+ satırda sabit düğüm), eksiksiz Undo/Redo (hücre, stil, birleştirme ve satır/sütun ekle-sil), değişken satır yükseklikleri & sütun genişlikleri (sürükle + çift tıkla sığdır), dikey + yatay hücre birleştirme, `Kaydır` (Wrap Text), manuel satır/sütun gizle-göster, çoklu sütun sıralama, Freeze Panes (`Sabit`/`Çöz`)
-  - **Hücre Notları** (kehribar köşe göstergesi + durum çubuğu önizlemesi), **Biçim Boyacısı** (`Boya`), **Yakınlaştırma** (`%75` / `%100` / `%125`), Türkçe duyarsız Bul & Değiştir (`Ctrl+F`/`Ctrl+H`), sağ tık bağlam menüsü ve **Çoklu Çalışma Kitabı Yerel Deposu** (`Kitaplar` — `IndexedDB`)
-  - Hücre stilleri (`Ctrl+B`/`Ctrl+I`, hizalama, `₺`/`$`/`€`/`%`/tarih/binlik/ondalık biçimleri, dolgu/yazı rengi, kenarlık) ve **Koşullu Biçimlendirme** (alt çizgi Data Bar, Renk Ölçeği, metin/sayı kuralları)
-- **Veri Analizi, Pivot & Saf Blood Grafikler:**
-  - Sütun bazlı **AutoFilter**, **Veri Doğrulama** (`Liste ▾` açılır seçicisi, sayı aralığı), **Yinelenenleri Kaldır**, **Metni Sütunlara Böl** ve canlı `=SUM(...)` genel toplamlı **Pivot Özet Tablo**
-  - Sıfır JS kütüphanesiz %100 Blood vektör grafik paneli: **Sütun**, **Çizgi**, **Pasta (Donut)** ve **Dağılım**
+- **Excel Seviyesi Şerit (Ribbon) & Ofis UX (`web/`):**
+  - **Sekmeli Şerit Arayüzü:** `Giriş | Ekle | Veri | Görünüm` sekmeleriyle düzenli ve geniş araç çubuğu
+  - **Gerçek Hücre İçi Düzenleme (In-Cell Editing):** Çift tık, `F2` veya doğrudan yazarak etkin hücrenin tam üzerinde düzenleme; sütun/satır başlığı tam seçimi, `#` ile tümünü seç (`Ctrl+A`), `Ctrl+Ok` akıllı blok atlama, `Ctrl+D`/`Ctrl+R` hızlı doldurma ve yerel deterministik **Hızlı Doldur (Flash Fill · `Ctrl+E`)**
+  - **Görsel Renk & Kenarlık Seçicileri:** 50 renkli palet + `#HEX` girişi (`Dolgu ▾`, `Renk ▾`, `Sekme Rengi`), 8 seçenekli 4 kenar bağımsız `Kenar ▾` seçicisi, yazı tipi boyutu (`A-`/`A+`), altı çizili (`U` / `Ctrl+U`), `Biçim ▾` sayı biçimi menüsü, 6 görsel **Tablo Teması** & 6 **Hücre Stili** (`Tablo ▾`) ve **Özel Yapıştır ▾** (Yalnızca Değerler / Biçimler / Formüller / Devrik Transpose)
+  - **Görünüm & Bölme Denetimleri:** `Sabitle ▾` (Üst satır / İlk sütun / Seçime göre / Çöz), `Kılavuz`, `Başlıklar`, `Formüller (Ctrl+\`)`, yakınlaştırma (`%75` / `%100` / `%125`), **Hücre Notları**, **Biçim Boyacısı** (`Boya`), Türkçe duyarsız Bul & Değiştir (`Ctrl+F`/`Ctrl+H`), sağ tık bağlam menüsü ve **Çoklu Çalışma Kitabı Yerel Deposu** (`Kitaplar` — `IndexedDB`)
+  - Sanallaştırılmış ızgara (10.000+ satırda sabit düğüm), eksiksiz Undo/Redo, değişken satır yükseklikleri & sütun genişlikleri, dikey + yatay birleştirme, `Kaydır` (Wrap Text), manuel satır/sütun gizle-göster ve çoklu sütun sıralama
+- **İleri Analiz, Denetim, Sürüm Farkı & Saf Blood Grafikler:**
+  - **Koşullu Biçimlendirme Yöneticisi:** Aktif sayfa kurallarını listeleme, silme ve hızlı ekleme (**Veri Çubuğu**, **Isı Haritası**, **Simge Kümesi `▲●▼`**, **Yinelenenler**, sayı/metin eşikleri)
+  - **Hedef Ara (Goal Seek / What-If):** Saf Blood sekant çözücü ile hedef hücreyi istenen değere ulaştıran girdi değerini tek Undo adımında hesaplama
+  - **Formül Denetimi (Trace Precedents / Dependents):** Etkin hücrenin kaynaklarını (mavi) ve bağımlı hücrelerini (yeşil) ızgarada canlı vurgulama
+  - **Canlı Sütun Veri Profili:** Seçili sütun için doluluk oranı, tekil/sayısal sayım, min/maks/ortalama/medyan, 8 dilimli vektör mini histogram ve en sık değerler
+  - **Yerel Anlık Görüntü & Hücre Farkı (Snapshot Diff):** Çalışma sayfası anlık görüntüsü alıp sonradan eklenen (yeşil), değişen (kehribar) ve silinen (kırmızı) hücreleri canlı vurgulama
+  - **Veri Araçları & Pivot:** Sütun bazlı **AutoFilter**, **Veri Doğrulama** (`Liste ▾` açılır seçicisi, sayı aralığı), **Yinelenenleri Kaldır**, **Metni Sütunlara Böl** ve canlı `=SUM(...)` genel toplamlı **Pivot Özet Tablo**
+  - **6 Türlü Sürüklenebilir Saf Blood Vektör Grafikler:** **Sütun**, **Çizgi**, **Alan**, **Pasta (Donut)**, **Dağılım** ve **Histogram** + doğrusal regresyon **Eğilim Çizgisi** + bağımsız vektör **`.svg` dışa aktarma**
 - **Çoklu Dosya, Şifreleme & Veri Mühendisliği Formatları (`io/`):**
   - **OOXML 2.0 `.xlsx`:** Kayıpsız çoklu sayfa veri, formül, stil, sayı biçimi, sütun genişliği, özel satır yüksekliği, birleştirilmiş hücreler, bölme dondurma, adlandırılmış aralıklar (`<definedNames>`) ve koşullu biçimlendirme (`<conditionalFormatting>`)
   - **Şifreli `.bsheet`:** Yerel parola korumalı kap (**PBKDF2-HMAC-SHA256** 100.000 tur + **ChaCha20-Poly1305** RFC 8439 kimlik doğrulamalı şifreleme, AAD başlık doğrulaması, sıfır sunucu)
@@ -60,10 +67,11 @@ node scripts/verify-wasm.mjs
 
 ## Kısayollar
 
-- **Ok tuşları / `Tab` / `Shift+Tab` / `PageUp` / `PageDown` / `Home` / `End`:** Hücre gezintisi
-- **`Shift + Ok tuşları` veya fare sürükleme:** Aralık seçimi
-- **`F2` veya doğrudan harf/rakam/`=`:** Hücre düzenleme (`↑`/`↓`/`Tab` ile formül tamamlama, fareyle tıkla/sürükle referans ekleme)
+- **Ok tuşları / `Ctrl+Ok` / `Tab` / `Shift+Tab` / `PageUp` / `PageDown` / `Home` / `End`:** Hücre gezintisi ve blok atlama
+- **`Shift + Ok tuşları`, `Ctrl+A` veya fare sürükleme:** Aralık / tümünü seçimi
+- **Çift tık, `F2` veya doğrudan harf/rakam/`=`:** Hücre içi düzenleme (`↑`/`↓`/`Tab` ile formül tamamlama, fareyle tıkla/sürükle referans ekleme)
 - **`Enter` / `Escape`:** Onayla / iptal et · **`Delete` / `Backspace`:** Temizle
-- **`Ctrl+B` / `Ctrl+I`:** Kalın / İtalik · **`Ctrl+F` / `Ctrl+H`:** Bul & Değiştir
+- **`Ctrl+B` / `Ctrl+I` / `Ctrl+U`:** Kalın / İtalik / Altı Çizili · **`Ctrl+D` / `Ctrl+R` / `Ctrl+E`:** Aşağı / Sağa / Hızlı Doldur (Flash Fill)
+- **`Ctrl+\``:** Formülleri Göster · **`Ctrl+F` / `Ctrl+H`:** Bul & Değiştir
 - **`Ctrl+Z` / `Ctrl+Y`:** Geri al / İleri al · **`Ctrl+X` / `Ctrl+C` / `Ctrl+V`:** Kes / Kopyala / Yapıştır
 - **`Ctrl+O` / `Ctrl+S`:** Yerel dosya aç / CSV kaydet

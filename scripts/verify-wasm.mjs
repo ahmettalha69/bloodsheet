@@ -429,6 +429,10 @@ try {
   const hSql = step(0, 0, 0, 0)
   assert(readText(handle, hSql).includes('SQL Sonuç'), 'SQL query should open SQL Sonuç sheet')
 
+  // 16b. Stage C+D: Standalone SVG vector chart export check
+  const svgStr = copyOut(e.sheet_export_chart_svg_len, e.sheet_export_chart_svg_copy, handle)
+  assert(svgStr.startsWith('<svg ') && svgStr.trimEnd().endsWith('</svg>'), `invalid SVG chart export: ${svgStr.slice(0, 80)}`)
+
   // 17. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
   for (let i = 0; i < 600; i++) {
     step(EV.key, 0, 63277, 0) // HOST_KEY_PAGE_DOWN (~20 rows per press => row 12,000+)

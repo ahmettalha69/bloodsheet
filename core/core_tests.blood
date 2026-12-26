@@ -691,3 +691,55 @@ test "excel ux table themes presets paste special ctrl jump fill down and flash 
     assert wb.get_display(sh4, CellCoord.new(2u32, 2u32)) == "4K Monitör (Ankara)"
     assert wb.get_display(sh4, CellCoord.new(3u32, 2u32)) == "USB-C Hub (İzmir)"
 }
+
+test "stage c+d goal seek trace precedents dependents icon sets profiler and snapshot diff" {
+    let wb = Workbook.with_sample_data()
+
+    // 1. Goal Seek: set Satışlar!E8 (=SUM(E2:E6), currently 189030) to 250000 by changing C2 (Adet, currently 14, price 2450)
+    // Delta = +60970 / 2450 = +24.885714 => C2 ≈ 38.8857
+    let gs = wb.goal_seek(0u64, CellCoord.new(7u32, 4u32), 250000.0, CellCoord.new(1u32, 2u32))
+    assert gs.converged
+    assert std.f64.abs(gs.achieved_output - 250000.0) < 1.0
+    assert wb.undo()
+    assert wb.get_display(0u64, CellCoord.new(7u32, 4u32)) == "189030"
+
+    // 2. Trace Precedents & Dependents
+    let precs = wb.trace_precedents(0u64, CellCoord.new(1u32, 4u32)) // E2 = C2*D2
+    assert precs.len() == 2u64
+    let deps = wb.trace_dependents(0u64, CellCoord.new(1u32, 2u32)) // C2 feeds E2 & C8
+    assert deps.len() >= 2u64
+
+    // 3. IconSet & Duplicates Conditional Formatting
+    wb.add_cond_rule(0u64, CondFormatRule {
+        range: CellRange { start: CellCoord.new(1u32, 4u32), end: CellCoord.new(5u32, 4u32) },
+        op: .IconSet,
+    })
+    let cf_hi = wb.eval_cond_format(0u64, CellCoord.new(2u32, 4u32)) // 67200 (max)
+    assert cf_hi.icon_kind == 1u8
+    let cf_lo = wb.eval_cond_format(0u64, CellCoord.new(3u32, 4u32)) // 19580 (min)
+    assert cf_lo.icon_kind == 3u8
+
+    wb.add_cond_rule(0u64, CondFormatRule {
+        range: CellRange { start: CellCoord.new(1u32, 5u32), end: CellCoord.new(5u32, 5u32) },
+        op: .Duplicates,
+    })
+    let cf_dup = wb.eval_cond_format(0u64, CellCoord.new(1u32, 5u32)) // "Yüksek" appears 3x
+    assert has_rgb(cf_dup.bg_rgb)
+
+    // 4. Column Profiler + 8-bin histogram
+    let prof = wb.profile_column(0u64, 4u32) // Tutar
+    assert prof.header == "Tutar"
+    assert prof.numeric >= 5u32
+    assert prof.max_v >= 67200.0
+    assert prof.top_values.len() >= 1u64
+
+    // 5. Local Snapshot & Cell Diff
+    let snap = wb.take_sheet_snapshot(0u64, "Başlangıç")
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "20")       // Changed C2 (+ E2, C8, E8)
+    wb.set_cell(0u64, CellCoord.new(12u32, 0u32), "YeniNot") // Added
+    wb.set_cell(0u64, CellCoord.new(10u32, 0u32), "")        // Removed
+    let diff = wb.diff_against_snapshot(snap)
+    assert diff.added == 1u32
+    assert diff.changed >= 2u32
+    assert diff.removed == 1u32
+}

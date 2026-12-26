@@ -1,0 +1,371 @@
+namespace core
+
+@derive(Copy, Eq, Show)
+pub struct GoalSeekResult {
+    pub converged: bool = false
+    pub iterations: u32 = 0u32
+    pub found_input: f64 = 0.0
+    pub achieved_output: f64 = 0.0
+}
+
+priv fn trim_undo_to(mut wb: Workbook, target_len: u64) {
+    while wb.undo_stack.len() > target_len {
+        match try wb.undo_stack.pop() {
+            .Ok(_) => (),
+            .Err(_) => break,
+        }
+    }
+}
+
+priv fn goal_seek_eval(mut wb: Workbook, sheet_idx: u64, changing_coord: CellCoord, target_coord: CellCoord, x: f64) -> Option<f64> {
+    wb.set_cell(sheet_idx, changing_coord, format_number(x))
+    match wb.get_value(sheet_idx, target_coord) {
+        .Number { v } => if std.f64.is_finite(v) { .Some(v) } else { .None },
+        _ => .None,
+    }
+}
+
+/// Pure-Blood What-If Goal Seek solver using damped Secant / Newton iterations.
+/// Finds `changing_coord` numeric value such that `target_coord` evaluates to `target_val`,
+/// committing the final value as a single Undo entry (or reverting on divergence).
+pub fn Workbook.goal_seek(
+    mut wb: Workbook,
+    sheet_idx: u64,
+    target_coord: CellCoord,
+    target_val: f64,
+    changing_coord: CellCoord,
+) -> GoalSeekResult {
+    if sheet_idx >= wb.sheets.len() || target_coord == changing_coord || !std.f64.is_finite(target_val) {
+        return GoalSeekResult {}
+    }
+    let orig_raw = wb.get_raw(sheet_idx, changing_coord)
+    let x0: f64 = match wb.get_value(sheet_idx, changing_coord) {
+        .Number { v } => v,
+        _ => 1.0,
+    }
+
+    // Save undo stack length so intermediate probe writes don't pollute undo history
+    let undo_len_before = wb.undo_stack.len()
+
+    let f0_opt = goal_seek_eval(mut wb, sheet_idx, changing_coord, target_coord, x0)
+    let .Some(f0) = f0_opt else {
+        wb.set_cell(sheet_idx, changing_coord, orig_raw)
+        trim_undo_to(mut wb, undo_len_before)
+        return GoalSeekResult {}
+    }
+    if std.f64.abs(f0 - target_val) <= 1e-6 {
+        trim_undo_to(mut wb, undo_len_before)
+        return GoalSeekResult { converged: true, iterations: 0u32, found_input: x0, achieved_output: f0 }
+    }
+
+    let step = if std.f64.abs(x0) > 1.0 { x0 * 0.05 } else { 1.0 }
+    let x_prev = x0
+    let y_prev = f0 - target_val
+    let x_cur = x0 + step
+    let y_cur_opt = goal_seek_eval(mut wb, sheet_idx, changing_coord, target_coord, x_cur)
+    let .Some(f_cur0) = y_cur_opt else {
+        wb.set_cell(sheet_idx, changing_coord, orig_raw)
+        trim_undo_to(mut wb, undo_len_before)
+        return GoalSeekResult {}
+    }
+    let y_cur = f_cur0 - target_val
+
+    let best_x = if std.f64.abs(y_cur) < std.f64.abs(y_prev) { x_cur } else { x_prev }
+    let best_err = if std.f64.abs(y_cur) < std.f64.abs(y_prev) { std.f64.abs(y_cur) } else { std.f64.abs(y_prev) }
+    let best_out = if std.f64.abs(y_cur) < std.f64.abs(y_prev) { f_cur0 } else { f0 }
+
+    let converged = best_err <= 1e-5
+    let iters: u32 = 1u32
+    while iters < 60u32 && !converged {
+        let dy = y_cur - y_prev
+        if std.f64.abs(dy) < 1e-14 {
+            break
+        }
+        let raw_next = x_cur - y_cur * (x_cur - x_prev) / dy
+        if !std.f64.is_finite(raw_next) || std.f64.abs(raw_next) > 1e15 {
+            break
+        }
+        let .Some(fn_val) = goal_seek_eval(mut wb, sheet_idx, changing_coord, target_coord, raw_next) else { break }
+        let err_next = fn_val - target_val
+        if std.f64.abs(err_next) < best_err {
+            best_x = raw_next
+            best_err = std.f64.abs(err_next)
+            best_out = fn_val
+        }
+        if std.f64.abs(err_next) <= 1e-5 {
+            converged = true
+            iters += 1u32
+            break
+        }
+        x_prev = x_cur
+        y_prev = y_cur
+        x_cur = raw_next
+        y_cur = err_next
+        iters += 1u32
+    }
+
+    // Restore original cell silently, then commit final solution as a clean single Undo step
+    trim_undo_to(mut wb, undo_len_before)
+    if converged || best_err < std.f64.abs(f0 - target_val) {
+        let clean_x = std.f64.round(best_x * 10000.0) / 10000.0
+        let _ = goal_seek_eval(mut wb, sheet_idx, changing_coord, target_coord, x0)
+        trim_undo_to(mut wb, undo_len_before)
+        wb.set_cell(sheet_idx, changing_coord, format_number(clean_x))
+        let final_out = match wb.get_value(sheet_idx, target_coord) {
+            .Number { v } => v,
+            _ => best_out,
+        }
+        GoalSeekResult { converged: true, iterations: iters, found_input: clean_x, achieved_output: final_out }
+    } else {
+        wb.set_cell(sheet_idx, changing_coord, orig_raw)
+        trim_undo_to(mut wb, undo_len_before)
+        GoalSeekResult { converged: false, iterations: iters, found_input: x0, achieved_output: f0 }
+    }
+}
+
+/// Returns same-sheet precedent cells read by `coord`'s formula (Trace Precedents).
+pub fn Workbook.trace_precedents(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> Vec<CellCoord> {
+    let out: Vec<CellCoord> = []
+    if sheet_idx >= wb.sheets.len() {
+        return out
+    }
+    let key = pack_sheet_cell(sheet_idx.to_u32(), coord)
+    let sh_u32 = sheet_idx.to_u32()
+    if wb.graph.deps.get_view(key) is .Some(deps) {
+        for dk in deps.view_of() {
+            if unpack_sheet_idx(dk) == sh_u32 {
+                out.push(unpack_sheet_coord(dk))
+            }
+        }
+    }
+    out
+}
+
+/// Returns same-sheet dependent cells whose formulas depend on `coord` (Trace Dependents).
+pub fn Workbook.trace_dependents(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> Vec<CellCoord> {
+    let out: Vec<CellCoord> = []
+    if sheet_idx >= wb.sheets.len() {
+        return out
+    }
+    let key = pack_sheet_cell(sheet_idx.to_u32(), coord)
+    let sh_u32 = sheet_idx.to_u32()
+    if wb.graph.rev.get_view(key) is .Some(rdeps) {
+        for rk in rdeps.view_of() {
+            if unpack_sheet_idx(rk) == sh_u32 {
+                out.push(unpack_sheet_coord(rk))
+            }
+        }
+    }
+    out
+}
+
+pub struct ColProfile {
+    pub header: str = ""
+    pub total_rows: u32 = 0u32
+    pub filled: u32 = 0u32
+    pub empty: u32 = 0u32
+    pub unique: u32 = 0u32
+    pub numeric: u32 = 0u32
+    pub min_v: f64 = 0.0
+    pub max_v: f64 = 0.0
+    pub mean_v: f64 = 0.0
+    pub median_v: f64 = 0.0
+    pub sum_v: f64 = 0.0
+    pub bins: [u32; 8] = [0u32; 8]
+    pub top_values: Vec<(str, u32)> = []
+}
+
+/// Computes a live data-quality & distribution profile for `col` (rows 1..max_r):
+/// completeness, cardinality, numeric stats, 8-bin histogram, and top frequent values.
+pub fn Workbook.profile_column(wb: Workbook, sheet_idx: u64, col: u32) -> ColProfile {
+    let prof = ColProfile {}
+    if sheet_idx >= wb.sheets.len() {
+        return prof
+    }
+    let hdr = wb.get_display(sheet_idx, CellCoord.new(0u32, col)).trim()
+    prof.header = if hdr.is_empty() { col_to_letters(col) } else { hdr }
+    let (mr, _mc) = wb.sheet_bounds(sheet_idx)
+    if mr <= 1u32 {
+        return prof
+    }
+
+    let freq: std.SecureMap<str, u32> = std.SecureMap.with_key<str, u32>(make_sip_key(0x70f1u64))
+    let disp_for_key: std.SecureMap<str, str> = std.SecureMap.with_key<str, str>(make_sip_key(0x70f2u64))
+    let nums: Vec<f64> = []
+
+    let r: u32 = 1u32
+    while r < mr {
+        prof.total_rows += 1u32
+        let val = wb.get_value(sheet_idx, CellCoord.new(r, col))
+        match val {
+            .Empty => { prof.empty += 1u32 }
+            _ => {
+                prof.filled += 1u32
+                let d = val.display().trim()
+                let k = fold_lower_tr(d)
+                let cur = freq.get_cloned(k) ?? 0u32
+                if cur == 0u32 {
+                    disp_for_key.insert(k.clone(), d)
+                }
+                freq.insert(k, cur + 1u32)
+                if val is .Number { v } {
+                    if std.f64.is_finite(v) {
+                        nums.push(v)
+                        prof.sum_v += v
+                    }
+                }
+            }
+        }
+        r += 1u32
+    }
+
+    prof.unique = freq.len().to_u32()
+    prof.numeric = nums.len().to_u32()
+    if nums.len() > 0u64 {
+        // Insertion sort nums for exact min/median/max
+        let i: u64 = 1u64
+        while i < nums.len() {
+            let key_v = nums[i]
+            let j = i
+            while j > 0u64 && nums[j - 1u64] > key_v {
+                nums[j] = nums[j - 1u64]
+                j -= 1u64
+            }
+            nums[j] = key_v
+            i += 1u64
+        }
+        let n = nums.len()
+        prof.min_v = nums[0u64]
+        prof.max_v = nums[n - 1u64]
+        prof.mean_v = prof.sum_v / n.to_f64()
+        prof.median_v = if (n & 1u64) == 1u64 {
+            nums[n / 2u64]
+        } else {
+            (nums[n / 2u64 - 1u64] + nums[n / 2u64]) * 0.5
+        }
+        let span = prof.max_v - prof.min_v
+        for v in nums {
+            let bi: u64 = if span <= 1e-12 {
+                3u64
+            } else {
+                let raw = std.f64.floor(((v - prof.min_v) / span) * 8.0).to_i64()
+                if raw < 0i64 { 0u64 } else if raw > 7i64 { 7u64 } else { raw.to_u64() }
+            }
+            prof.bins[bi] = prof.bins[bi] + 1u32
+        }
+    }
+
+    // Collect top 4 frequent values
+    let pairs: Vec<(str, u32)> = []
+    let fkeys = freq.keys()
+    for fk in fkeys {
+        let cnt = freq.get_cloned(fk) ?? 0u32
+        let label = disp_for_key.get_cloned(fk) ?? fk.clone()
+        pairs.push((label, cnt))
+    }
+    // Sort descending by frequency
+    let a: u64 = 1u64
+    while a < pairs.len() {
+        let j = a
+        while j > 0u64 && pairs[j - 1u64].1 < pairs[j].1 {
+            let tmp = (pairs[j - 1u64].0.clone(), pairs[j - 1u64].1)
+            pairs[j - 1u64] = (pairs[j].0.clone(), pairs[j].1)
+            pairs[j] = move tmp
+            j -= 1u64
+        }
+        a += 1u64
+    }
+    let ti: u64 = 0u64
+    while ti < pairs.len() && ti < 4u64 {
+        prof.top_values.push((pairs[ti].0.clone(), pairs[ti].1))
+        ti += 1u64
+    }
+    prof
+}
+
+// --- Local Snapshot & Cell-Level Diff ---
+
+@derive(Copy, Eq, Show)
+pub enum DiffKind {
+    Added,
+    Changed,
+    Removed,
+}
+
+pub struct SheetSnapshot {
+    pub sheet_idx: u64 = 0u64
+    pub label: str = ""
+    pub values: std.SecureMap<u64, str>
+}
+
+pub struct DiffSummary {
+    pub added: u32 = 0u32
+    pub changed: u32 = 0u32
+    pub removed: u32 = 0u32
+    pub kinds: std.SecureMap<u64, DiffKind>
+}
+
+pub fn Workbook.take_sheet_snapshot(wb: Workbook, sheet_idx: u64, label: str) -> SheetSnapshot {
+    let vals: std.SecureMap<u64, str> = std.SecureMap.with_key<u64, str>(make_sip_key(0xdf01u64 + sheet_idx))
+    if sheet_idx < wb.sheets.len() {
+        let keys = wb.sheets[sheet_idx].cells.keys()
+        for packed in keys {
+            let c = CellCoord.unpack(packed)
+            vals.insert(packed, wb.get_display(sheet_idx, c))
+        }
+    }
+    SheetSnapshot { sheet_idx, label: label.clone(), values: move vals }
+}
+
+pub fn Workbook.diff_against_snapshot(wb: Workbook, snap: SheetSnapshot) -> DiffSummary {
+    let kinds: std.SecureMap<u64, DiffKind> = std.SecureMap.with_key<u64, DiffKind>(make_sip_key(0xdf02u64))
+    let added: u32 = 0u32
+    let changed: u32 = 0u32
+    let removed: u32 = 0u32
+    let sh = snap.sheet_idx
+    if sh >= wb.sheets.len() {
+        return DiffSummary { added, changed, removed, kinds: move kinds }
+    }
+
+    // Check current cells vs snapshot
+    let cur_keys = wb.sheets[sh].cells.keys()
+    for packed in cur_keys {
+        let cur_disp = wb.get_display(sh, CellCoord.unpack(packed))
+        if snap.values.get_view(packed) is .Some(old_disp) {
+            if cur_disp != old_disp {
+                kinds.insert(packed, .Changed)
+                changed += 1u32
+            }
+        } else if !cur_disp.is_empty() {
+            kinds.insert(packed, .Added)
+            added += 1u32
+        }
+    }
+    // Check removed cells
+    let old_keys = snap.values.keys()
+    for packed in old_keys {
+        let cur_raw = wb.get_raw(sh, CellCoord.unpack(packed))
+        if cur_raw.is_empty() {
+            kinds.insert(packed, .Removed)
+            removed += 1u32
+        }
+    }
+    DiffSummary { added, changed, removed, kinds: move kinds }
+}
+
+/// Removes conditional formatting rule at `rule_idx` from `sheet_idx`.
+pub fn Workbook.remove_cond_rule_at(mut wb: Workbook, sheet_idx: u64, rule_idx: u64) {
+    if sheet_idx >= wb.sheets.len() || rule_idx >= wb.sheets[sheet_idx].cond_rules.len() {
+        return
+    }
+    let next: Vec<CondFormatRule> = []
+    let i: u64 = 0u64
+    for r in move std.mem.take(mut wb.sheets[sheet_idx].cond_rules) {
+        if i != rule_idx {
+            next.push(move r)
+        }
+        i += 1u64
+    }
+    wb.sheets[sheet_idx].cond_rules = move next
+    wb.edit_rev += 1u64
+}
