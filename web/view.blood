@@ -85,8 +85,50 @@ priv fn palette(dark: bool) -> Palette {
     }
 }
 
+/// Estimates safe logical pixel width for a single-line UI label across Segoe UI / Arial / system-ui
+/// so `render.js` run-box clipping never slices off trailing wide glyphs (`Görünüm`, `%100`, `SVG`, `Doğrulama`).
+pub fn estimate_btn_w(label: str, font_px: f32, pad_x: f32) -> f32 {
+    let units: f32 = 0.0
+    let i: u64 = 0u64
+    let n = label.len()
+    while i < n {
+        let b = label.byte(i)
+        if b < 0x80u8 {
+            if b == 109u8 || b == 119u8 || b == 77u8 || b == 87u8 || b == 37u8 || b == 71u8 || b == 79u8 || b == 81u8 {
+                units += 0.86
+            } else if b >= 65u8 && b <= 90u8 {
+                units += 0.72
+            } else if b >= 48u8 && b <= 57u8 {
+                units += 0.64
+            } else if b == 105u8 || b == 108u8 || b == 106u8 || b == 116u8 || b == 102u8 || b == 114u8 || b == 46u8 || b == 44u8 || b == 58u8 || b == 32u8 || b == 45u8 || b == 40u8 || b == 41u8 || b == 96u8 {
+                units += 0.38
+            } else {
+                units += 0.60
+            }
+            i += 1u64
+        } else if (b & 0xe0u8) == 0xc0u8 {
+            // 2-byte UTF-8 (Turkish letters: ö, ü, ğ, ş, ı, İ, ç, Ö, Ü, Ğ, Ş, Ç, ×)
+            units += 0.64
+            i += 2u64
+        } else if (b & 0xf0u8) == 0xe0u8 {
+            // 3-byte UTF-8 (▾, ₺, ▲, ●, ▼, ·)
+            units += 0.82
+            i += 3u64
+        } else {
+            units += 0.90
+            i += 4u64
+        }
+    }
+    let w = units * font_px + pad_x * 2.0 + 7.0
+    if w < 26.0 { 26.0 } else { w }
+}
+
 priv fn tool_btn(mut v: ui.View<Msg>, key: str, label: str, st: ui.StyleId, move msg: Msg) {
     v.button_styled(key, label, st, move msg)
+}
+
+priv fn tool_btn_w(mut v: ui.View<Msg>, key: str, label: str, w: f32, st: ui.StyleId, move msg: Msg) {
+    v.button_box(key, label, .Fixed(w), .Hug, st, move msg)
 }
 
 /// Draws a crisp crimson blood-drop vector emblem using rounded canvas strokes
@@ -1011,7 +1053,8 @@ priv fn draw_profile_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
     })
     let title_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(13.0, ui.FACE_BOLD) })
     let muted_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
-    let val_st = v.style(ui.Style { color: .Some(pal.num_text), font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO) })
+    let val_st = v.style(ui.Style { color: .Some(pal.num_text), font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO), text_align: .Some(.Right) })
+    let top_lbl_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
     let btn_st = v.style(ui.Style {
         bg: .Some(pal.btn_bg),
         hover_bg: .Some(pal.btn_hover),
@@ -1025,31 +1068,26 @@ priv fn draw_profile_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
     v.col("prof-layer", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
         v.col("prof-card", ui.Box { w: .Fixed(pw), h: .Hug, gap: 6.0, style: card_st }) { mut v =>
             v.row("pr-hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
-                v.text("pr-t", "Sütun Profili: ${prof.header}", title_st)
-                v.space()
+                v.text_box("pr-t", "Sütun Profili: ${prof.header}", .Fill, .Hug, title_st)
                 tool_btn(mut v, "pr-x", "×", btn_st, .ToggleProfile)
             }
             let fill_pct: u32 = if prof.total_rows > 0u32 { (prof.filled * 100u32) / prof.total_rows } else { 0u32 }
             v.row("pr-r1", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 v.text("l", "Dolu / Boş:", muted_st)
-                v.space()
-                v.text("v", "${prof.filled} (%${fill_pct}) · ${prof.empty} boş", val_st)
+                v.text_box("v", "${prof.filled} (%${fill_pct}) · ${prof.empty} boş", .Fill, .Hug, val_st)
             }
             v.row("pr-r2", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 v.text("l", "Benzersiz / Sayısal:", muted_st)
-                v.space()
-                v.text("v", "${prof.unique} tekil · ${prof.numeric} sayı", val_st)
+                v.text_box("v", "${prof.unique} tekil · ${prof.numeric} sayı", .Fill, .Hug, val_st)
             }
             if prof.numeric > 0u32 {
                 v.row("pr-r3", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                     v.text("l", "Min / Maks:", muted_st)
-                    v.space()
-                    v.text("v", "${core.format_number(prof.min_v)} .. ${core.format_number(prof.max_v)}", val_st)
+                    v.text_box("v", "${core.format_number(prof.min_v)} .. ${core.format_number(prof.max_v)}", .Fill, .Hug, val_st)
                 }
                 v.row("pr-r4", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                     v.text("l", "Ort / Medyan:", muted_st)
-                    v.space()
-                    v.text("v", "${core.format_number(std.f64.round(prof.mean_v * 100.0) / 100.0)} · ${core.format_number(prof.median_v)}", val_st)
+                    v.text_box("v", "${core.format_number(std.f64.round(prof.mean_v * 100.0) / 100.0)} · ${core.format_number(prof.median_v)}", .Fill, .Hug, val_st)
                 }
                 let p_bins = prof.bins
                 v.canvas("pr-hist", ui.Size { w: 314.0, h: 66.0 }, |mut c, _t| {
@@ -1062,9 +1100,8 @@ priv fn draw_profile_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                 while ti < prof.top_values.len() {
                     let tv = prof.top_values[ti]
                     v.row("ptv-${ti}", ui.Box { w: .Fill, h: .Fixed(18.0), align: .Center }) { mut v =>
-                        v.text("l", tv.0.clone(), title_st)
-                        v.space()
-                        v.text("c", "${tv.1}×", val_st)
+                        v.text_box("l", tv.0.clone(), .Fill, .Hug, top_lbl_st)
+                        v.text_box("c", "${tv.1}×", .Fixed(46.0), .Hug, val_st)
                     }
                     ti += 1u64
                 }
@@ -1415,7 +1452,8 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
         hover_bg: .Some(pal.btn_hover),
         color: .Some(pal.muted),
         font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
-        pad: ui.Insets.xy(12.0, 5.0),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(10.0, 5.0),
         radius: 6.0,
     })
     let rib_active_st = v.style(ui.Style {
@@ -1424,7 +1462,8 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
         border: .Some(pal.accent),
         color: .Some(pal.text),
         font: ui.Font.sized(12.0, ui.FACE_BOLD),
-        pad: ui.Insets.xy(12.0, 4.0),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(10.0, 4.0),
         radius: 6.0,
     })
 
@@ -1444,10 +1483,10 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 tool_btn(mut v, "undo", "Geri", btn_st, .Undo)
                 tool_btn(mut v, "redo", "İleri", btn_st, .Redo)
                 v.spacer("sp-rib", .Fixed(8.0), .Fixed(1.0))
-                tool_btn(mut v, "tab-home", "Giriş", if s.ribbon_tab is .Home { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Home })
-                tool_btn(mut v, "tab-ins", "Ekle", if s.ribbon_tab is .Insert { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Insert })
-                tool_btn(mut v, "tab-data", "Veri", if s.ribbon_tab is .Data { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Data })
-                tool_btn(mut v, "tab-view", "Görünüm", if s.ribbon_tab is .View { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .View })
+                tool_btn_w(mut v, "tab-home", "Giriş", estimate_btn_w("Giriş", 12.0, 10.0), if s.ribbon_tab is .Home { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Home })
+                tool_btn_w(mut v, "tab-ins", "Ekle", estimate_btn_w("Ekle", 12.0, 10.0), if s.ribbon_tab is .Insert { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Insert })
+                tool_btn_w(mut v, "tab-data", "Veri", estimate_btn_w("Veri", 12.0, 10.0), if s.ribbon_tab is .Data { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Data })
+                tool_btn_w(mut v, "tab-view", "Görünüm", estimate_btn_w("Görünüm", 12.0, 10.0), if s.ribbon_tab is .View { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .View })
                 v.space()
                 tool_btn(mut v, "sample", "Örnek", btn_st, .LoadSample)
                 tool_btn(mut v, "blank", "Yeni", btn_st, .NewBlank)
@@ -1478,14 +1517,16 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 pressed_bg: .Some(pal.btn_pressed),
                 color: .Some(pal.text),
                 font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
-                pad: ui.Insets.xy(14.0, 3.0),
+                text_align: .Some(.Center),
+                pad: ui.Insets.xy(8.0, 3.0),
                 radius: 5.0,
             })
             let zoom_on_st = v.style(ui.Style {
                 bg: .Some(pal.accent),
                 color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
                 font: ui.Font.sized(11.5, ui.FACE_BOLD),
-                pad: ui.Insets.xy(14.0, 3.0),
+                text_align: .Some(.Center),
+                pad: ui.Insets.xy(8.0, 3.0),
                 radius: 5.0,
             })
             let fill_swatch = if core.has_rgb(act_st.bg_rgb) { ui.Color.from_rgb(core.unpack_rgb(act_st.bg_rgb), 1.0) } else { pal.muted }
@@ -1546,7 +1587,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                         let flt_cnt = s.wb.active_filter_count(sh_idx)
                         let flt_lbl = if flt_cnt > 0u64 { "Filtre (${flt_cnt})" } else { "Filtre" }
                         tool_btn(mut v, "f-flt", flt_lbl, if s.filter_bar_open || flt_cnt > 0u64 { fmt_on_st } else { fmt_btn_st }, .OpenFilterBar)
-                        tool_btn(mut v, "f-val", "Doğrulama", if s.val_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenValidationBar)
+                        tool_btn_w(mut v, "f-val", "Doğrulama", estimate_btn_w("Doğrulama", 11.5, 10.0), if s.val_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenValidationBar)
                         tool_btn(mut v, "f-dedup", "Yinelenenleri Kaldır", fmt_btn_st, .RemoveDuplicates)
                         tool_btn(mut v, "f-ttc", "Sütunlara Böl", fmt_btn_st, .TextToColumns)
                         tool_btn(mut v, "f-ff", "Hızlı Doldur (Ctrl+E)", fmt_btn_st, .FlashFill)
@@ -1567,9 +1608,9 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                         tool_btn(mut v, "v-snap", "Anlık Görüntü", btn_st, .TakeSnapshot)
                         tool_btn(mut v, "v-diff", "Farklar (Diff)", if s.diff_active { fmt_on_st } else { fmt_btn_st }, .ToggleDiff)
                         v.spacer("vsp3", .Fixed(6.0), .Fixed(1.0))
-                        tool_btn(mut v, "z-75", "%75", if s.zoom_pct == 75u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 75u32 })
-                        tool_btn(mut v, "z-100", "%100", if s.zoom_pct == 100u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 100u32 })
-                        tool_btn(mut v, "z-125", "%125", if s.zoom_pct == 125u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 125u32 })
+                        tool_btn_w(mut v, "z-75", "%75", 52.0, if s.zoom_pct == 75u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 75u32 })
+                        tool_btn_w(mut v, "z-100", "%100", 58.0, if s.zoom_pct == 100u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 100u32 })
+                        tool_btn_w(mut v, "z-125", "%125", 58.0, if s.zoom_pct == 125u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 125u32 })
                     }
                 }
             }

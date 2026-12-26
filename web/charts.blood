@@ -417,14 +417,16 @@ pub fn draw_chart_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
         hover_bg: .Some(pal.btn_hover),
         color: .Some(pal.text),
         font: ui.Font.sized(11.0, ui.FACE_MEDIUM),
-        pad: ui.Insets.xy(11.0, 3.0),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(8.0, 3.0),
         radius: 5.0,
     })
     let active_btn_st = v.style(ui.Style {
         bg: .Some(pal.accent),
         color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
         font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
-        pad: ui.Insets.xy(11.0, 3.0),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(8.0, 3.0),
         radius: 5.0,
     })
 
@@ -436,9 +438,9 @@ pub fn draw_chart_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                 v.text("ch-grip", "⋮⋮", muted_st)
                 v.text("ch-title", series.title.clone(), title_st)
                 v.space()
-                tool_btn(mut v, "ch-trend", "Eğilim", if s.chart_trendline { active_btn_st } else { btn_st }, .ToggleChartTrendline)
-                tool_btn(mut v, "ch-svg", "SVG", btn_st, .RequestSaveChartSvg)
-                tool_btn(mut v, "ch-close", "×", btn_st, .ToggleChart)
+                tool_btn_w(mut v, "ch-trend", "Eğilim", estimate_btn_w("Eğilim", 11.0, 8.0), if s.chart_trendline { active_btn_st } else { btn_st }, .ToggleChartTrendline)
+                tool_btn_w(mut v, "ch-svg", "SVG", estimate_btn_w("SVG", 11.0, 8.0), btn_st, .RequestSaveChartSvg)
+                tool_btn_w(mut v, "ch-close", "×", 28.0, btn_st, .ToggleChart)
             }
             // Chart type switcher (6 vector chart types)
             v.row("ch-types", ui.Box { w: .Fill, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
