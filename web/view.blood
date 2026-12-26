@@ -214,6 +214,7 @@ priv fn register_shortcuts(mut v: ui.View<Msg>) {
 
     v.key(.Char { ch: 'b' }, cmd_mod, .ToggleBold)
     v.key(.Char { ch: 'i' }, cmd_mod, .ToggleItalic)
+    v.key(.Char { ch: 'u' }, cmd_mod, .ToggleUnderline)
     v.key(.Char { ch: 'x' }, cmd_mod, .CutSelection)
     v.key(.Char { ch: 'z' }, cmd_mod, .Undo)
     v.key(.Char { ch: 'y' }, cmd_mod, .Redo)
@@ -369,6 +370,7 @@ priv fn draw_sheet_menu(s: AppModel, menu: SheetMenu, pal: Palette, mut v: ui.Vi
         v.col("sm-pos", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
             v.col("sm-card", ui.Box { w: .Fixed(SHEET_MENU_W), h: .Hug, gap: 2.0, style: card_st }) { mut v =>
                 ctx_menu_row(mut v, "sm-ren", "Yeniden Adlandır", "", item_st, lbl_st, kbd_st, .StartRenameSheet { idx: menu.sheet_idx })
+                ctx_menu_row(mut v, "sm-clr", "Sekme Rengi", "", item_st, lbl_st, kbd_st, .OpenColorPicker { target: .Tab })
                 ctx_menu_row(mut v, "sm-dup", "Sayfayı Çoğalt", "", item_st, lbl_st, kbd_st, .DuplicateSheet { idx: menu.sheet_idx })
                 if s.wb.sheet_count() > 1u64 {
                     ctx_menu_row(mut v, "sm-del", "Sayfayı Sil", "", danger_item_st, danger_lbl_st, kbd_st, .DeleteSheet { idx: menu.sheet_idx })
@@ -453,6 +455,174 @@ priv fn find_selection_named_label(s: AppModel, sel: core.CellRange) -> Option<s
         }
     }
     .None
+}
+
+priv fn draw_color_picker(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
+    let title: str = match s.color_picker {
+        .Fill => "Dolgu Rengi Seç",
+        .Text => "Yazı Rengi Seç",
+        .Tab => "Sekme Rengi Seç",
+        .None => return,
+    }
+    let swatches: [u32; 50] = [
+        // Row 1: Neutrals & Slate
+        0xffffffu32, 0xe2e8f0u32, 0x94a3b8u32, 0x64748bu32, 0x475569u32, 0x334155u32, 0x1e293bu32, 0x0f172au32, 0x090d16u32, 0x000000u32,
+        // Row 2: Vivid Standard Colors (Excel Standard)
+        0xef4444u32, 0xf97316u32, 0xf59e0bu32, 0xeab308u32, 0x84cc16u32, 0x10b981u32, 0x06b6d4u32, 0x3b82f6u32, 0x6366f1u32, 0xa855f7u32,
+        // Row 3: Soft Pastel Tints (Light Theme friendly)
+        0xfecacau32, 0xfed7aau32, 0xfde68au32, 0xfef08au32, 0xd9f99du32, 0xa7f3d0u32, 0xa5f3fcu32, 0xbfdbfeu32, 0xc7d2feu32, 0xe9d5ffu32,
+        // Row 4: Medium Accents
+        0xe11d48u32, 0xea580cu32, 0xd97706u32, 0xca8a04u32, 0x65a30du32, 0x059669u32, 0x0891b2u32, 0x2563ebu32, 0x4f46e5u32, 0x9333eau32,
+        // Row 5: Deep Dark Tints (Dark Theme cell fills)
+        0x4c0519u32, 0x431407u32, 0x451a03u32, 0x422006u32, 0x1a2e05u32, 0x064e3bu32, 0x083344u32, 0x172554u32, 0x1e1b4bu32, 0x3b0764u32,
+    ]
+
+    let card_st = v.style(ui.Style {
+        bg: .Some(pal.toolbar_bg),
+        border_w: 1.0,
+        border: .Some(pal.accent),
+        radius: 10.0,
+        pad: ui.Insets.all(10.0),
+        shadow_blur: 24.0,
+        shadow_dy: 8.0,
+        shadow_alpha: 0.5,
+        clip_children: true,
+    })
+    let title_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(12.5, ui.FACE_BOLD) })
+    let muted_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(pal.btn_bg),
+        hover_bg: .Some(pal.btn_hover),
+        color: .Some(pal.text),
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
+        pad: ui.Insets.xy(8.0, 4.0),
+        radius: 5.0,
+    })
+    let accent_btn_st = v.style(ui.Style {
+        bg: .Some(pal.accent),
+        hover_bg: .Some(pal.accent.with_alpha(0.88)),
+        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+        pad: ui.Insets.xy(8.0, 4.0),
+        radius: 5.0,
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(pal.bg),
+        border_w: 1.0,
+        border: .Some(pal.border),
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.0, ui.FACE_MONO),
+        pad: ui.Insets.xy(6.0, 3.0),
+        radius: 5.0,
+    })
+
+    let left_x: f32 = match s.color_picker {
+        .Fill => 470.0,
+        .Text => 520.0,
+        .Tab => 120.0,
+        .None => 470.0,
+    }
+    let top_y: f32 = if s.color_picker is .Tab {
+        if s.viewport_h > 280.0 { s.viewport_h - FOOTER_H - 235.0 } else { 80.0 }
+    } else {
+        TOOLBAR_H + FORMAT_BAR_H + 4.0
+    }
+
+    v.stack("cp-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .CloseColorPicker)
+        v.rect("cp-backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.CloseColorPicker)
+        let pos_pad = ui.Insets { left: left_x, top: top_y, right: 0.0, bottom: 0.0, specified: true }
+        v.col("cp-pos", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
+            v.col("cp-card", ui.Box { w: .Fixed(296.0), h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+                v.row("cp-hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    v.text("cp-t", title, title_st)
+                    v.space()
+                    tool_btn(mut v, "cp-none", "Renksiz", btn_st, .ApplyColor { rgb: core.COLOR_UNSET })
+                    v.spacer("cp-sp", .Fixed(4.0), .Fixed(1.0))
+                    tool_btn(mut v, "cp-x", "×", btn_st, .CloseColorPicker)
+                }
+
+                // 5 rows x 10 color swatches
+                let r: u64 = 0u64
+                while r < 5u64 {
+                    v.row("cp-r-${r}", ui.Box { w: .Fill, h: .Fixed(22.0), gap: 4.0 }) { mut v =>
+                        let c: u64 = 0u64
+                        while c < 10u64 {
+                            let rgb = swatches[r * 10u64 + c]
+                            let sw_st = v.style(ui.Style {
+                                bg: .Some(ui.Color.from_rgb(rgb, 1.0)),
+                                border_w: 1.0,
+                                border: .Some(pal.border),
+                                hover_border: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
+                                radius: 4.0,
+                            })
+                            v.col("sw-${c}", ui.Box { w: .Fixed(24.0), h: .Fixed(20.0), style: sw_st }) { mut v =>
+                                v.on_click(.ApplyColor { rgb: core.pack_rgb(rgb) })
+                            }
+                            c += 1u64
+                        }
+                    }
+                    r += 1u64
+                }
+
+                // Custom HEX input row
+                v.row("cp-hex", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.text("hx-l", "HEX:", muted_st)
+                    v.text_field(
+                        "hex-input",
+                        "#E11D48",
+                        s.hex_field,
+                        ui.FieldSpec { w: .Fill, h: .Fixed(24.0), style: field_st },
+                        |move ch| .HexColorChange { change: move ch },
+                    )
+                    tool_btn(mut v, "hx-ok", "Uygula", accent_btn_st, .ApplyHexColor)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_border_menu(pal: Palette, mut v: ui.View<Msg>) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(pal.toolbar_bg),
+        border_w: 1.0,
+        border: .Some(pal.accent),
+        radius: 10.0,
+        pad: ui.Insets.all(6.0),
+        shadow_blur: 20.0,
+        shadow_dy: 8.0,
+        shadow_alpha: 0.48,
+        clip_children: true,
+    })
+    let item_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.btn_hover),
+        pressed_bg: .Some(pal.btn_pressed),
+        radius: 6.0,
+        pad: ui.Insets.xy(10.0, 4.0),
+    })
+    let lbl_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+    let kbd_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+
+    v.stack("brd-menu-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .ToggleBorderMenu)
+        v.rect("bm-backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.ToggleBorderMenu)
+        let pos_pad = ui.Insets { left: 560.0, top: TOOLBAR_H + FORMAT_BAR_H + 4.0, right: 0.0, bottom: 0.0, specified: true }
+        v.col("bm-pos", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
+            v.col("bm-card", ui.Box { w: .Fixed(220.0), h: .Hug, gap: 2.0, style: card_st }) { mut v =>
+                ctx_menu_row(mut v, "b-all", "Tüm Kenarlıklar", "┼", item_st, lbl_st, kbd_st, .ApplyBorderPreset { mask: core.BORDER_ALL, outer_only: false })
+                ctx_menu_row(mut v, "b-out", "Dış Çerçeve", "▢", item_st, lbl_st, kbd_st, .ApplyBorderPreset { mask: core.BORDER_ALL, outer_only: true })
+                ctx_menu_row(mut v, "b-bot", "Alt Kenarlık", "▁", item_st, lbl_st, kbd_st, .ApplyBorderPreset { mask: core.BORDER_BOTTOM, outer_only: false })
+                ctx_menu_row(mut v, "b-top", "Üst Kenarlık", "▔", item_st, lbl_st, kbd_st, .ApplyBorderPreset { mask: core.BORDER_TOP, outer_only: false })
+                ctx_menu_row(mut v, "b-tb", "Üst + Alt (Toplam)", "═", item_st, lbl_st, kbd_st, .ApplyBorderPreset { mask: core.BORDER_TOP | core.BORDER_BOTTOM, outer_only: false })
+                ctx_menu_row(mut v, "b-lft", "Sol Kenarlık", "▏", item_st, lbl_st, kbd_st, .ApplyBorderPreset { mask: core.BORDER_LEFT, outer_only: false })
+                ctx_menu_row(mut v, "b-rgt", "Sağ Kenarlık", "▕", item_st, lbl_st, kbd_st, .ApplyBorderPreset { mask: core.BORDER_RIGHT, outer_only: false })
+                ctx_menu_row(mut v, "b-clr", "Kenarlık Yok", "×", item_st, lbl_st, kbd_st, .ApplyBorderPreset { mask: 0u8, outer_only: false })
+            }
+        }
+    }
 }
 
 priv fn draw_export_menu(pal: Palette, mut v: ui.View<Msg>) {
@@ -820,43 +990,56 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 tool_btn(mut v, "theme", if s.dark_theme { "Açık" } else { "Koyu" }, btn_st, .ToggleTheme)
             }
 
-            // 1b. Formatting Ribbon (Phase 6)
+            // 1b. Formatting Ribbon (Typography, Colors, Borders, Alignment, Number, Data)
             let act_st = s.wb.get_cell_style(sh_idx, s.active)
             let fmt_btn_st = v.style(ui.Style {
                 bg: .Some(pal.btn_bg),
                 hover_bg: .Some(pal.btn_hover),
                 pressed_bg: .Some(pal.btn_pressed),
                 color: .Some(pal.text),
-                font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
-                pad: ui.Insets.xy(8.0, 3.0),
+                font: ui.Font.sized(11.0, ui.FACE_MEDIUM),
+                pad: ui.Insets.xy(6.0, 3.0),
                 radius: 5.0,
             })
             let fmt_on_st = v.style(ui.Style {
                 bg: .Some(pal.accent),
                 color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
-                font: ui.Font.sized(11.5, ui.FACE_BOLD),
-                pad: ui.Insets.xy(8.0, 3.0),
+                font: ui.Font.sized(11.0, ui.FACE_BOLD),
+                pad: ui.Insets.xy(6.0, 3.0),
                 radius: 5.0,
             })
-            v.row("format-bar", ui.Box { w: .Fill, h: .Fixed(FORMAT_BAR_H), gap: 4.0, align: .Center, style: formula_bar_st }) { mut v =>
+            let fill_swatch = if core.has_rgb(act_st.bg_rgb) { ui.Color.from_rgb(core.unpack_rgb(act_st.bg_rgb), 1.0) } else { pal.muted }
+            let text_swatch = if core.has_rgb(act_st.fg_rgb) { ui.Color.from_rgb(core.unpack_rgb(act_st.fg_rgb), 1.0) } else { pal.text }
+            let fill_bar_st = v.style(ui.Style { bg: .Some(fill_swatch), radius: 1.0 })
+            let text_bar_st = v.style(ui.Style { bg: .Some(text_swatch), radius: 1.0 })
+            v.row("format-bar", ui.Box { w: .Fill, h: .Fixed(FORMAT_BAR_H), gap: 3.0, align: .Center, style: formula_bar_st }) { mut v =>
                 tool_btn(mut v, "f-bold", "B", if act_st.bold { fmt_on_st } else { fmt_btn_st }, .ToggleBold)
                 tool_btn(mut v, "f-ital", "I", if act_st.italic { fmt_on_st } else { fmt_btn_st }, .ToggleItalic)
+                tool_btn(mut v, "f-und", "U", if act_st.underline { fmt_on_st } else { fmt_btn_st }, .ToggleUnderline)
+                tool_btn(mut v, "f-szm", "A-", fmt_btn_st, .AdjustFontSize { delta: -2i32 })
+                tool_btn(mut v, "f-szp", "A+", fmt_btn_st, .AdjustFontSize { delta: 2i32 })
                 tool_btn(mut v, "f-wrap", "Kaydır", if act_st.wrap { fmt_on_st } else { fmt_btn_st }, .ToggleWrap)
-                v.spacer("fsp1", .Fixed(4.0), .Fixed(1.0))
+                v.spacer("fsp1", .Fixed(3.0), .Fixed(1.0))
                 tool_btn(mut v, "f-al", "Sol", if act_st.align is .Left { fmt_on_st } else { fmt_btn_st }, .SetAlign { align: .Left })
                 tool_btn(mut v, "f-ac", "Ort", if act_st.align is .Center { fmt_on_st } else { fmt_btn_st }, .SetAlign { align: .Center })
                 tool_btn(mut v, "f-ar", "Sağ", if act_st.align is .Right { fmt_on_st } else { fmt_btn_st }, .SetAlign { align: .Right })
-                v.spacer("fsp2", .Fixed(4.0), .Fixed(1.0))
+                v.spacer("fsp2", .Fixed(3.0), .Fixed(1.0))
                 tool_btn(mut v, "f-try", "₺", if act_st.num_fmt is .CurrencyTry { .. } { fmt_on_st } else { fmt_btn_st }, .SetNumFmt { fmt: .CurrencyTry { decimals: 2u8 } })
                 tool_btn(mut v, "f-pct", "%", if act_st.num_fmt is .Percent { .. } { fmt_on_st } else { fmt_btn_st }, .SetNumFmt { fmt: .Percent { decimals: 1u8 } })
                 tool_btn(mut v, "f-num", "1.000", if act_st.num_fmt is .Number { .. } { fmt_on_st } else { fmt_btn_st }, .SetNumFmt { fmt: .Number { decimals: 2u8, thousands: true } })
                 tool_btn(mut v, "f-date", "Tarih", if act_st.num_fmt is .DateTr { fmt_on_st } else { fmt_btn_st }, .SetNumFmt { fmt: .DateTr })
                 tool_btn(mut v, "f-dec-inc", ".0+", fmt_btn_st, .AdjustDecimals { delta: 1i32 })
                 tool_btn(mut v, "f-dec-dec", ".0-", fmt_btn_st, .AdjustDecimals { delta: -1i32 })
-                v.spacer("fsp3", .Fixed(4.0), .Fixed(1.0))
-                tool_btn(mut v, "f-bg", "Dolgu", fmt_btn_st, .CycleFillColor)
-                tool_btn(mut v, "f-fg", "Renk", fmt_btn_st, .CycleTextColor)
-                tool_btn(mut v, "f-brd", "Kenar", if act_st.border_mask != 0u8 { fmt_on_st } else { fmt_btn_st }, .ToggleBorder)
+                v.spacer("fsp3", .Fixed(3.0), .Fixed(1.0))
+                v.col("f-bg-wrap", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                    tool_btn(mut v, "f-bg", "Dolgu ▾", if s.color_picker is .Fill { fmt_on_st } else { fmt_btn_st }, .OpenColorPicker { target: .Fill })
+                    v.rect("f-bg-ind", ui.Box { w: .Fill, h: .Fixed(2.5), style: fill_bar_st })
+                }
+                v.col("f-fg-wrap", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                    tool_btn(mut v, "f-fg", "Renk ▾", if s.color_picker is .Text { fmt_on_st } else { fmt_btn_st }, .OpenColorPicker { target: .Text })
+                    v.rect("f-fg-ind", ui.Box { w: .Fill, h: .Fixed(2.5), style: text_bar_st })
+                }
+                tool_btn(mut v, "f-brd", "Kenar ▾", if s.border_menu_open || act_st.border_mask != 0u8 { fmt_on_st } else { fmt_btn_st }, .ToggleBorderMenu)
                 tool_btn(mut v, "f-mrg", "Birl.", fmt_btn_st, .ToggleMerge)
                 tool_btn(mut v, "f-cf", "Koşul", fmt_btn_st, .CycleCondFormat)
                 tool_btn(mut v, "f-paint", "Boya", if s.painter_style is .Some(_) { fmt_on_st } else { fmt_btn_st }, .TogglePainter)
@@ -1151,8 +1334,8 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                     } else {
                                         pal.cell_bg
                                     }
-                                    let brd_col = if has_custom_brd { pal.freeze_line } else { pal.grid_line }
-                                    let brd_w: f32 = if has_custom_brd { 1.0 } else { 0.5 }
+                                    let brd_col = if has_custom_brd && cstyle.border_mask == core.BORDER_ALL { pal.freeze_line } else { pal.grid_line }
+                                    let brd_w: f32 = if has_custom_brd && cstyle.border_mask == core.BORDER_ALL { 1.25 } else { 0.5 }
                                     v.style(ui.Style {
                                         bg: .Some(bg_col),
                                         border_w: brd_w,
@@ -1168,7 +1351,8 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
 
                                 let val = s.wb.get_value(sh_idx, coord)
                                 let disp = core.format_value_with_fmt(val, cstyle.num_fmt)
-                                let needs_custom_txt = cstyle.bold || cstyle.italic || !(cstyle.align is .Auto) || core.has_rgb(cstyle.fg_rgb) || core.has_rgb(cf.fg_rgb)
+                                let custom_sz = cstyle.font_size > 0u8 || s.zoom_pct != 100u32
+                                let needs_custom_txt = cstyle.bold || cstyle.italic || custom_sz || !(cstyle.align is .Auto) || core.has_rgb(cstyle.fg_rgb) || core.has_rgb(cf.fg_rgb)
                                 let tst = if needs_custom_txt {
                                     let ink = if core.has_rgb(cf.fg_rgb) {
                                         ui.Color.from_rgb(core.unpack_rgb(cf.fg_rgb), 1.0)
@@ -1196,9 +1380,10 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                         .Right => .Some(.Right),
                                         .Auto => if val is .Number { .. } { .Some(.Right) } else { .None },
                                     }
+                                    let base_pt: f32 = if cstyle.font_size > 0u8 { cstyle.font_size.to_f32() } else { 12.5 }
                                     v.style(ui.Style {
                                         color: .Some(ink),
-                                        font: ui.Font.sized(12.5, face),
+                                        font: ui.Font.sized(base_pt * z, face),
                                         text_align: t_align,
                                         skip_text_measure: true,
                                     })
@@ -1212,6 +1397,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
 
                                 let sp_pts = s.wb.sparkline_series(sh_idx, coord)
                                 let has_note = s.wb.has_note(sh_idx, coord)
+                                let has_partial_brd = cstyle.border_mask != 0u8 && cstyle.border_mask != core.BORDER_ALL
                                 if sp_pts.len() >= 2u64 {
                                     let sw = if span_w > 12.0 { span_w - 10.0 } else { 12.0 }
                                     let sh_box = if span_h > 8.0 { span_h - 6.0 } else { 8.0 }
@@ -1221,16 +1407,44 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                             paint_sparkline_canvas(mut c, sp_pts.view_of(), sw, sh_box)
                                         })
                                     }
-                                } else if cf.bar_pct > 0u8 || has_note {
+                                } else if cf.bar_pct > 0u8 || has_note || has_partial_brd || cstyle.underline {
                                     let bar_w = if cf.bar_pct > 0u8 { (span_w - 12.0) * (cf.bar_pct.to_f32() / 100.0) } else { 0.0 }
                                     let bar_accent = ui.Color.from_rgb(core.unpack_rgb(cf.bar_rgb), 0.92)
                                     let strip_st = v.style(ui.Style { bg: .Some(bar_accent), radius: 1.5 })
+                                    let edge_st = v.style(ui.Style { bg: .Some(pal.freeze_line) })
+                                    let ul_st = v.style(ui.Style { bg: .Some(pal.text.with_alpha(0.75)) })
                                     v.stack("c_${vc_ix}", ui.Box { w: .Fixed(span_w), h: .Fixed(span_h), style: cst }) { mut v =>
                                         v.on_click(.SelectCell { row, col })
                                         if bar_w > 2.0 {
                                             v.col("bar-wrap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                                                 v.space()
                                                 v.rect("bs", ui.Box { w: .Fixed(bar_w), h: .Fixed(2.5), style: strip_st })
+                                            }
+                                        }
+                                        if has_partial_brd {
+                                            if (cstyle.border_mask & core.BORDER_TOP) != 0u8 {
+                                                v.col("bt-e", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                                                    v.rect("t", ui.Box { w: .Fill, h: .Fixed(1.5), style: edge_st })
+                                                    v.space()
+                                                }
+                                            }
+                                            if (cstyle.border_mask & core.BORDER_BOTTOM) != 0u8 {
+                                                v.col("bb-e", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                                                    v.space()
+                                                    v.rect("b", ui.Box { w: .Fill, h: .Fixed(1.5), style: edge_st })
+                                                }
+                                            }
+                                            if (cstyle.border_mask & core.BORDER_LEFT) != 0u8 {
+                                                v.row("bl-e", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                                                    v.rect("l", ui.Box { w: .Fixed(1.5), h: .Fill, style: edge_st })
+                                                    v.space()
+                                                }
+                                            }
+                                            if (cstyle.border_mask & core.BORDER_RIGHT) != 0u8 {
+                                                v.row("br-e", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                                                    v.space()
+                                                    v.rect("r", ui.Box { w: .Fixed(1.5), h: .Fill, style: edge_st })
+                                                }
                                             }
                                         }
                                         if has_note {
@@ -1241,6 +1455,12 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                         }
                                         if !disp.is_empty() {
                                             v.text_box("v", disp, .Fill, .Fill, tst)
+                                            if cstyle.underline {
+                                                v.col("ul-w", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                                                    v.space()
+                                                    v.rect("ul", ui.Box { w: .Fill, h: .Fixed(1.0), style: ul_st })
+                                                }
+                                            }
                                         }
                                     }
                                 } else {
@@ -1283,7 +1503,12 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     while sh_i < s.wb.sheet_count() {
                         let is_cur = sh_i == sh_idx
                         let nm = s.wb.sheets[sh_i].name.clone()
-                        v.col_ix(sh_i, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                        let trgb = s.wb.sheets[sh_i].tab_rgb
+                        v.col_ix(sh_i, ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                            if core.has_rgb(trgb) {
+                                let tab_bar_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(core.unpack_rgb(trgb), 1.0)), radius: 1.0 })
+                                v.rect("tb-c", ui.Box { w: .Fill, h: .Fixed(2.5), style: tab_bar_st })
+                            }
                             tool_btn(mut v, "sh-tab", nm, if is_cur { tab_active_st } else { tab_idle_st }, .SelectSheet { idx: sh_i })
                         }
                         sh_i += 1u64
@@ -1334,6 +1559,12 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
         }
         if s.export_menu_open {
             draw_export_menu(pal, mut v)
+        }
+        if !(s.color_picker is .None) {
+            draw_color_picker(s, pal, mut v)
+        }
+        if s.border_menu_open {
+            draw_border_menu(pal, mut v)
         }
         if s.context_menu is .Some(menu) {
             draw_context_menu(s, menu, pal, mut v)

@@ -32,6 +32,7 @@ pub struct Sheet {
     pub spill_cells: std.SecureMap<u64, CellValue>
     pub spill_owners: std.SecureMap<u64, u64>
     pub notes: std.SecureMap<u64, str>
+    pub tab_rgb: u32 = COLOR_UNSET
     pub freeze_rows: u32 = 0u32
     pub freeze_cols: u32 = 0u32
     pub max_row: u32 = 0u32
@@ -114,6 +115,7 @@ pub fn Sheet.new(name: str, salt: u64) -> Sheet {
         spill_cells: std.SecureMap.with_key<u64, CellValue>(make_sip_key(salt ^ 0xaabb_8844u64)),
         spill_owners: std.SecureMap.with_key<u64, u64>(make_sip_key(salt ^ 0xbbcc_9955u64)),
         notes: std.SecureMap.with_key<u64, str>(make_sip_key(salt ^ 0xccdd_aa66u64)),
+        tab_rgb: COLOR_UNSET,
         freeze_rows: 0u32,
         freeze_cols: 0u32,
         max_row: 0u32,
@@ -274,6 +276,65 @@ pub fn Workbook.toggle_range_italic(mut wb: Workbook, sheet_idx: u64, range: Cel
     let norm = range.normalized()
     let target = !wb.get_cell_style(sheet_idx, norm.start).italic
     wb.map_range_style(sheet_idx, norm, |st| CellStyle { italic: target, ..st })
+}
+
+pub fn Workbook.toggle_range_underline(mut wb: Workbook, sheet_idx: u64, range: CellRange) {
+    let norm = range.normalized()
+    let target = !wb.get_cell_style(sheet_idx, norm.start).underline
+    wb.map_range_style(sheet_idx, norm, |st| CellStyle { underline: target, ..st })
+}
+
+pub fn Workbook.set_range_font_size(mut wb: Workbook, sheet_idx: u64, range: CellRange, size_pt: u8) {
+    let clamped: u8 = if size_pt == 0u8 { 0u8 } else if size_pt < 9u8 { 9u8 } else if size_pt > 36u8 { 36u8 } else { size_pt }
+    wb.map_range_style(sheet_idx, range, |st| CellStyle { font_size: clamped, ..st })
+}
+
+pub fn Workbook.set_range_border_mask(mut wb: Workbook, sheet_idx: u64, range: CellRange, mask: u8) {
+    wb.map_range_style(sheet_idx, range, |st| CellStyle { border_mask: mask, ..st })
+}
+
+/// Applies an outer box border around the perimeter of `range` (top/bottom/left/right only on outer edges).
+pub fn Workbook.set_range_outer_border(mut wb: Workbook, sheet_idx: u64, range: CellRange) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let norm = range.normalized()
+    let edits: Vec<StyleEdit> = []
+    let r = norm.start.row
+    while r <= norm.end.row {
+        let c = norm.start.col
+        while c <= norm.end.col {
+            let m: u8 = (if r == norm.start.row { BORDER_TOP } else { 0u8 })
+                | (if r == norm.end.row { BORDER_BOTTOM } else { 0u8 })
+                | (if c == norm.start.col { BORDER_LEFT } else { 0u8 })
+                | (if c == norm.end.col { BORDER_RIGHT } else { 0u8 })
+            if m != 0u8 {
+                let coord = CellCoord.new(r, c)
+                let old_sid = wb.sheets[sheet_idx].cell_styles.get_cloned(coord.pack()) ?? 0u32
+                let cur = wb.styles.get(old_sid)
+                let next = CellStyle { border_mask: cur.border_mask | m, ..cur }
+                let new_sid = wb.styles.intern(next)
+                if new_sid != old_sid {
+                    edits.push(StyleEdit { coord, old_sid, new_sid })
+                    wb.sheets[sheet_idx].cell_styles.insert(coord.pack(), new_sid)
+                }
+            }
+            c += 1u32
+        }
+        r += 1u32
+    }
+    if edits.len() > 0u64 {
+        push_undo(mut wb, UndoEntry { op: .Styles { sheet_idx, edits: move edits } })
+        wb.edit_rev += 1u64
+    }
+}
+
+pub fn Workbook.set_sheet_tab_color(mut wb: Workbook, sheet_idx: u64, rgb: u32) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    wb.sheets[sheet_idx].tab_rgb = rgb
+    wb.edit_rev += 1u64
 }
 
 pub fn Workbook.set_range_align(mut wb: Workbook, sheet_idx: u64, range: CellRange, align: TextAlignMode) {

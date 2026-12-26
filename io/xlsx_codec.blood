@@ -172,6 +172,8 @@ priv fn infer_num_fmt_from_code(fmt_id: u64, code: str) -> core.NumFormat {
 priv struct ParsedFont {
     bold: bool = false
     italic: bool = false
+    underline: bool = false
+    font_size: u8 = 0u8
     fg_rgb: u32 = core.COLOR_UNSET
 }
 
@@ -241,6 +243,20 @@ priv fn parse_styles_xml(xml_bytes: [u8]) -> Vec<core.CellStyle> {
                             if val_s != "0" && core.ascii_lower(val_s) != "false" {
                                 cur_font.italic = true
                             }
+                        } else if in_font && token.named(buf, "u") {
+                            let val_s = if token.attr(buf, "val") is .Some(a) { a.value(buf) } else { "single" }
+                            if core.ascii_lower(val_s) != "none" {
+                                cur_font.underline = true
+                            }
+                        } else if in_font && token.named(buf, "sz") {
+                            if token.attr(buf, "val") is .Some(a) {
+                                if core.parse_f64_strict(a.value(buf).trim()) is .Some(sz) {
+                                    let szi = std.f64.round(sz).to_i64()
+                                    if szi >= 9i64 && szi <= 36i64 && szi != 11i64 {
+                                        cur_font.font_size = szi.to_u8()
+                                    }
+                                }
+                            }
                         } else if in_font && token.named(buf, "color") {
                             if token.attr(buf, "rgb") is .Some(a) {
                                 cur_font.fg_rgb = parse_hex_rgb(a.value(buf))
@@ -295,6 +311,8 @@ priv fn parse_styles_xml(xml_bytes: [u8]) -> Vec<core.CellStyle> {
                             let st = core.CellStyle {
                                 bold: pf.bold,
                                 italic: pf.italic,
+                                underline: pf.underline,
+                                font_size: pf.font_size,
                                 fg_rgb: pf.fg_rgb,
                                 bg_rgb: bg,
                                 border_mask: bm,
@@ -1101,12 +1119,12 @@ priv fn build_styles_xml(table: core.StyleTable) -> std.bytes.Bytes {
     let xf_xml = std.bytes.Bytes.new()
     for st in table.items {
         // Intern font
-        let pf = ParsedFont { bold: st.bold, italic: st.italic, fg_rgb: st.fg_rgb }
+        let pf = ParsedFont { bold: st.bold, italic: st.italic, underline: st.underline, font_size: st.font_size, fg_rgb: st.fg_rgb }
         let font_id: u64 = 0u64
         let fi: u64 = 0u64
         let found_f = false
         while fi < fonts.len() {
-            if fonts[fi].bold == pf.bold && fonts[fi].italic == pf.italic && fonts[fi].fg_rgb == pf.fg_rgb {
+            if fonts[fi].bold == pf.bold && fonts[fi].italic == pf.italic && fonts[fi].underline == pf.underline && fonts[fi].font_size == pf.font_size && fonts[fi].fg_rgb == pf.fg_rgb {
                 font_id = fi
                 found_f = true
                 break
@@ -1195,7 +1213,9 @@ priv fn build_styles_xml(table: core.StyleTable) -> std.bytes.Bytes {
         out.push_str("<font>")
         if pf.bold { out.push_str("<b/>") }
         if pf.italic { out.push_str("<i/>") }
-        out.push_str("<sz val=\"11\"/>")
+        if pf.underline { out.push_str("<u/>") }
+        let sz_val: u8 = if pf.font_size > 0u8 { pf.font_size } else { 11u8 }
+        out.push_str("<sz val=\"${sz_val}\"/>")
         if core.has_rgb(pf.fg_rgb) {
             out.push_str("<color rgb=\"${format_hex_argb(pf.fg_rgb)}\"/>")
         }

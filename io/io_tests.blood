@@ -188,6 +188,8 @@ test "parquet magic detection and invalid byte rejection" {
 test "phase 11 xlsx lossless definedNames conditionalFormatting and row heights roundtrip" {
     let wb = core.Workbook.with_sample_data()
     wb.set_row_height(0u64, 1u32, 42.0)
+    wb.toggle_range_underline(0u64, core.CellRange { start: core.CellCoord.new(1u32, 0u32), end: core.CellCoord.new(1u32, 0u32) })
+    wb.set_range_font_size(0u64, core.CellRange { start: core.CellCoord.new(1u32, 0u32), end: core.CellCoord.new(1u32, 0u32) }, 18u8)
     let _ = wb.define_name("KdvSatiri", 1u64, core.CellRange { start: core.CellCoord.new(2u32, 1u32), end: core.CellCoord.new(2u32, 1u32) })
 
     let bytes = export_xlsx_bytes(wb)?
@@ -199,8 +201,10 @@ test "phase 11 xlsx lossless definedNames conditionalFormatting and row heights 
     assert wb2.get_display(0u64, core.CellCoord.new(12u32, 0u32)) == "189030"
     wb2.set_cell(0u64, core.CellCoord.new(12u32, 1u32), "=SUM(KdvSatiri)")
     assert wb2.get_display(0u64, core.CellCoord.new(12u32, 1u32)) == "37806"
-    // Row heights preserved
+    // Row heights & font_size/underline preserved
     assert wb2.get_row_height(0u64, 1u32) == 42.0
+    assert wb2.get_cell_style(0u64, core.CellCoord.new(1u32, 0u32)).underline
+    assert wb2.get_cell_style(0u64, core.CellCoord.new(1u32, 0u32)).font_size == 18u8
     // Conditional formatting preserved (DataBar + Contains rules)
     assert wb2.sheets[0u64].cond_rules.len() >= 2u64
     let cf_max = wb2.eval_cond_format(0u64, core.CellCoord.new(2u32, 4u32))

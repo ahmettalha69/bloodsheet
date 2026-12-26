@@ -45,13 +45,29 @@ pub fn step_surface(
     } else if kind == ui.engine.EV_DOWN && (ui.engine.button_from_mods(mods) is .Right) {
         let px = a.to_f32() / 16.0
         let py = b.to_f32() / 16.0
+        s.model.color_picker = .None
+        s.model.border_menu_open = false
+        s.model.export_menu_open = false
         s.model.open_context_menu_at(px, py)
         s.surface.win.invalidate()
         eff_kind = 0u32
-    } else if kind == ui.engine.EV_DOWN && s.model.context_menu is .None && s.model.sheet_menu is .None && !s.model.export_menu_open {
+    } else if kind == ui.engine.EV_DOWN
+        && s.model.context_menu is .None
+        && s.model.sheet_menu is .None
+        && !s.model.export_menu_open
+        && s.model.color_picker is .None
+        && !s.model.border_menu_open
+    {
         let px = a.to_f32() / 16.0
         let py = b.to_f32() / 16.0
-        if hit_col_border(s.model, px, py) is .Some(col) {
+        if hit_chart_header(s.model, px, py) {
+            let (cx, cy) = chart_card_origin(s.model)
+            s.model.drag = .DragChart { start_x: px, start_y: py, orig_x: cx, orig_y: cy }
+            s.surface.win.invalidate()
+            eff_kind = 0u32
+        } else if hit_floating_overlay(s.model, px, py) {
+            // Let ui.web handle clicks on floating overlays (Chart × / type buttons, Autocomplete, Validation dropdown)
+        } else if hit_col_border(s.model, px, py) is .Some(col) {
             // Double-click within 380 ms auto-fits column width; drag resizes interactively
             if s.model.last_col_border_col == col && now_ns >= s.model.last_col_border_ns && (now_ns - s.model.last_col_border_ns) < 380_000_000u64 {
                 let w = s.model.wb.auto_fit_col(s.model.wb.active_sheet, col)
@@ -150,6 +166,11 @@ pub fn step_surface(
                 s.model.wb.set_row_height(s.model.wb.active_sheet, row, next_h)
                 s.surface.win.invalidate()
             }
+            .DragChart { start_x, start_y, orig_x, orig_y } => {
+                s.model.chart_x = orig_x + (px - start_x)
+                s.model.chart_y = orig_y + (py - start_y)
+                s.surface.win.invalidate()
+            }
             .None => (),
         }
     } else if kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR {
@@ -175,7 +196,7 @@ pub fn step_surface(
                 }
                 s.surface.win.invalidate()
             }
-            .ResizeCol { .. } | .ResizeRow { .. } | .PickFormulaRef { .. } => {
+            .ResizeCol { .. } | .ResizeRow { .. } | .PickFormulaRef { .. } | .DragChart { .. } => {
                 s.model.drag = .None
                 s.surface.win.invalidate()
             }

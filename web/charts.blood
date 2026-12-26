@@ -282,12 +282,11 @@ priv fn paint_chart_canvas(
     }
 }
 
-/// Draws a live floating vector Chart Card (`overlay: true` only on the card so the grid stays editable).
+/// Draws a live draggable floating vector Chart Card (`overlay: true` only on the card so the grid stays editable).
 pub fn draw_chart_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
     let series = extract_chart_series(s)
-    let card_w: f32 = 412.0
-    let left_x = if s.viewport_w > card_w + 18.0 { s.viewport_w - card_w - 16.0 } else { 16.0 }
-    let top_y = s.grid_top_y() + 8.0
+    let card_w: f32 = CHART_CARD_W
+    let (left_x, top_y) = chart_card_origin(s)
 
     let card_st = v.style(ui.Style {
         overlay: true,
@@ -323,8 +322,9 @@ pub fn draw_chart_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
     let pos_pad = ui.Insets { left: left_x, top: top_y, right: 0.0, bottom: 0.0, specified: true }
     v.col("chart-layer", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
         v.col("chart-card", ui.Box { w: .Fixed(card_w), h: .Hug, gap: 8.0, style: card_st }) { mut v =>
-            // Header row
+            // Draggable header row (drag title bar to move; click × on right to close)
             v.row("ch-hdr", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.text("ch-grip", "⋮⋮", muted_st)
                 v.text("ch-title", series.title.clone(), title_st)
                 v.space()
                 tool_btn(mut v, "ch-close", "×", btn_st, .ToggleChart)
