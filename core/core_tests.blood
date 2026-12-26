@@ -394,3 +394,82 @@ test "phase 7 conditional aggregates dates lookup regex stats finance and named 
     let refs = extract_formula_refs_lenient("=SUM(Tutarlar) + E2:E6 + C2")
     assert refs.len() == 3u64
 }
+
+test "phase 8 autofilter subtotal validation duplicates text_to_columns and pivot" {
+    let wb = Workbook.with_sample_data()
+
+    // 1. AutoFilter + SUBTOTAL(9, ...) skipping hidden rows
+    wb.set_cell(0u64, CellCoord.new(12u32, 4u32), "=SUBTOTAL(9, E2:E6)")
+    assert wb.get_display(0u64, CellCoord.new(12u32, 4u32)) == "189030"
+
+    let distinct_status = wb.distinct_col_values(0u64, 5u32, 20u64)
+    assert distinct_status.len() == 2u64
+
+    let .Some(flt_hi) = parse_filter_expr("=Yüksek") else { assert false; return }
+    wb.set_col_filter(0u64, 5u32, move flt_hi)
+    // Rows 3 (İzmir, Normal) and 5 (Antalya, Normal) plus summary rows without Yüksek are hidden
+    assert wb.is_row_hidden(0u64, 3u32)
+    assert !wb.is_row_hidden(0u64, 1u32)
+    assert wb.get_display(0u64, CellCoord.new(12u32, 4u32)) == "145150"
+    // Filtered copy_tsv skips hidden rows
+    let filtered_tsv = wb.copy_tsv(0u64, CellRange { start: CellCoord.new(1u32, 1u32), end: CellCoord.new(5u32, 1u32) })
+    assert filtered_tsv == "İstanbul\nAnkara\nBursa"
+
+    wb.clear_all_filters(0u64)
+    assert wb.hidden_row_count(0u64) == 0u64
+    assert wb.get_display(0u64, CellCoord.new(12u32, 4u32)) == "189030"
+
+    // 2. Data Validation (pre-attached List on B2:B6 + NumberRange)
+    assert wb.validate_input(0u64, CellCoord.new(1u32, 1u32), "İstanbul") is .None
+    assert wb.validate_input(0u64, CellCoord.new(1u32, 1u32), "Mars") is .Some(_)
+    assert wb.validate_input(0u64, CellCoord.new(1u32, 1u32), "=A2") is .None
+
+    let .Some(nr_kind) = parse_validation_spec("1..100") else { assert false; return }
+    wb.add_validation(0u64, ValidationRule {
+        range: CellRange { start: CellCoord.new(1u32, 2u32), end: CellCoord.new(5u32, 2u32) },
+        kind: move nr_kind,
+    })
+    assert wb.validate_input(0u64, CellCoord.new(1u32, 2u32), "50") is .None
+    assert wb.validate_input(0u64, CellCoord.new(1u32, 2u32), "500") is .Some(_)
+
+    // 3. Remove Duplicates & Text-to-Columns
+    let sh = wb.add_sheet("Temizlik")
+    wb.set_cell(sh, CellCoord.new(0u32, 0u32), "Kod")
+    wb.set_cell(sh, CellCoord.new(0u32, 1u32), "Bölge")
+    wb.set_cell(sh, CellCoord.new(1u32, 0u32), "A-101")
+    wb.set_cell(sh, CellCoord.new(1u32, 1u32), "Marmara")
+    wb.set_cell(sh, CellCoord.new(2u32, 0u32), "A-101")
+    wb.set_cell(sh, CellCoord.new(2u32, 1u32), "Marmara")
+    wb.set_cell(sh, CellCoord.new(3u32, 0u32), "B-202")
+    wb.set_cell(sh, CellCoord.new(3u32, 1u32), "Ege")
+    let rem = wb.remove_duplicates(sh, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(3u32, 1u32) }, true)
+    assert rem == 1u32
+    assert wb.get_display(sh, CellCoord.new(2u32, 0u32)) == "B-202"
+    assert wb.get_display(sh, CellCoord.new(3u32, 0u32)) == ""
+
+    wb.set_cell(sh, CellCoord.new(5u32, 0u32), "TR-34-İstanbul")
+    wb.set_cell(sh, CellCoord.new(6u32, 0u32), "TR-06-Ankara")
+    let split_n = wb.text_to_columns(sh, CellRange { start: CellCoord.new(5u32, 0u32), end: CellCoord.new(6u32, 0u32) }, "")
+    assert split_n == 2u32
+    assert wb.get_display(sh, CellCoord.new(5u32, 0u32)) == "TR"
+    assert wb.get_display(sh, CellCoord.new(5u32, 1u32)) == "34"
+    assert wb.get_display(sh, CellCoord.new(5u32, 2u32)) == "İstanbul"
+
+    // 4. Pivot Summary Table (group Satışlar by Durum -> Sum of Tutar)
+    let p_idx = wb.create_pivot_sheet(PivotSpec {
+        src_sheet: 0u64,
+        src_range: CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(5u32, 5u32) },
+        row_col: 5u32,
+        col_col: .None,
+        val_col: 4u32,
+        agg: .Sum,
+        target_name: "Özet Tablo",
+    })
+    assert wb.sheets[p_idx].name == "Özet Tablo"
+    assert wb.get_display(p_idx, CellCoord.new(1u32, 0u32)) == "Yüksek"
+    assert wb.get_display(p_idx, CellCoord.new(1u32, 1u32)) == "145150"
+    assert wb.get_display(p_idx, CellCoord.new(2u32, 0u32)) == "Normal"
+    assert wb.get_display(p_idx, CellCoord.new(2u32, 1u32)) == "43880"
+    assert wb.get_display(p_idx, CellCoord.new(3u32, 0u32)) == "Genel Toplam"
+    assert wb.get_display(p_idx, CellCoord.new(3u32, 1u32)) == "189030"
+}

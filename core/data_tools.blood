@@ -1,0 +1,766 @@
+namespace core
+
+// --- AutoFilter ---
+
+@derive(Eq, Show)
+pub enum FilterKind {
+    Contains { query: str },
+    Equals { val: str },
+    NotEquals { val: str },
+    Gt { v: f64 },
+    Ge { v: f64 },
+    Lt { v: f64 },
+    Le { v: f64 },
+    NonEmpty,
+    InSet { values: Vec<str> },
+}
+
+pub struct ColumnFilter {
+    pub col: u32
+    pub kind: FilterKind
+}
+
+/// Parses a user-entered filter expression (`>=25000`, `<100`, `=Ankara`, `<>Normal`, `!empty`, or substring).
+pub fn parse_filter_expr(raw: str) -> Option<FilterKind> {
+    let t = raw.trim()
+    if t.is_empty() {
+        return .None
+    }
+    if t == "*" || t == "!boş" || t == "!bos" {
+        return .Some(.NonEmpty)
+    }
+    if t.starts_with(">=") {
+        if parse_f64_strict(t[2u64..t.len()].clone()) is .Some(v) {
+            return .Some(.Ge { v })
+        }
+    }
+    if t.starts_with("<=") {
+        if parse_f64_strict(t[2u64..t.len()].clone()) is .Some(v) {
+            return .Some(.Le { v })
+        }
+    }
+    if t.starts_with("<>") {
+        return .Some(.NotEquals { val: t[2u64..t.len()].trim() })
+    }
+    if t.starts_with(">") {
+        if parse_f64_strict(t[1u64..t.len()].clone()) is .Some(v) {
+            return .Some(.Gt { v })
+        }
+    }
+    if t.starts_with("<") {
+        if parse_f64_strict(t[1u64..t.len()].clone()) is .Some(v) {
+            return .Some(.Lt { v })
+        }
+    }
+    if t.starts_with("=") {
+        return .Some(.Equals { val: t[1u64..t.len()].trim() })
+    }
+    .Some(.Contains { query: t })
+}
+
+priv fn cell_matches_filter(val: CellValue, kind: FilterKind) -> bool {
+    let disp = val.display()
+    match kind {
+        .NonEmpty => !(val is .Empty) && !disp.trim().is_empty(),
+        .Contains { query } => {
+            let q = fold_lower_tr(query)
+            q.is_empty() || fold_lower_tr(disp).contains(q)
+        }
+        .Equals { val: target } => fold_lower_tr(disp.trim()) == fold_lower_tr(target.trim()),
+        .NotEquals { val: target } => fold_lower_tr(disp.trim()) != fold_lower_tr(target.trim()),
+        .Gt { v } => match val {
+            .Number { v: x } => x > v,
+            _ => false,
+        },
+        .Ge { v } => match val {
+            .Number { v: x } => x >= v - 1e-12,
+            _ => false,
+        },
+        .Lt { v } => match val {
+            .Number { v: x } => x < v,
+            _ => false,
+        },
+        .Le { v } => match val {
+            .Number { v: x } => x <= v + 1e-12,
+            _ => false,
+        },
+        .InSet { values } => {
+            let ld = fold_lower_tr(disp.trim())
+            for item in values {
+                if fold_lower_tr(item.trim()) == ld {
+                    return true
+                }
+            }
+            false
+        }
+    }
+}
+
+priv fn recompute_hidden_rows(mut wb: Workbook, sheet_idx: u64) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    wb.sheets[sheet_idx].hidden_rows.clear()
+    if wb.sheets[sheet_idx].filters.len() == 0u64 {
+        return
+    }
+    // Determine data rows (row >= 1) that contain at least one cell
+    let row_set: std.SecureMap<u32, bool> = std.SecureMap.with_key<u32, bool>(make_sip_key(0xf17e_1234u64))
+    let keys = wb.sheets[sheet_idx].cells.keys_view()
+    for packed in keys {
+        let c = CellCoord.unpack(packed)
+        if c.row >= 1u32 {
+            row_set.insert(c.row, true)
+        }
+    }
+    let data_rows = row_set.keys()
+    for r in data_rows {
+        let visible = for flt in wb.sheets[sheet_idx].filters {
+            let v = wb.get_value(sheet_idx, CellCoord.new(r, flt.col))
+            if !cell_matches_filter(v, flt.kind) {
+                break false
+            }
+        } else {
+            true
+        }
+        if !visible {
+            wb.sheets[sheet_idx].hidden_rows.insert(r, true)
+        }
+    }
+}
+
+pub fn Workbook.is_row_hidden(wb: Workbook, sheet_idx: u64, row: u32) -> bool {
+    if sheet_idx >= wb.sheets.len() {
+        return false
+    }
+    wb.sheets[sheet_idx].hidden_rows.contains(row)
+}
+
+pub fn Workbook.has_col_filter(wb: Workbook, sheet_idx: u64, col: u32) -> bool {
+    if sheet_idx >= wb.sheets.len() {
+        return false
+    }
+    for f in wb.sheets[sheet_idx].filters {
+        if f.col == col {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Workbook.active_filter_count(wb: Workbook, sheet_idx: u64) -> u64 {
+    if sheet_idx >= wb.sheets.len() {
+        return 0u64
+    }
+    wb.sheets[sheet_idx].filters.len()
+}
+
+pub fn Workbook.hidden_row_count(wb: Workbook, sheet_idx: u64) -> u64 {
+    if sheet_idx >= wb.sheets.len() {
+        return 0u64
+    }
+    wb.sheets[sheet_idx].hidden_rows.len()
+}
+
+/// Applies or replaces an AutoFilter rule on `col` and recalculates `SUBTOTAL` formulas.
+pub fn Workbook.set_col_filter(mut wb: Workbook, sheet_idx: u64, col: u32, move kind: FilterKind) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let next: Vec<ColumnFilter> = []
+    for f in move std.mem.take(mut wb.sheets[sheet_idx].filters) {
+        if f.col != col {
+            next.push(move f)
+        }
+    }
+    next.push(ColumnFilter { col, kind: move kind })
+    wb.sheets[sheet_idx].filters = move next
+    recompute_hidden_rows(mut wb, sheet_idx)
+    wb.rebuild_graph_and_recalc()
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.clear_col_filter(mut wb: Workbook, sheet_idx: u64, col: u32) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let next: Vec<ColumnFilter> = []
+    for f in move std.mem.take(mut wb.sheets[sheet_idx].filters) {
+        if f.col != col {
+            next.push(move f)
+        }
+    }
+    wb.sheets[sheet_idx].filters = move next
+    recompute_hidden_rows(mut wb, sheet_idx)
+    wb.rebuild_graph_and_recalc()
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.clear_all_filters(mut wb: Workbook, sheet_idx: u64) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    wb.sheets[sheet_idx].filters.clear()
+    wb.sheets[sheet_idx].hidden_rows.clear()
+    wb.rebuild_graph_and_recalc()
+    wb.edit_rev += 1u64
+}
+
+/// Collects up to `max_items` unique non-empty display values in `col` (rows >= 1), preserving first-seen order.
+pub fn Workbook.distinct_col_values(wb: Workbook, sheet_idx: u64, col: u32, max_items: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if sheet_idx >= wb.sheets.len() || max_items == 0u64 {
+        return out
+    }
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key<str, bool>(make_sip_key(0xd157_9001u64))
+    let max_r = wb.sheets[sheet_idx].max_row
+    let r: u32 = 1u32
+    while r < max_r && out.len() < max_items {
+        let disp = wb.get_display(sheet_idx, CellCoord.new(r, col)).trim()
+        if !disp.is_empty() {
+            let k = fold_lower_tr(disp)
+            if !seen.contains(k) {
+                seen.insert(k, true)
+                out.push(disp)
+            }
+        }
+        r += 1u32
+    }
+    out
+}
+
+// --- Data Validation ---
+
+@derive(Eq, Show)
+pub enum ValidationKind {
+    List { items: Vec<str> },
+    NumberRange { min: f64, max: f64 },
+    NonEmpty,
+}
+
+pub struct ValidationRule {
+    pub range: CellRange
+    pub kind: ValidationKind
+}
+
+priv fn clone_val_kind(k: ValidationKind) -> ValidationKind {
+    match k {
+        .List { items } => {
+            let cp: Vec<str> = []
+            for s in items { cp.push(s.clone()) }
+            .List { items: move cp }
+        }
+        .NumberRange { min, max } => .NumberRange { min, max },
+        .NonEmpty => .NonEmpty,
+    }
+}
+
+pub fn Workbook.add_validation(mut wb: Workbook, sheet_idx: u64, move rule: ValidationRule) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let norm = rule.range.normalized()
+    // Replace any existing rule with identical range
+    let kept: Vec<ValidationRule> = []
+    for existing in move std.mem.take(mut wb.sheets[sheet_idx].validations) {
+        if existing.range.normalized() != norm {
+            kept.push(move existing)
+        }
+    }
+    kept.push(ValidationRule { range: norm, kind: move rule.kind })
+    wb.sheets[sheet_idx].validations = move kept
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.clear_validations_in(mut wb: Workbook, sheet_idx: u64, range: CellRange) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let norm = range.normalized()
+    let kept: Vec<ValidationRule> = []
+    for r in move std.mem.take(mut wb.sheets[sheet_idx].validations) {
+        let nr = r.range.normalized()
+        let overlap = nr.start.row <= norm.end.row && nr.end.row >= norm.start.row
+            && nr.start.col <= norm.end.col && nr.end.col >= norm.start.col
+        if !overlap {
+            kept.push(move r)
+        }
+    }
+    wb.sheets[sheet_idx].validations = move kept
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.validation_for(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> Option<ValidationRule> {
+    if sheet_idx >= wb.sheets.len() {
+        return .None
+    }
+    for r in wb.sheets[sheet_idx].validations {
+        if r.range.contains(coord) {
+            return .Some(ValidationRule { range: r.range, kind: clone_val_kind(r.kind) })
+        }
+    }
+    .None
+}
+
+/// Validates a user's proposed input for `coord`. Returns `.None` if valid, or `.Some(message)` if rejected.
+pub fn Workbook.validate_input(wb: Workbook, sheet_idx: u64, coord: CellCoord, raw: str) -> Option<str> {
+    let .Some(rule) = wb.validation_for(sheet_idx, coord) else { return .None }
+    let trimmed = raw.trim()
+    // Allow formulas to bypass literal input check
+    if trimmed.starts_with("=") {
+        return .None
+    }
+    match rule.kind {
+        .NonEmpty => {
+            if trimmed.is_empty() {
+                return .Some("Bu hücre boş bırakılamaz")
+            }
+            .None
+        }
+        .List { items } => {
+            if trimmed.is_empty() {
+                return .None
+            }
+            let lt = fold_lower_tr(trimmed)
+            for it in items {
+                if fold_lower_tr(it.trim()) == lt {
+                    return .None
+                }
+            }
+            .Some("Geçersiz değer: izin verilen listeden seçin")
+        }
+        .NumberRange { min, max } => {
+            if trimmed.is_empty() {
+                return .None
+            }
+            let .Some(v) = parse_f64_strict(trimmed) else {
+                return .Some("Geçersiz giriş: ${format_number(min)}–${format_number(max)} arası sayı girin")
+            }
+            if v < min - 1e-12 || v > max + 1e-12 {
+                return .Some("Sayı aralığı dışında (${format_number(min)}–${format_number(max)})")
+            }
+            .None
+        }
+    }
+}
+
+/// Parses a validation spec string: `"0..100000"` -> NumberRange, `"!boş"` -> NonEmpty, `"A, B, C"` -> List.
+pub fn parse_validation_spec(raw: str) -> Option<ValidationKind> {
+    let t = raw.trim()
+    if t.is_empty() {
+        return .None
+    }
+    if t == "!boş" || t == "!bos" {
+        return .Some(.NonEmpty)
+    }
+    if t.contains("..") {
+        let parts = t.split("..")
+        if parts.len() == 2u64 {
+            if parse_f64_strict(parts[0u64]) is .Some(lo) {
+                if parse_f64_strict(parts[1u64]) is .Some(hi) {
+                    let mn = if lo <= hi { lo } else { hi }
+                    let mx = if lo <= hi { hi } else { lo }
+                    return .Some(.NumberRange { min: mn, max: mx })
+                }
+            }
+        }
+    }
+    let raw_items = if t.contains(";") { t.split(";") } else { t.split(",") }
+    let items: Vec<str> = []
+    for it in raw_items {
+        let c = it.trim()
+        if !c.is_empty() {
+            items.push(c)
+        }
+    }
+    if items.len() > 0u64 {
+        return .Some(.List { items: move items })
+    }
+    .None
+}
+
+// --- Remove Duplicates ---
+
+/// Removes duplicate rows inside `range` (preserving first occurrence and compacting upward).
+/// If `has_header` is true, `range.start.row` is preserved untouched. Returns number of removed rows.
+pub fn Workbook.remove_duplicates(mut wb: Workbook, sheet_idx: u64, raw_range: CellRange, has_header: bool) -> u32 {
+    if sheet_idx >= wb.sheets.len() {
+        return 0u32
+    }
+    let range = raw_range.normalized()
+    let start_r = if has_header { range.start.row + 1u32 } else { range.start.row }
+    if start_r > range.end.row || range.cell_count() > MAX_RANGE_CELLS {
+        return 0u32
+    }
+
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key<str, bool>(make_sip_key(0xded0_55aa))
+    let kept_rows: Vec<Vec<str>> = []
+    let removed: u32 = 0u32
+
+    let r = start_r
+    while r <= range.end.row {
+        let sig = std.bytes.Bytes.new()
+        let row_raws: Vec<str> = []
+        let all_empty = true
+        let c = range.start.col
+        while c <= range.end.col {
+            if c > range.start.col {
+                sig.push_byte(31u8)
+            }
+            let coord = CellCoord.new(r, c)
+            let raw = wb.get_raw(sheet_idx, coord)
+            let disp = wb.get_display(sheet_idx, coord).trim()
+            if !raw.is_empty() {
+                all_empty = false
+            }
+            sig.push_str(fold_lower_tr(disp))
+            row_raws.push(move raw)
+            c += 1u32
+        }
+        if all_empty {
+            kept_rows.push(move row_raws)
+        } else {
+            let key = sig.to_str() ?? ""
+            if seen.contains(key) {
+                removed += 1u32
+            } else {
+                seen.insert(key, true)
+                kept_rows.push(move row_raws)
+            }
+        }
+        r += 1u32
+    }
+
+    if removed == 0u32 {
+        return 0u32
+    }
+
+    let edits: Vec<(CellCoord, str)> = []
+    let total_rows = (range.end.row - start_r) + 1u32
+    let idx: u32 = 0u32
+    while idx < total_rows {
+        let dst_r = start_r + idx
+        let c = range.start.col
+        while c <= range.end.col {
+            let ci = (c - range.start.col).to_u64()
+            let val: str = if idx.to_u64() < kept_rows.len() {
+                kept_rows[idx.to_u64()][ci].clone()
+            } else {
+                ""
+            }
+            edits.push((CellCoord.new(dst_r, c), move val))
+            c += 1u32
+        }
+        idx += 1u32
+    }
+    wb.set_cells_batch(sheet_idx, edits.view_of())
+    removed
+}
+
+// --- Text to Columns ---
+
+priv fn detect_split_delim(sample: str) -> str {
+    if sample.contains(";") { return ";" }
+    if sample.contains("\t") { return "\t" }
+    if sample.contains(",") { return "," }
+    if sample.contains("|") { return "|" }
+    if sample.contains("-") { return "-" }
+    " "
+}
+
+/// Splits text in `range.start.col` across rows `[start.row .. end.row]` into adjacent columns.
+/// If `delim` is empty, auto-detects from the first non-empty cell. Returns number of split rows.
+pub fn Workbook.text_to_columns(mut wb: Workbook, sheet_idx: u64, raw_range: CellRange, delim: str) -> u32 {
+    if sheet_idx >= wb.sheets.len() {
+        return 0u32
+    }
+    let range = raw_range.normalized()
+    let col = range.start.col
+    let eff_delim = delim.clone()
+    if eff_delim.is_empty() {
+        let r = range.start.row
+        while r <= range.end.row {
+            let s = wb.get_display(sheet_idx, CellCoord.new(r, col)).trim()
+            if !s.is_empty() {
+                eff_delim = detect_split_delim(s)
+                break
+            }
+            r += 1u32
+        }
+    }
+    if eff_delim.is_empty() {
+        return 0u32
+    }
+
+    let items: Vec<(CellCoord, str)> = []
+    let split_rows: u32 = 0u32
+    let r = range.start.row
+    while r <= range.end.row {
+        let txt = wb.get_display(sheet_idx, CellCoord.new(r, col))
+        if !txt.is_empty() && txt.contains(eff_delim) {
+            let parts = txt.split(eff_delim)
+            if parts.len() > 1u64 {
+                split_rows += 1u32
+                let ci: u64 = 0u64
+                while ci < parts.len() {
+                    let dst_c = col + ci.to_u32()
+                    if dst_c < MAX_COLS {
+                        items.push((CellCoord.new(r, dst_c), parts[ci].trim()))
+                    }
+                    ci += 1u64
+                }
+            }
+        }
+        r += 1u32
+    }
+    if items.len() > 0u64 {
+        wb.set_cells_batch(sheet_idx, items.view_of())
+    }
+    split_rows
+}
+
+// --- Pivot Table Engine ---
+
+@derive(Copy, Eq, Show)
+pub enum PivotAgg {
+    Sum,
+    Count,
+    Average,
+    Min,
+    Max,
+}
+
+pub fn PivotAgg.label(a: PivotAgg) -> str {
+    match a {
+        .Sum => "Toplam",
+        .Count => "Say",
+        .Average => "Ortalama",
+        .Min => "En Küçük",
+        .Max => "En Büyük",
+    }
+}
+
+pub struct PivotSpec {
+    pub src_sheet: u64
+    pub src_range: CellRange
+    pub row_col: u32
+    pub col_col: Option<u32> = .None
+    pub val_col: u32
+    pub agg: PivotAgg = .Sum
+    pub target_name: str = "Özet Tablo"
+}
+
+@derive(Copy)
+priv struct PivotAcc {
+    count: u64 = 0u64
+    num_count: u64 = 0u64
+    sum: f64 = 0.0
+    min_v: f64 = 0.0
+    max_v: f64 = 0.0
+}
+
+priv fn PivotAcc.push_val(mut acc: PivotAcc, v: CellValue) {
+    if !(v is .Empty) {
+        acc.count += 1u64
+    }
+    if v is .Number { v: x } {
+        acc.sum += x
+        if acc.num_count == 0u64 {
+            acc.min_v = x
+            acc.max_v = x
+        } else {
+            if x < acc.min_v { acc.min_v = x }
+            if x > acc.max_v { acc.max_v = x }
+        }
+        acc.num_count += 1u64
+    }
+}
+
+priv fn PivotAcc.result(acc: PivotAcc, agg: PivotAgg) -> f64 {
+    match agg {
+        .Sum => acc.sum,
+        .Count => acc.count.to_f64(),
+        .Average => if acc.num_count > 0u64 { acc.sum / acc.num_count.to_f64() } else { 0.0 },
+        .Min => if acc.num_count > 0u64 { acc.min_v } else { 0.0 },
+        .Max => if acc.num_count > 0u64 { acc.max_v } else { 0.0 },
+    }
+}
+
+/// Creates or refreshes a Pivot Summary Table sheet from `spec` with live `=SUM(...)` totals and styling.
+/// Returns the index of the generated Pivot sheet.
+pub fn Workbook.create_pivot_sheet(mut wb: Workbook, spec: PivotSpec) -> u64 {
+    if spec.src_sheet >= wb.sheets.len() {
+        return wb.active_sheet
+    }
+    let norm = spec.src_range.normalized()
+    let row_hdr = wb.get_display(spec.src_sheet, CellCoord.new(norm.start.row, spec.row_col)).trim()
+    let val_hdr = wb.get_display(spec.src_sheet, CellCoord.new(norm.start.row, spec.val_col)).trim()
+    let row_title = if row_hdr.is_empty() { col_to_letters(spec.row_col) } else { row_hdr }
+    let val_title = if val_hdr.is_empty() { col_to_letters(spec.val_col) } else { val_hdr }
+    let agg_lbl = spec.agg.label()
+
+    // Gather ordered unique row keys & optional col keys, and accumulate buckets
+    let row_keys: Vec<str> = []
+    let row_key_idx: std.SecureMap<str, u64> = std.SecureMap.with_key<str, u64>(make_sip_key(0x9101u64))
+    let col_keys: Vec<str> = []
+    let col_key_idx: std.SecureMap<str, u64> = std.SecureMap.with_key<str, u64>(make_sip_key(0x9102u64))
+    let buckets: std.SecureMap<u64, PivotAcc> = std.SecureMap.with_key<u64, PivotAcc>(make_sip_key(0x9103u64))
+
+    if spec.col_col is .None {
+        col_keys.push("${agg_lbl} (${val_title})")
+        col_key_idx.insert("__single__", 0u64)
+    }
+
+    let r = norm.start.row + 1u32
+    while r <= norm.end.row {
+        if !wb.is_row_hidden(spec.src_sheet, r) {
+            let rk_disp = wb.get_display(spec.src_sheet, CellCoord.new(r, spec.row_col)).trim()
+            if !rk_disp.is_empty() {
+                let rk_fold = fold_lower_tr(rk_disp)
+                let ri: u64 = if row_key_idx.get_cloned(rk_fold) is .Some(ix) {
+                    ix
+                } else {
+                    let ix = row_keys.len()
+                    row_keys.push(rk_disp)
+                    row_key_idx.insert(rk_fold, ix)
+                    ix
+                }
+
+                let ci: u64 = if spec.col_col is .Some(cc) {
+                    let ck_disp = wb.get_display(spec.src_sheet, CellCoord.new(r, cc)).trim()
+                    let ck_eff = if ck_disp.is_empty() { "(Boş)" } else { ck_disp }
+                    let ck_fold = fold_lower_tr(ck_eff)
+                    if col_key_idx.get_cloned(ck_fold) is .Some(cix) {
+                        cix
+                    } else {
+                        let cix = col_keys.len()
+                        col_keys.push(ck_eff)
+                        col_key_idx.insert(ck_fold, cix)
+                        cix
+                    }
+                } else {
+                    0u64
+                }
+
+                let bkey = (ri << 32u64) | (ci & 0xffff_ffffu64)
+                let v = wb.get_value(spec.src_sheet, CellCoord.new(r, spec.val_col))
+                let acc = buckets.remove(bkey) ?? PivotAcc {}
+                acc.push_val(v)
+                buckets.insert(bkey, acc)
+            }
+        }
+        r += 1u32
+    }
+
+    // Reuse existing pivot sheet by name or create a new one
+    let target_idx: u64 = if wb.find_sheet(spec.target_name) is .Some(existing) {
+        wb.sheets[existing].cells.clear()
+        wb.sheets[existing].cell_styles.clear()
+        wb.sheets[existing].cond_rules.clear()
+        wb.sheets[existing].merges.clear()
+        wb.sheets[existing].max_row = 0u32
+        wb.sheets[existing].max_col = 0u32
+        existing
+    } else {
+        wb.add_sheet(spec.target_name)
+    }
+
+    let items: Vec<(CellCoord, str)> = []
+    let n_cols = col_keys.len()
+    let has_cross = spec.col_col is .Some(_) && n_cols > 1u64
+    let total_col_idx: u32 = (1u64 + n_cols).to_u32()
+
+    // Header row (row 0)
+    items.push((CellCoord.new(0u32, 0u32), row_title))
+    let ci: u64 = 0u64
+    while ci < n_cols {
+        items.push((CellCoord.new(0u32, (ci + 1u64).to_u32()), col_keys[ci].clone()))
+        ci += 1u64
+    }
+    if has_cross {
+        items.push((CellCoord.new(0u32, total_col_idx), "Genel Toplam"))
+    }
+
+    // Data rows (row 1 .. row_keys.len())
+    let ri: u64 = 0u64
+    while ri < row_keys.len() {
+        let dr = (ri + 1u64).to_u32()
+        items.push((CellCoord.new(dr, 0u32), row_keys[ri].clone()))
+        let cj: u64 = 0u64
+        while cj < n_cols {
+            let bkey = (ri << 32u64) | (cj & 0xffff_ffffu64)
+            let val_f: f64 = if buckets.get_view(bkey) is .Some(acc) {
+                acc.result(spec.agg)
+            } else {
+                0.0
+            }
+            items.push((CellCoord.new(dr, (cj + 1u64).to_u32()), format_number(val_f)))
+            cj += 1u64
+        }
+        if has_cross {
+            let first_ref = format_a1(CellCoord.new(dr, 1u32))
+            let last_ref = format_a1(CellCoord.new(dr, n_cols.to_u32()))
+            items.push((CellCoord.new(dr, total_col_idx), "=SUM(${first_ref}:${last_ref})"))
+        }
+        ri += 1u64
+    }
+
+    // Grand Total row
+    let tot_row = (row_keys.len() + 1u64).to_u32()
+    items.push((CellCoord.new(tot_row, 0u32), "Genel Toplam"))
+    if row_keys.len() > 0u64 {
+        let last_c: u32 = if has_cross { total_col_idx } else { n_cols.to_u32() }
+        let cc: u32 = 1u32
+        while cc <= last_c {
+            let top_ref = format_a1(CellCoord.new(1u32, cc))
+            let bot_ref = format_a1(CellCoord.new(tot_row - 1u32, cc))
+            let fn_s = match spec.agg {
+                .Average => "ROUND(AVERAGE(${top_ref}:${bot_ref}), 2)",
+                .Min => "MIN(${top_ref}:${bot_ref})",
+                .Max => "MAX(${top_ref}:${bot_ref})",
+                _ => "SUM(${top_ref}:${bot_ref})",
+            }
+            items.push((CellCoord.new(tot_row, cc), "=${fn_s}"))
+            cc += 1u32
+        }
+    }
+
+    wb.set_cells_batch(target_idx, items.view_of())
+
+    // Apply clean header, total row & DataBar formatting
+    let last_hdr_col: u32 = if has_cross { total_col_idx } else { n_cols.to_u32() }
+    wb.map_range_style(target_idx, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(0u32, last_hdr_col) }, |st| {
+        CellStyle { bold: true, bg_rgb: pack_rgb(0x1f2937u32), border_mask: BORDER_BOTTOM, ..st }
+    })
+    wb.map_range_style(target_idx, CellRange { start: CellCoord.new(tot_row, 0u32), end: CellCoord.new(tot_row, last_hdr_col) }, |st| {
+        CellStyle { bold: true, border_mask: BORDER_TOP, ..st }
+    })
+    if row_keys.len() > 0u64 {
+        let val_st = wb.get_cell_style(spec.src_sheet, CellCoord.new(norm.start.row + 1u32, spec.val_col))
+        let use_fmt: NumFormat = if spec.agg is .Count {
+            .Number { decimals: 0u8, thousands: true }
+        } else if !(val_st.num_fmt is .General) {
+            val_st.num_fmt
+        } else {
+            .Number { decimals: 2u8, thousands: true }
+        }
+        wb.set_range_num_fmt(target_idx, CellRange { start: CellCoord.new(1u32, 1u32), end: CellCoord.new(tot_row, last_hdr_col) }, use_fmt)
+        wb.add_cond_rule(target_idx, CondFormatRule {
+            range: CellRange { start: CellCoord.new(1u32, last_hdr_col), end: CellCoord.new(tot_row - 1u32, last_hdr_col) },
+            op: .DataBar,
+            bar_rgb: pack_rgb(0x3b82f6u32),
+        })
+    }
+    let _ = wb.auto_fit_col(target_idx, 0u32)
+    wb.last_pivot = .Some(PivotSpec {
+        src_sheet: spec.src_sheet,
+        src_range: norm,
+        row_col: spec.row_col,
+        col_col: spec.col_col,
+        val_col: spec.val_col,
+        agg: spec.agg,
+        target_name: spec.target_name.clone(),
+    })
+    wb.edit_rev += 1u64
+    target_idx
+}

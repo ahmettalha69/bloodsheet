@@ -91,6 +91,7 @@ pub fn normalize_fn_name(name: str) -> str {
     if name == "PERCENTILE.INC" { return "PERCENTILE" }
     if name == "RANK.EQ" { return "RANK" }
     if name == "TOPLA.ÇARPIM" || name == "TOPLA.CARPIM" { return "SUMPRODUCT" }
+    if name == "ALTTOPLAM" { return "SUBTOTAL" }
     if name == "TAMSAYI" { return "INT" }
     if name == "İŞARET" || name == "ISARET" { return "SIGN" }
     if name == "DEVRESEL_ÖDEME" || name == "DEVRESEL_ODEME" { return "PMT" }
@@ -516,6 +517,81 @@ pub fn eval_call_ext(
     args: [u32],
     depth: u32,
 ) -> CellValue {
+    // 0. SUBTOTAL (skips hidden AutoFilter rows!)
+    if fn_name == "SUBTOTAL" {
+        if args.len() < 2u64 { return .Error { e: .Value } }
+        let fv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let raw_code = try { std.f64.trunc(fv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        let code = if raw_code > 100i64 { raw_code - 100i64 } else { raw_code }
+        if code < 1i64 || code > 11i64 { return .Error { e: .Value } }
+        let sum: f64 = 0.0
+        let count: u64 = 0u64
+        let non_empty: u64 = 0u64
+        let min_v: f64 = 0.0
+        let max_v: f64 = 0.0
+        let ai: u64 = 1u64
+        while ai < args.len() {
+            if resolve_range_arg(wb, sheet_idx, ast, args[ai]) is .Some((r_sh, rng)) {
+                let norm = rng.normalized()
+                if norm.cell_count() > MAX_RANGE_CELLS { return .Error { e: .Ref } }
+                let r = norm.start.row
+                while r <= norm.end.row {
+                    if !wb.is_row_hidden(r_sh, r) {
+                        let c = norm.start.col
+                        while c <= norm.end.col {
+                            let v = wb.get_value(r_sh, CellCoord.new(r, c))
+                            match v {
+                                .Error { e } => return .Error { e },
+                                .Empty => (),
+                                .Number { v: x } => {
+                                    non_empty += 1u64
+                                    sum += x
+                                    if count == 0u64 {
+                                        min_v = x
+                                        max_v = x
+                                    } else {
+                                        if x < min_v { min_v = x }
+                                        if x > max_v { max_v = x }
+                                    }
+                                    count += 1u64
+                                }
+                                _ => { non_empty += 1u64 }
+                            }
+                            c += 1u32
+                        }
+                    }
+                    r += 1u32
+                }
+            } else {
+                let v = eval_node(wb, sheet_idx, eval_coord, ast, args[ai], depth + 1u32)
+                match v {
+                    .Error { e } => return .Error { e },
+                    .Empty => (),
+                    .Number { v: x } => {
+                        non_empty += 1u64
+                        sum += x
+                        if count == 0u64 { min_v = x; max_v = x } else {
+                            if x < min_v { min_v = x }
+                            if x > max_v { max_v = x }
+                        }
+                        count += 1u64
+                    }
+                    _ => { non_empty += 1u64 }
+                }
+            }
+            ai += 1u64
+        }
+        return match code {
+            1i64 => if count == 0u64 { .Error { e: .DivZero } } else { .Number { v: sum / count.to_f64() } },
+            2i64 => .Number { v: count.to_f64() },
+            3i64 => .Number { v: non_empty.to_f64() },
+            4i64 => .Number { v: if count == 0u64 { 0.0 } else { max_v } },
+            5i64 => .Number { v: if count == 0u64 { 0.0 } else { min_v } },
+            9i64 => .Number { v: sum },
+            _ => .Error { e: .Value },
+        }
+    }
+
     // 1. Conditional Aggregates
     if fn_name == "SUMIF" || fn_name == "AVERAGEIF" {
         if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
@@ -1592,6 +1668,7 @@ priv fn func_catalog() -> Vec<FuncHint> {
         FuncHint { name: "SUMIF", sig: "SUMIF(aralık, ölçüt, [toplam])", desc: "Koşullu toplam (ETOPLA)" },
         FuncHint { name: "SUMIFS", sig: "SUMIFS(toplam, ölçüt_ar1, ölçüt1, ...)", desc: "Çok koşullu toplam" },
         FuncHint { name: "SUMPRODUCT", sig: "SUMPRODUCT(dizi1, dizi2, ...)", desc: "Çarpımların toplamı" },
+        FuncHint { name: "SUBTOTAL", sig: "SUBTOTAL(kod, aralık, ...)", desc: "Görünür satır alt toplamı" },
         FuncHint { name: "AVERAGE", sig: "AVERAGE(aralık, ...)", desc: "Aritmetik ortalama" },
         FuncHint { name: "AVERAGEIF", sig: "AVERAGEIF(aralık, ölçüt, [ort])", desc: "Koşullu ortalama" },
         FuncHint { name: "AVERAGEIFS", sig: "AVERAGEIFS(ort, ölçüt_ar1, ölçüt1, ...)", desc: "Çok koşullu ortalama" },

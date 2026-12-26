@@ -260,7 +260,14 @@ try {
   assert(p7Text.includes('9052'), 'REGEXEXTRACT should evaluate to 9052')
   assert(p7Text.includes('46022'), 'TODAY() should evaluate to synced serial 46022')
 
-  // 14. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
+  // 14. Phase 8: Data Tools UI controls present (Filtre, Doğrula, Pivot) + SUBTOTAL evaluation
+  const p8Check = withBytes('=SUBTOTAL(9,B1:B3)', (ptr, len) => e.sheet_paste_tsv(handle, ptr, len) >>> 0)
+  assert.equal(p8Check, 1, 'SUBTOTAL paste failed')
+  const hP8 = step(0, 0, 0, 0)
+  const p8Text = readText(handle, hP8)
+  assert(p8Text.includes('Filtre') && p8Text.includes('Doğrula') && p8Text.includes('Pivot'), 'Phase 8 ribbon buttons missing')
+
+  // 15. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
   for (let i = 0; i < 600; i++) {
     step(EV.key, 0, 63277, 0) // HOST_KEY_PAGE_DOWN (~20 rows per press => row 12,000+)
   }

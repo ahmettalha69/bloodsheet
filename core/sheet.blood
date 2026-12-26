@@ -20,6 +20,9 @@ pub struct Sheet {
     pub col_widths: std.SecureMap<u32, f32>
     pub merges: Vec<CellRange>
     pub cond_rules: Vec<CondFormatRule>
+    pub filters: Vec<ColumnFilter>
+    pub hidden_rows: std.SecureMap<u32, bool>
+    pub validations: Vec<ValidationRule>
     pub freeze_rows: u32 = 0u32
     pub freeze_cols: u32 = 0u32
     pub max_row: u32 = 0u32
@@ -59,6 +62,7 @@ pub struct Workbook {
     pub graph: DepGraph
     pub styles: StyleTable
     pub named_ranges: std.SecureMap<str, NamedTarget>
+    pub last_pivot: Option<PivotSpec> = .None
     pub today_serial: f64 = 46022.0
     pub now_serial: f64 = 46022.5
     pub undo_stack: Vec<UndoEntry>
@@ -74,6 +78,9 @@ pub fn Sheet.new(name: str, salt: u64) -> Sheet {
         col_widths: std.SecureMap.with_key<u32, f32>(make_sip_key(salt ^ 0x55aa_1234u64)),
         merges: [],
         cond_rules: [],
+        filters: [],
+        hidden_rows: std.SecureMap.with_key<u32, bool>(make_sip_key(salt ^ 0x77ee_5511u64)),
+        validations: [],
         freeze_rows: 0u32,
         freeze_cols: 0u32,
         max_row: 0u32,
@@ -1815,19 +1822,23 @@ pub fn Workbook.selection_stats(wb: Workbook, sheet_idx: u64, range: CellRange) 
 pub fn Workbook.copy_tsv(wb: Workbook, sheet_idx: u64, range: CellRange) -> str {
     let norm = range.normalized()
     let out = std.bytes.Bytes.new()
+    let emitted_row = false
     let r = norm.start.row
     while r <= norm.end.row {
-        if r > norm.start.row {
-            out.push_byte(10u8)
-        }
-        let c = norm.start.col
-        while c <= norm.end.col {
-            if c > norm.start.col {
-                out.push_byte(9u8)
+        if !wb.is_row_hidden(sheet_idx, r) {
+            if emitted_row {
+                out.push_byte(10u8)
             }
-            let val = wb.get_display(sheet_idx, CellCoord { row: r, col: c })
-            out.push_str(val)
-            c += 1u32
+            let c = norm.start.col
+            while c <= norm.end.col {
+                if c > norm.start.col {
+                    out.push_byte(9u8)
+                }
+                let val = wb.get_display(sheet_idx, CellCoord { row: r, col: c })
+                out.push_str(val)
+                c += 1u32
+            }
+            emitted_row = true
         }
         r += 1u32
     }
@@ -1974,6 +1985,12 @@ pub fn Workbook.with_sample_data() -> Workbook {
     let _ = wb.define_name("Tutarlar", 0u64, CellRange { start: CellCoord.new(1u32, 4u32), end: CellCoord.new(5u32, 4u32) })
     let _ = wb.define_name("Urunler", 0u64, CellRange { start: CellCoord.new(1u32, 0u32), end: CellCoord.new(5u32, 0u32) })
     let _ = wb.define_name("Sehirler", 0u64, CellRange { start: CellCoord.new(1u32, 1u32), end: CellCoord.new(5u32, 1u32) })
+
+    // Phase 8 default dropdown validation on Şehir (B2:B6)
+    wb.add_validation(0u64, ValidationRule {
+        range: CellRange { start: CellCoord.new(1u32, 1u32), end: CellCoord.new(5u32, 1u32) },
+        kind: .List { items: ["İstanbul", "Ankara", "İzmir", "Bursa", "Antalya", "Adana"] },
+    })
 
     wb.undo_stack.clear()
     wb.redo_stack.clear()

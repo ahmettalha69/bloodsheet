@@ -35,7 +35,7 @@ pub fn step_surface(
     if kind == ui.engine.EV_RESIZE && a > 0i32 && b > 0i32 {
         let vw = a.to_f32() / 16.0
         let vh = b.to_f32() / 16.0
-        let (vr, vc) = calc_visible_dims(vw, vh, s.model.find_open)
+        let (vr, vc) = calc_visible_dims(vw, vh, s.model.has_secondary_bar())
         s.model.vis_rows = vr
         s.model.vis_cols = vc
         s.model.viewport_w = vw

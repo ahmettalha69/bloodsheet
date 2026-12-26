@@ -279,6 +279,10 @@ priv fn draw_context_menu(s: AppModel, menu: ContextMenu, pal: Palette, mut v: u
 
                 ctx_menu_row(mut v, "m-sasc", "Sütunu Sırala (A-Z)", "", item_st, lbl_st, kbd_st, .SortCol { ascending: true })
                 ctx_menu_row(mut v, "m-sdesc", "Sütunu Sırala (Z-A)", "", item_st, lbl_st, kbd_st, .SortCol { ascending: false })
+                ctx_menu_row(mut v, "m-flt", "Sütunu Filtrele", "", item_st, lbl_st, kbd_st, .OpenFilterBar)
+                ctx_menu_row(mut v, "m-dedup", "Yinelenenleri Kaldır", "", item_st, lbl_st, kbd_st, .RemoveDuplicates)
+                ctx_menu_row(mut v, "m-ttc", "Metni Sütunlara Böl", "", item_st, lbl_st, kbd_st, .TextToColumns)
+                ctx_menu_row(mut v, "m-piv", "Pivot Özet Tablo", "", item_st, lbl_st, kbd_st, .OpenPivotBar)
             }
         }
     }
@@ -459,12 +463,54 @@ priv fn draw_formula_autocomplete(
     }
 }
 
+priv fn draw_validation_dropdown(
+    items: [str],
+    pal: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let card_st = v.style(ui.Style {
+        overlay: true,
+        bg: .Some(pal.toolbar_bg),
+        border_w: 1.0,
+        border: .Some(pal.accent),
+        radius: 8.0,
+        pad: ui.Insets.all(6.0),
+        shadow_blur: 18.0,
+        shadow_dy: 6.0,
+        shadow_alpha: 0.45,
+        clip_children: true,
+    })
+    let row_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.btn_hover),
+        pressed_bg: .Some(pal.btn_pressed),
+        radius: 5.0,
+        pad: ui.Insets.xy(10.0, 4.0),
+    })
+    let lbl_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+    let top_y = TOOLBAR_H + FORMAT_BAR_H + FORMULA_H + 2.0
+    let pos_pad = ui.Insets { left: 112.0, top: top_y, right: 0.0, bottom: 0.0, specified: true }
+    v.col("vd-layer", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
+        v.col("vd-card", ui.Box { w: .Fixed(220.0), h: .Hug, gap: 2.0, style: card_st }) { mut v =>
+            let i: u64 = 0u64
+            while i < items.len() && i < 10u64 {
+                let val = items[i].clone()
+                v.row("vd_${i}", ui.Box { w: .Fill, h: .Fixed(26.0), align: .Center, style: row_st }) { mut v =>
+                    v.on_click(.PickValOption { val: val.clone() })
+                    v.text("t", val, lbl_st)
+                }
+                i += 1u64
+            }
+        }
+    }
+}
+
 pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
     register_shortcuts(mut v)
 
     let vw = v.width()
     let vh = v.height()
-    let (vis_rows, _vis_cols) = calc_visible_dims(vw, vh, s.find_open || s.name_bar_open)
+    let (vis_rows, _vis_cols) = calc_visible_dims(vw, vh, s.has_secondary_bar())
     let pal = palette(s.dark_theme)
     let sel_range = s.selection_range()
     let ref_highlights = collect_formula_ref_highlights(s)
@@ -720,17 +766,30 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 tool_btn(mut v, "f-mrg", "Birleştir", fmt_btn_st, .ToggleMerge)
                 tool_btn(mut v, "f-cf", "Koşullu", fmt_btn_st, .CycleCondFormat)
                 tool_btn(mut v, "f-name", "Ad Ver", if s.name_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenNameRange)
+                let flt_cnt = s.wb.active_filter_count(sh_idx)
+                let flt_lbl = if flt_cnt > 0u64 { "Filtre (${flt_cnt})" } else { "Filtre" }
+                tool_btn(mut v, "f-flt", flt_lbl, if s.filter_bar_open || flt_cnt > 0u64 { fmt_on_st } else { fmt_btn_st }, .OpenFilterBar)
+                tool_btn(mut v, "f-val", "Doğrula", if s.val_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenValidationBar)
+                tool_btn(mut v, "f-piv", "Pivot", if s.pivot_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenPivotBar)
                 tool_btn(mut v, "f-clr", "Biçim ×", fmt_btn_st, .ClearStyles)
             }
 
             // 2. Formula Bar
+            let active_val_rule = s.wb.validation_for(sh_idx, s.active)
+            let has_list_dropdown = match active_val_rule {
+                .Some(r) => r.kind is .List { .. },
+                .None => false,
+            }
             v.row("formula-bar", ui.Box { w: .Fill, h: .Fixed(FORMULA_H), gap: 8.0, align: .Center, style: formula_bar_st }) { mut v =>
                 let sel_label = find_selection_named_label(s, sel_range) ?? core.format_range(sel_range)
                 v.text_box("cell-ref", sel_label, .Fixed(92.0), .Fixed(26.0), ref_box_st)
+                if has_list_dropdown {
+                    tool_btn(mut v, "val-dd-btn", "Liste ▾", if s.val_dropdown_open { accent_btn_st } else { btn_st }, .ToggleValDropdown)
+                }
                 v.text("fx", "fx", fx_st)
                 v.text_field(
                     "formula-input",
-                    "Formül veya değer (ör. =SUMIFS(...) · =Tutarlar)",
+                    "Formül veya değer (ör. =SUMIFS(...) · =SUBTOTAL(9,E2:E6))",
                     s.formula_field,
                     ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: field_st },
                     |move ch| .FormulaChange { change: move ch },
@@ -742,7 +801,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
             // 2a. Optional Named Range Definition Bar (Phase 7)
             if s.name_bar_open {
                 let rng_lbl = core.format_range(sel_range)
-                v.row("name-bar", ui.Box { w: .Fill, h: .Fixed(NAME_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+                v.row("name-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
                     v.text("nlbl", "Aralık Adı (${rng_lbl}):", muted_st)
                     v.text_field(
                         "name-range-input",
@@ -755,6 +814,73 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     tool_btn(mut v, "n-no", "Kapat", btn_st, .CloseNameRange)
                     v.space()
                     v.text("n-tip", "Formüllerde doğrudan ad ile kullanın: =SUM(Tutarlar)", muted_st)
+                }
+            }
+
+            // 2c. Optional AutoFilter Bar (Phase 8)
+            if s.filter_bar_open {
+                let fcol = s.active.col
+                let col_hdr = s.wb.get_display(sh_idx, core.CellCoord.new(0u32, fcol)).trim()
+                let col_tag = if col_hdr.is_empty() { core.col_to_letters(fcol) } else { "${core.col_to_letters(fcol)}: ${col_hdr}" }
+                let chips = s.wb.distinct_col_values(sh_idx, fcol, 5u64)
+                v.row("filter-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+                    v.text("fl-lbl", "Filtre [${col_tag}]:", muted_st)
+                    v.text_field(
+                        "filter-input",
+                        "Örn: >=25000, =Yüksek, İst",
+                        s.filter_field,
+                        ui.FieldSpec { w: .Fixed(185.0), h: .Fixed(26.0), style: find_field_st },
+                        |move ch| .FilterChange { change: move ch },
+                    )
+                    tool_btn(mut v, "fl-ok", "Uygula", accent_btn_st, .ApplyFilterExpr)
+                    let ci: u64 = 0u64
+                    while ci < chips.len() {
+                        let ch_val = chips[ci].clone()
+                        tool_btn(mut v, "fl-ch-${ci}", ch_val.clone(), btn_st, .ApplyQuickFilter { val: ch_val })
+                        ci += 1u64
+                    }
+                    v.space()
+                    tool_btn(mut v, "fl-clr", "Temizle", btn_st, .ClearAllFilters)
+                    tool_btn(mut v, "fl-no", "Kapat", btn_st, .CloseFilterBar)
+                }
+            }
+
+            // 2d. Optional Data Validation Bar (Phase 8)
+            if s.val_bar_open {
+                let rng_lbl = core.format_range(sel_range)
+                v.row("val-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+                    v.text("vl-lbl", "Doğrulama (${rng_lbl}):", muted_st)
+                    v.text_field(
+                        "val-input",
+                        "Liste (A, B, C) veya aralık (0..100000)",
+                        s.val_field,
+                        ui.FieldSpec { w: .Fixed(260.0), h: .Fixed(26.0), style: find_field_st },
+                        |move ch| .ValidationChange { change: move ch },
+                    )
+                    tool_btn(mut v, "vl-ok", "Kaydet", accent_btn_st, .CommitValidation)
+                    tool_btn(mut v, "vl-clr", "Kuralı Sil", btn_st, .ClearValidation)
+                    v.space()
+                    tool_btn(mut v, "vl-no", "Kapat", btn_st, .CloseValidationBar)
+                }
+            }
+
+            // 2e. Optional Pivot Table & Data Tools Bar (Phase 8)
+            if s.pivot_bar_open {
+                let r_hdr = s.wb.get_display(sh_idx, core.CellCoord.new(0u32, s.pivot_row_col)).trim()
+                let r_lbl = if r_hdr.is_empty() { core.col_to_letters(s.pivot_row_col) } else { r_hdr }
+                let v_hdr = s.wb.get_display(sh_idx, core.CellCoord.new(0u32, s.pivot_val_col)).trim()
+                let v_lbl = if v_hdr.is_empty() { core.col_to_letters(s.pivot_val_col) } else { v_hdr }
+                v.row("pivot-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+                    v.text("pv-lbl", "Özet Tablo (Pivot):", muted_st)
+                    tool_btn(mut v, "pv-row", "Satır: ${r_lbl}", btn_st, .CyclePivotRowCol)
+                    tool_btn(mut v, "pv-val", "Değer: ${v_lbl}", btn_st, .CyclePivotValCol)
+                    tool_btn(mut v, "pv-agg", "İşlem: ${s.pivot_agg.label()}", btn_st, .CyclePivotAgg)
+                    tool_btn(mut v, "pv-run", "Pivot Oluştur", accent_btn_st, .RunPivot)
+                    v.spacer("pv-sp", .Fixed(8.0), .Fixed(1.0))
+                    tool_btn(mut v, "pv-dedup", "Yinelenen ×", btn_st, .RemoveDuplicates)
+                    tool_btn(mut v, "pv-ttc", "Sütunlara Böl", btn_st, .TextToColumns)
+                    v.space()
+                    tool_btn(mut v, "pv-no", "Kapat", btn_st, .ClosePivotBar)
                 }
             }
 
@@ -798,11 +924,13 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     while vc_ix < vis_cols_list.len() {
                         let col = vis_cols_list[vc_ix]
                         let col_w = s.wb.get_col_width(sh_idx, col)
-                        let is_col_active = col >= sel_range.start.col && col <= sel_range.end.col
+                        let has_flt = s.wb.has_col_filter(sh_idx, col)
+                        let is_col_active = has_flt || (col >= sel_range.start.col && col <= sel_range.end.col)
                         let st = if is_col_active { hdr_active_st } else { hdr_st }
+                        let col_txt = if has_flt { "${core.col_to_letters(col)} ▾" } else { core.col_to_letters(col) }
                         v.col_ix(vc_ix, ui.Box { w: .Fixed(col_w), h: .Fixed(HEADER_H), style: st }) { mut v =>
                             v.on_click(.SelectCell { row: s.scroll_row, col })
-                            v.text("ch", core.col_to_letters(col), st)
+                            v.text("ch", col_txt, st)
                         }
                         if freeze_c > 0u32 && vc_ix + 1u64 == freeze_c.to_u64() {
                             v.rect("fcol-hdr", ui.Box { w: .Fixed(2.0), h: .Fixed(HEADER_H), style: freeze_sep_st })
@@ -1013,6 +1141,13 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     v.text("stats", "Adet: ${stats.count} · Toplam: ${sum_s} · Ort: ${avg_s}", stat_st)
                 } else {
                     v.text("stats", "Adet: ${stats.count} · Satır ${s.scroll_row + 1u32}", muted_st)
+                }
+            }
+        }
+        if s.val_dropdown_open && s.context_menu is .None && s.sheet_menu is .None {
+            if s.wb.validation_for(sh_idx, s.active) is .Some(vr) {
+                if vr.kind is .List { items } {
+                    draw_validation_dropdown(items.view_of(), pal, mut v)
                 }
             }
         }

@@ -11,6 +11,11 @@ pub fn commit_formula_if_dirty(mut s: AppModel) {
         return
     }
     let text = s.formula_field.value.clone()
+    if s.wb.validate_input(s.wb.active_sheet, s.active, text) is .Some(err_msg) {
+        s.status_msg = "Doğrulama: ${err_msg}"
+        sync_formula_from_active(mut s)
+        return
+    }
     s.wb.set_cell(s.wb.active_sheet, s.active, text)
     s.formula_dirty = false
     let ref_str = core.format_a1(s.active)
@@ -56,6 +61,7 @@ pub fn ensure_active_visible(mut s: AppModel) {
 pub fn move_active(mut s: AppModel, next_row: u32, next_col: u32, extend: bool) {
     s.context_menu = .None
     s.sheet_menu = .None
+    s.val_dropdown_open = false
     commit_formula_if_dirty(mut s)
     let r = if next_row >= core.MAX_ROWS { core.MAX_ROWS - 1u32 } else { next_row }
     let c = if next_col >= core.MAX_COLS { core.MAX_COLS - 1u32 } else { next_col }
@@ -211,6 +217,40 @@ pub fn name_range_input_id() -> ui.Id {
     ui.Id.root().child("app-stack").child("root").child("name-bar").child("name-range-input")
 }
 
+pub fn filter_input_id() -> ui.Id {
+    ui.Id.root().child("app-stack").child("root").child("filter-bar").child("filter-input")
+}
+
+pub fn val_input_id() -> ui.Id {
+    ui.Id.root().child("app-stack").child("root").child("val-bar").child("val-input")
+}
+
+priv fn close_all_secondary_bars(mut s: AppModel) {
+    s.find_open = false
+    s.name_bar_open = false
+    s.filter_bar_open = false
+    s.val_bar_open = false
+    s.pivot_bar_open = false
+    s.val_dropdown_open = false
+}
+
+priv fn update_vis_after_bars(mut s: AppModel) {
+    let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, s.has_secondary_bar())
+    s.vis_rows = vr
+    s.vis_cols = vc
+}
+
+priv fn table_range_for_action(s: AppModel) -> core.CellRange {
+    let sel = s.selection_range()
+    if sel.start != sel.end {
+        return sel
+    }
+    let (mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+    let end_r = if mr > 0u32 { mr - 1u32 } else { 0u32 }
+    let end_c = if mc > 0u32 { mc - 1u32 } else { 0u32 }
+    core.CellRange { start: core.CellCoord.new(0u32, 0u32), end: core.CellCoord.new(end_r, end_c) }
+}
+
 pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
         .SelectCell { row, col } => {
@@ -266,18 +306,15 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .OpenNameRange => {
             s.context_menu = .None
             s.sheet_menu = .None
+            close_all_secondary_bars(mut s)
             s.name_bar_open = true
             s.name_range_field.set("")
-            let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, s.find_open || s.name_bar_open)
-            s.vis_rows = vr
-            s.vis_cols = vc
+            update_vis_after_bars(mut s)
             cmds.focus(name_range_input_id())
         }
         .CloseNameRange => {
             s.name_bar_open = false
-            let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, s.find_open)
-            s.vis_rows = vr
-            s.vis_cols = vc
+            update_vis_after_bars(mut s)
             cmds.focus(ui.Id.none())
         }
         .NameRangeChange { change } => {
@@ -290,25 +327,244 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 let rlbl = core.format_range(range)
                 s.status_msg = "Ad tanımlandı: ${nm} (${rlbl})"
                 s.name_bar_open = false
-                let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, s.find_open)
-                s.vis_rows = vr
-                s.vis_cols = vc
+                update_vis_after_bars(mut s)
             } else {
                 s.status_msg = "Geçersiz aralık adı (A1 formatı kullanılamaz)"
             }
             cmds.focus(ui.Id.none())
         }
+        .OpenFilterBar => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            close_all_secondary_bars(mut s)
+            s.filter_bar_open = true
+            s.filter_field.set("")
+            update_vis_after_bars(mut s)
+            cmds.focus(filter_input_id())
+        }
+        .CloseFilterBar => {
+            s.filter_bar_open = false
+            update_vis_after_bars(mut s)
+            cmds.focus(ui.Id.none())
+        }
+        .FilterChange { change } => {
+            let _ = s.filter_field.apply_change(change)
+        }
+        .ApplyFilterExpr => {
+            let raw = s.filter_field.value.trim()
+            let sh = s.wb.active_sheet
+            let col = s.active.col
+            let col_lbl = core.col_to_letters(col)
+            if raw.is_empty() {
+                s.wb.clear_col_filter(sh, col)
+                s.status_msg = "${col_lbl} sütunu filtresi temizlendi"
+            } else if core.parse_filter_expr(raw) is .Some(kind) {
+                s.wb.set_col_filter(sh, col, move kind)
+                let hid = s.wb.hidden_row_count(sh)
+                s.status_msg = "${col_lbl} filtrelendi (${hid} satır gizli)"
+            }
+            cmds.focus(ui.Id.none())
+        }
+        .ApplyQuickFilter { val } => {
+            let sh = s.wb.active_sheet
+            let col = s.active.col
+            let col_lbl = core.col_to_letters(col)
+            s.wb.set_col_filter(sh, col, .Equals { val: val.clone() })
+            s.filter_field.set("=${val}")
+            let hid = s.wb.hidden_row_count(sh)
+            s.status_msg = "${col_lbl} = ${val} (${hid} satır gizli)"
+        }
+        .ClearColFilter => {
+            let sh = s.wb.active_sheet
+            let col = s.active.col
+            s.wb.clear_col_filter(sh, col)
+            s.filter_field.set("")
+            s.status_msg = "${core.col_to_letters(col)} filtresi temizlendi"
+        }
+        .ClearAllFilters => {
+            s.wb.clear_all_filters(s.wb.active_sheet)
+            s.filter_field.set("")
+            s.status_msg = "Tüm filtreler temizlendi"
+        }
+        .OpenValidationBar => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            close_all_secondary_bars(mut s)
+            s.val_bar_open = true
+            s.val_field.set("")
+            update_vis_after_bars(mut s)
+            cmds.focus(val_input_id())
+        }
+        .CloseValidationBar => {
+            s.val_bar_open = false
+            update_vis_after_bars(mut s)
+            cmds.focus(ui.Id.none())
+        }
+        .ValidationChange { change } => {
+            let _ = s.val_field.apply_change(change)
+        }
+        .CommitValidation => {
+            let raw = s.val_field.value.trim()
+            let range = s.selection_range()
+            if core.parse_validation_spec(raw) is .Some(kind) {
+                s.wb.add_validation(s.wb.active_sheet, core.ValidationRule { range, kind: move kind })
+                s.status_msg = "Veri doğrulama eklendi (${core.format_range(range)})"
+                s.val_bar_open = false
+                update_vis_after_bars(mut s)
+            } else {
+                s.status_msg = "Geçersiz doğrulama kuralı (ör: A, B, C veya 0..100)"
+            }
+            cmds.focus(ui.Id.none())
+        }
+        .ClearValidation => {
+            let range = s.selection_range()
+            s.wb.clear_validations_in(s.wb.active_sheet, range)
+            s.val_dropdown_open = false
+            s.status_msg = "Veri doğrulama temizlendi"
+        }
+        .ToggleValDropdown => {
+            s.val_dropdown_open = !s.val_dropdown_open
+        }
+        .PickValOption { val } => {
+            s.val_dropdown_open = false
+            s.wb.set_cell(s.wb.active_sheet, s.active, val.clone())
+            sync_formula_from_active(mut s)
+            s.status_msg = "${core.format_a1(s.active)} = ${val}"
+        }
+        .RemoveDuplicates => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            let rng = table_range_for_action(s)
+            let removed = s.wb.remove_duplicates(s.wb.active_sheet, rng, true)
+            sync_formula_from_active(mut s)
+            s.status_msg = if removed > 0u32 { "${removed} yinelenen satır kaldırıldı" } else { "Yinelenen satır bulunamadı" }
+        }
+        .TextToColumns => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            let rng = s.selection_range()
+            let n = s.wb.text_to_columns(s.wb.active_sheet, rng, "")
+            sync_formula_from_active(mut s)
+            s.status_msg = if n > 0u32 { "${n} satır sütunlara bölündü" } else { "Bölünecek ayırıcı bulunamadı" }
+        }
+        .OpenPivotBar => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            close_all_secondary_bars(mut s)
+            s.pivot_bar_open = true
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            if mc > 0u32 {
+                if s.pivot_row_col >= mc { s.pivot_row_col = 0u32 }
+                if s.pivot_val_col >= mc { s.pivot_val_col = mc - 1u32 }
+            }
+            update_vis_after_bars(mut s)
+        }
+        .ClosePivotBar => {
+            s.pivot_bar_open = false
+            update_vis_after_bars(mut s)
+        }
+        .CyclePivotRowCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.pivot_row_col = (s.pivot_row_col + 1u32) % lim
+        }
+        .CyclePivotValCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.pivot_val_col = (s.pivot_val_col + 1u32) % lim
+        }
+        .CyclePivotAgg => {
+            s.pivot_agg = match s.pivot_agg {
+                .Sum => .Count,
+                .Count => .Average,
+                .Average => .Max,
+                .Max => .Min,
+                .Min => .Sum,
+            }
+        }
+        .RunPivot => {
+            commit_formula_if_dirty(mut s)
+            let sh = s.wb.active_sheet
+            let sel = s.selection_range()
+            let src_rng = if sel.start != sel.end {
+                sel
+            } else {
+                // Default to contiguous top data block before first blank row
+                let (mr, mc) = s.wb.sheet_bounds(sh)
+                let end_c = if mc > 0u32 { mc - 1u32 } else { 0u32 }
+                let end_r: u32 = 0u32
+                let r: u32 = 1u32
+                while r < mr {
+                    let row_has_val = false
+                    let c: u32 = 0u32
+                    while c <= end_c {
+                        if !s.wb.get_raw(sh, core.CellCoord.new(r, c)).is_empty() {
+                            row_has_val = true
+                            break
+                        }
+                        c += 1u32
+                    }
+                    if !row_has_val {
+                        break
+                    }
+                    end_r = r
+                    r += 1u32
+                }
+                core.CellRange { start: core.CellCoord.new(0u32, 0u32), end: core.CellCoord.new(end_r, end_c) }
+            }
+            let p_idx = s.wb.create_pivot_sheet(core.PivotSpec {
+                src_sheet: sh,
+                src_range: src_rng,
+                row_col: s.pivot_row_col,
+                col_col: .None,
+                val_col: s.pivot_val_col,
+                agg: s.pivot_agg,
+                target_name: "Özet Tablo",
+            })
+            s.wb.select_sheet(p_idx)
+            s.active = core.CellCoord.new(0u32, 0u32)
+            s.anchor = s.active
+            s.scroll_row = 0u32
+            s.scroll_col = 0u32
+            s.pivot_bar_open = false
+            update_vis_after_bars(mut s)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Özet Tablo oluşturuldu (${s.pivot_agg.label()})"
+        }
         .CommitFormula => {
-            if s.name_bar_open {
+            if s.filter_bar_open {
+                let raw = s.filter_field.value.trim()
+                let sh = s.wb.active_sheet
+                let col = s.active.col
+                if raw.is_empty() {
+                    s.wb.clear_col_filter(sh, col)
+                    s.status_msg = "${core.col_to_letters(col)} filtresi temizlendi"
+                } else if core.parse_filter_expr(raw) is .Some(kind) {
+                    s.wb.set_col_filter(sh, col, move kind)
+                    let hid = s.wb.hidden_row_count(sh)
+                    s.status_msg = "${core.col_to_letters(col)} filtrelendi (${hid} satır gizli)"
+                }
+                cmds.focus(ui.Id.none())
+            } else if s.val_bar_open {
+                let raw = s.val_field.value.trim()
+                let range = s.selection_range()
+                if core.parse_validation_spec(raw) is .Some(kind) {
+                    s.wb.add_validation(s.wb.active_sheet, core.ValidationRule { range, kind: move kind })
+                    s.status_msg = "Veri doğrulama eklendi"
+                    s.val_bar_open = false
+                    update_vis_after_bars(mut s)
+                } else {
+                    s.status_msg = "Geçersiz doğrulama kuralı"
+                }
+                cmds.focus(ui.Id.none())
+            } else if s.name_bar_open {
                 let nm = s.name_range_field.value.trim()
                 let range = s.selection_range()
                 if s.wb.define_name(nm, s.wb.active_sheet, range) {
                     let rlbl = core.format_range(range)
                     s.status_msg = "Ad tanımlandı: ${nm} (${rlbl})"
                     s.name_bar_open = false
-                    let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, s.find_open)
-                    s.vis_rows = vr
-                    s.vis_cols = vc
+                    update_vis_after_bars(mut s)
                 } else {
                     s.status_msg = "Geçersiz aralık adı"
                 }
@@ -325,29 +581,35 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 jump_to_current_match(mut s)
             } else {
                 let text = s.formula_field.value.clone()
-                s.wb.set_cell(s.wb.active_sheet, s.active, text)
-                s.formula_dirty = false
-                let nr = clamp_u32_delta(s.active.row, 1i32, core.MAX_ROWS)
-                s.active = core.CellCoord.new(nr, s.active.col)
-                s.anchor = s.active
-                ensure_active_visible(mut s)
-                sync_formula_from_active(mut s)
-                if s.find_open {
-                    refresh_find_matches(mut s)
+                if s.wb.validate_input(s.wb.active_sheet, s.active, text) is .Some(err_msg) {
+                    s.status_msg = "Doğrulama: ${err_msg}"
+                    sync_formula_from_active(mut s)
+                    cmds.focus(ui.Id.none())
+                } else {
+                    s.wb.set_cell(s.wb.active_sheet, s.active, text)
+                    s.formula_dirty = false
+                    let nr = clamp_u32_delta(s.active.row, 1i32, core.MAX_ROWS)
+                    s.active = core.CellCoord.new(nr, s.active.col)
+                    s.anchor = s.active
+                    ensure_active_visible(mut s)
+                    sync_formula_from_active(mut s)
+                    if s.find_open {
+                        refresh_find_matches(mut s)
+                    }
+                    s.status_msg = "Hücre kaydedildi"
+                    cmds.focus(ui.Id.none())
                 }
-                s.status_msg = "Hücre kaydedildi"
-                cmds.focus(ui.Id.none())
             }
         }
         .CancelFormula => {
-            if s.context_menu is .Some(_) || s.sheet_menu is .Some(_) {
+            if s.context_menu is .Some(_) || s.sheet_menu is .Some(_) || s.val_dropdown_open {
                 s.context_menu = .None
                 s.sheet_menu = .None
-            } else if s.name_bar_open {
-                s.name_bar_open = false
-                let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, s.find_open)
-                s.vis_rows = vr
-                s.vis_cols = vc
+                s.val_dropdown_open = false
+            } else if s.has_secondary_bar() {
+                close_all_secondary_bars(mut s)
+                s.find_matches.clear()
+                update_vis_after_bars(mut s)
                 cmds.focus(ui.Id.none())
             } else if s.renaming_sheet is .Some(_) {
                 s.renaming_sheet = .None
@@ -570,19 +832,16 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .OpenFind => {
             s.context_menu = .None
             s.sheet_menu = .None
+            close_all_secondary_bars(mut s)
             s.find_open = true
-            let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, true)
-            s.vis_rows = vr
-            s.vis_cols = vc
+            update_vis_after_bars(mut s)
             refresh_find_matches(mut s)
             cmds.focus(find_input_id())
         }
         .CloseFind => {
             s.find_open = false
             s.find_matches.clear()
-            let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, false)
-            s.vis_rows = vr
-            s.vis_cols = vc
+            update_vis_after_bars(mut s)
             cmds.focus(ui.Id.none())
         }
         .FindChange { change } => {
