@@ -1,0 +1,300 @@
+namespace core
+
+/// Returns true if `y` is a proleptic Gregorian leap year.
+pub fn is_leap_year(y: i64) -> bool {
+    (y % 4i64 == 0i64 && y % 100i64 != 0i64) || (y % 400i64 == 0i64)
+}
+
+/// Returns the number of days in month `m` (1..=12) of year `y`.
+pub fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        1i64 | 3i64 | 5i64 | 7i64 | 8i64 | 10i64 | 12i64 => 31i64,
+        4i64 | 6i64 | 9i64 | 11i64 => 30i64,
+        2i64 => if is_leap_year(y) { 29i64 } else { 28i64 },
+        _ => 30i64,
+    }
+}
+
+/// Converts a civil date `(y, m, d)` (allowing out-of-range `m` and `d` like Excel's `DATE`)
+/// into an Excel serial date (days since 1899-12-30; 1970-01-01 == 25569).
+pub fn ymd_to_serial(raw_y: i64, raw_m: i64, raw_d: i64) -> f64 fails { CellError } {
+    let y0 = if raw_y >= 0i64 && raw_y < 1900i64 { raw_y + 1900i64 } else { raw_y }
+    if y0 < 1900i64 || y0 > 9999i64 {
+        fail .Num
+    }
+    // Normalize month overflow/underflow into (y, m in 1..=12)
+    let total_m = (y0 * 12i64) + (raw_m - 1i64)
+    let y = if total_m >= 0i64 { total_m / 12i64 } else { (total_m - 11i64) / 12i64 }
+    let m = (total_m - y * 12i64) + 1i64
+    if y < 1900i64 || y > 9999i64 {
+        fail .Num
+    }
+    // Howard Hinnant's days_from_civil for (y, m, 1), then add (raw_d - 1)
+    let adj_y = if m <= 2i64 { y - 1i64 } else { y }
+    let era = if adj_y >= 0i64 { adj_y / 400i64 } else { (adj_y - 399i64) / 400i64 }
+    let yoe = adj_y - era * 400i64
+    let mp = if m > 2i64 { m - 3i64 } else { m + 9i64 }
+    let doy = (153i64 * mp + 2i64) / 5i64
+    let doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    let unix_days_first = era * 146097i64 + doe - 719468i64
+    let serial = unix_days_first + 25569i64 + (raw_d - 1i64)
+    if serial < 1i64 || serial > 2_958_465i64 {
+        fail .Num
+    }
+    serial.to_f64()
+}
+
+/// Converts an Excel serial date (`>= 1`) into `(year, month, day)`.
+pub fn serial_to_ymd(serial: f64) -> (i64, i64, i64) fails { CellError } {
+    if !std.f64.is_finite(serial) || serial < 1.0 || serial > 2_958_465.0 {
+        fail .Num
+    }
+    let days_i = std.f64.floor(serial).to_i64()
+    let z = (days_i - 25569i64) + 719468i64
+    let era: i64 = (if z >= 0i64 { z } else { z - 146096i64 }) / 146097i64
+    let doe: u64 = (z - era * 146097i64).to_u64()
+    let yoe: u64 = (doe - doe / 1460u64 + doe / 36524u64 - doe / 146096u64) / 365u64
+    let y_base: i64 = yoe.to_i64() + era * 400i64
+    let doy: u64 = doe - (365u64 * yoe + yoe / 4u64 - yoe / 100u64)
+    let mp: u64 = (5u64 * doy + 2u64) / 153u64
+    let d: i64 = (doy - (153u64 * mp + 2u64) / 5u64 + 1u64).to_i64()
+    let m: i64 = (if mp < 10u64 { mp + 3u64 } else { mp - 9u64 }).to_i64()
+    let y: i64 = if m <= 2i64 { y_base + 1i64 } else { y_base }
+    (y, m, d)
+}
+
+/// Returns day-of-week index where Sunday = 0, Monday = 1, ..., Saturday = 6.
+priv fn serial_dow_sun0(serial: f64) -> i64 fails { CellError } {
+    if !std.f64.is_finite(serial) || serial < 1.0 || serial > 2_958_465.0 {
+        fail .Num
+    }
+    let days_i = std.f64.floor(serial).to_i64()
+    // 1970-01-01 (serial 25569) was Thursday (4). (25569 - 1) % 7 = 4 -> (days_i - 1) % 7 works!
+    let rem = (days_i - 1i64) % 7i64
+    if rem < 0i64 { rem + 7i64 } else { rem }
+}
+
+/// Excel `WEEKDAY(serial, return_type)`:
+/// - type 1 (default): Sun=1 .. Sat=7
+/// - type 2: Mon=1 .. Sun=7
+/// - type 3: Mon=0 .. Sun=6
+pub fn excel_weekday(serial: f64, return_type: i64) -> i64 fails { CellError } {
+    let sun0 = serial_dow_sun0(serial)?
+    match return_type {
+        1i64 => sun0 + 1i64,
+        2i64 => if sun0 == 0i64 { 7i64 } else { sun0 },
+        3i64 => if sun0 == 0i64 { 6i64 } else { sun0 - 1i64 },
+        _ => fail .Num,
+    }
+}
+
+/// Excel `EDATE(start_date, months)`: adds `months` and clamps day to end of target month.
+pub fn excel_edate(serial: f64, months: i64) -> f64 fails { CellError } {
+    let (y, m, d) = serial_to_ymd(serial)?
+    let total_m = (y * 12i64) + (m - 1i64) + months
+    let ny = if total_m >= 0i64 { total_m / 12i64 } else { (total_m - 11i64) / 12i64 }
+    let nm = (total_m - ny * 12i64) + 1i64
+    let max_d = days_in_month(ny, nm)
+    let nd = if d > max_d { max_d } else { d }
+    ymd_to_serial(ny, nm, nd)?
+}
+
+/// Excel `EOMONTH(start_date, months)`: last day of the month `months` offset from `start_date`.
+pub fn excel_eomonth(serial: f64, months: i64) -> f64 fails { CellError } {
+    let (y, m, _d) = serial_to_ymd(serial)?
+    let total_m = (y * 12i64) + (m - 1i64) + months
+    let ny = if total_m >= 0i64 { total_m / 12i64 } else { (total_m - 11i64) / 12i64 }
+    let nm = (total_m - ny * 12i64) + 1i64
+    let last_d = days_in_month(ny, nm)
+    ymd_to_serial(ny, nm, last_d)?
+}
+
+/// Excel `DATEDIF(start_date, end_date, unit)` supporting `"D"`, `"M"`, `"Y"`, `"YM"`, `"YD"`, `"MD"`.
+pub fn excel_datedif(start_s: f64, end_s: f64, unit: str) -> f64 fails { CellError } {
+    let s0 = std.f64.floor(start_s)
+    let s1 = std.f64.floor(end_s)
+    if s1 < s0 {
+        fail .Num
+    }
+    let (y1, m1, d1) = serial_to_ymd(s0)?
+    let (y2, m2, d2) = serial_to_ymd(s1)?
+    let u = ascii_upper(unit.trim())
+    if u == "D" {
+        return s1 - s0
+    }
+    let years = y2 - y1
+    if m2 < m1 || (m2 == m1 && d2 < d1) {
+        years -= 1i64
+    }
+    if u == "Y" {
+        return years.to_f64()
+    }
+    let total_months = (y2 - y1) * 12i64 + (m2 - m1)
+    if d2 < d1 {
+        total_months -= 1i64
+    }
+    if u == "M" {
+        return total_months.to_f64()
+    }
+    if u == "YM" {
+        return (total_months - years * 12i64).to_f64()
+    }
+    if u == "MD" {
+        if d2 >= d1 {
+            return (d2 - d1).to_f64()
+        }
+        let pm = if m2 == 1i64 { 12i64 } else { m2 - 1i64 }
+        let py = if m2 == 1i64 { y2 - 1i64 } else { y2 }
+        let prev_days = days_in_month(py, pm)
+        return (prev_days - d1 + d2).to_f64()
+    }
+    if u == "YD" {
+        let anniv_y = y1 + years
+        let max_d = days_in_month(anniv_y, m1)
+        let adj_d = if d1 > max_d { max_d } else { d1 }
+        let anniv = ymd_to_serial(anniv_y, m1, adj_d)?
+        return s1 - anniv
+    }
+    fail .Num
+}
+
+/// Counts weekdays (Mon..Fri) between `start_s` and `end_s` inclusive, excluding `holidays`.
+pub fn excel_networkdays(start_s: f64, end_s: f64, holidays: [f64]) -> f64 fails { CellError } {
+    if !std.f64.is_finite(start_s) || !std.f64.is_finite(end_s) {
+        fail .Num
+    }
+    let a0 = std.f64.floor(start_s).to_i64()
+    let b0 = std.f64.floor(end_s).to_i64()
+    if a0 < 1i64 || b0 < 1i64 {
+        fail .Num
+    }
+    let sign: i64 = if b0 < a0 { -1i64 } else { 1i64 }
+    let lo = if a0 <= b0 { a0 } else { b0 }
+    let hi = if a0 <= b0 { b0 } else { a0 }
+
+    let total_days = hi - lo + 1i64
+    let full_weeks = total_days / 7i64
+    let rem_days = total_days % 7i64
+    let workdays = full_weeks * 5i64
+
+    let start_dow = serial_dow_sun0(lo.to_f64())?
+    let k: i64 = 0i64
+    while k < rem_days {
+        let d = (start_dow + k) % 7i64
+        if d >= 1i64 && d <= 5i64 {
+            workdays += 1i64
+        }
+        k += 1i64
+    }
+
+    // Deduplicate and subtract weekday holidays inside [lo, hi]
+    let seen: Vec<i64> = []
+    for h in holidays {
+        if !std.f64.is_finite(h) {
+            continue
+        }
+        let hi_day = std.f64.floor(h).to_i64()
+        if hi_day >= lo && hi_day <= hi {
+            let dup = for prev in seen {
+                if prev == hi_day {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !dup {
+                seen.push(hi_day)
+                let dow = serial_dow_sun0(hi_day.to_f64())?
+                if dow >= 1i64 && dow <= 5i64 {
+                    workdays -= 1i64
+                }
+            }
+        }
+    }
+    (workdays * sign).to_f64()
+}
+
+priv fn parse_u64_digits(s: str) -> Option<i64> {
+    let t = s.trim()
+    if t.is_empty() || t.len() > 6u64 {
+        return .None
+    }
+    let acc: i64 = 0i64
+    let i: u64 = 0u64
+    while i < t.len() {
+        let b = t.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+        acc = acc * 10i64 + (b - 48u8).to_i64()
+        i += 1u64
+    }
+    .Some(acc)
+}
+
+/// Parses common date strings (`YYYY-MM-DD`, `DD.MM.YYYY`, `DD/MM/YYYY`) into an Excel serial date.
+pub fn parse_date_string(raw: str) -> Option<f64> {
+    let t = raw.trim()
+    if t.is_empty() {
+        return .None
+    }
+    // ISO YYYY-MM-DD
+    if t.contains("-") {
+        let parts = t.split("-")
+        if parts.len() == 3u64 {
+            let .Some(y) = parse_u64_digits(parts[0u64]) else { return .None }
+            let .Some(m) = parse_u64_digits(parts[1u64]) else { return .None }
+            let .Some(d) = parse_u64_digits(parts[2u64]) else { return .None }
+            if y >= 1900i64 && m >= 1i64 && m <= 12i64 && d >= 1i64 && d <= days_in_month(y, m) {
+                return match try ymd_to_serial(y, m, d) {
+                    .Ok(s) => .Some(s),
+                    .Err(_) => .None,
+                }
+            }
+        }
+    }
+    // Turkish DD.MM.YYYY
+    if t.contains(".") {
+        let parts = t.split(".")
+        if parts.len() == 3u64 {
+            let .Some(d) = parse_u64_digits(parts[0u64]) else { return .None }
+            let .Some(m) = parse_u64_digits(parts[1u64]) else { return .None }
+            let .Some(y) = parse_u64_digits(parts[2u64]) else { return .None }
+            if y >= 1900i64 && m >= 1i64 && m <= 12i64 && d >= 1i64 && d <= days_in_month(y, m) {
+                return match try ymd_to_serial(y, m, d) {
+                    .Ok(s) => .Some(s),
+                    .Err(_) => .None,
+                }
+            }
+        }
+    }
+    // Slash DD/MM/YYYY or YYYY/MM/DD
+    if t.contains("/") {
+        let parts = t.split("/")
+        if parts.len() == 3u64 {
+            let .Some(p0) = parse_u64_digits(parts[0u64]) else { return .None }
+            let .Some(p1) = parse_u64_digits(parts[1u64]) else { return .None }
+            let .Some(p2) = parse_u64_digits(parts[2u64]) else { return .None }
+            let (y, m, d) = if p0 >= 1900i64 { (p0, p1, p2) } else { (p2, p1, p0) }
+            if y >= 1900i64 && m >= 1i64 && m <= 12i64 && d >= 1i64 && d <= days_in_month(y, m) {
+                return match try ymd_to_serial(y, m, d) {
+                    .Ok(s) => .Some(s),
+                    .Err(_) => .None,
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Formats an Excel serial date as `YYYY-MM-DD`.
+pub fn format_excel_date_iso(serial: f64) -> str {
+    match try serial_to_ymd(serial) {
+        .Ok((y, m, d)) => {
+            let mm = if m < 10i64 { "0${m}" } else { "${m}" }
+            let dd = if d < 10i64 { "0${d}" } else { "${d}" }
+            "${y}-${mm}-${dd}"
+        }
+        .Err(_) => format_number(serial),
+    }
+}

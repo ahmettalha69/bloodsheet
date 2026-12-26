@@ -239,7 +239,28 @@ try {
   const hDrag = step(EV.up, 0, Math.round(420 * 16), Math.round(228 * 16))
   assert(readText(handle, hDrag).includes('B2:D4'), 'drag select should select B2:D4')
 
-  // 13. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
+  // 13. Phase 7: Formula Engine 2.0 (SUMIFS, INDEX+MATCH, REGEXEXTRACT, TODAY, Named Range, Autocomplete)
+  // Reload fresh sample via toolbar or test directly on current sheet
+  e.sheet_set_today_serial(handle, 46022.0, 46022.5)
+  step(EV.down, 0, Math.round(180 * 16), Math.round(350 * 16)) // Select an empty cell around row 8-9
+  const acOk = withBytes('=SUM', (ptr, len) => e.sheet_begin_type(handle, ptr, len) >>> 0)
+  assert.equal(acOk, 1, 'sheet_begin_type for autocomplete failed')
+  const hAc = step(0, 0, 0, 0)
+  const acText = readText(handle, hAc)
+  assert(acText.includes('SUMIFS') && acText.includes('SUMPRODUCT'), 'formula autocomplete popover should list SUMIFS & SUMPRODUCT')
+
+  // Test REGEXEXTRACT + TODAY + DATE via paste_tsv
+  const p7Count = withBytes(
+    '=REGEXEXTRACT("Kod: TR-9052","TR-([0-9]+)")\t=TODAY()\t=SUMIFS(E2:E6,F2:F6,"Yüksek")',
+    (ptr, len) => e.sheet_paste_tsv(handle, ptr, len) >>> 0
+  )
+  assert.equal(p7Count, 3, 'Phase 7 formula paste failed')
+  const hP7 = step(0, 0, 0, 0)
+  const p7Text = readText(handle, hP7)
+  assert(p7Text.includes('9052'), 'REGEXEXTRACT should evaluate to 9052')
+  assert(p7Text.includes('46022'), 'TODAY() should evaluate to synced serial 46022')
+
+  // 14. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
   for (let i = 0; i < 600; i++) {
     step(EV.key, 0, 63277, 0) // HOST_KEY_PAGE_DOWN (~20 rows per press => row 12,000+)
   }

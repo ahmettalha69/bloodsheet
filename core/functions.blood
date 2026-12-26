@@ -1,0 +1,1703 @@
+namespace core
+
+/// Normalizes English and Turkish spreadsheet function names to canonical uppercase English names.
+pub fn normalize_fn_name(name: str) -> str {
+    if name == "TOPLA" { return "SUM" }
+    if name == "AVG" || name == "ORTALAMA" { return "AVERAGE" }
+    if name == "MAK" { return "MAX" }
+    if name == "SAY" { return "COUNT" }
+    if name == "BAĞ_DEĞ_DOLU_SAY" || name == "BAG_DEG_DOLU_SAY" { return "COUNTA" }
+    if name == "EĞER" || name == "EGER" { return "IF" }
+    if name == "VE" { return "AND" }
+    if name == "VEYA" { return "OR" }
+    if name == "DEĞİL" || name == "DEGIL" { return "NOT" }
+    if name == "EĞERHATA" || name == "EGERHATA" { return "IFERROR" }
+    if name == "EĞERYOKSA" || name == "EGERYOKSA" { return "IFNA" }
+    if name == "ÇOKEĞER" || name == "COKEGER" { return "IFS" }
+    if name == "YUVARLA" { return "ROUND" }
+    if name == "MUTLAK" { return "ABS" }
+    if name == "TABANAYUVARLA" { return "FLOOR" }
+    if name == "TAVANAYUVARLA" || name == "CEILING" { return "CEIL" }
+    if name == "KAREKÖK" || name == "KAREKOK" { return "SQRT" }
+    if name == "KUVVET" { return "POWER" }
+    if name == "UZUNLUK" { return "LEN" }
+    if name == "BİRLEŞTİR" || name == "BIRLESTIR" || name == "CONCATENATE" { return "CONCAT" }
+    if name == "BÜYÜKHARF" || name == "BUYUKHARF" { return "UPPER" }
+    if name == "KÜÇÜKHARF" || name == "KUCUKHARF" { return "LOWER" }
+    if name == "KIRP" { return "TRIM" }
+    if name == "DÜŞEYARA" || name == "DUSEYARA" { return "VLOOKUP" }
+    if name == "YATAYARA" { return "HLOOKUP" }
+    if name == "ÇAPRAZARA" || name == "CAPRAZARA" { return "XLOOKUP" }
+    if name == "İNDİS" || name == "INDIS" { return "INDEX" }
+    if name == "KAÇINCI" || name == "KACINCI" { return "MATCH" }
+    if name == "ELEMAN" { return "CHOOSE" }
+
+    // Conditional aggregates
+    if name == "ETOPLA" { return "SUMIF" }
+    if name == "ÇOKETOPLA" || name == "COKETOPLA" { return "SUMIFS" }
+    if name == "EĞERSAY" || name == "EGERSAY" { return "COUNTIF" }
+    if name == "ÇOKEĞERSAY" || name == "COKEGERSAY" { return "COUNTIFS" }
+    if name == "EĞERORTALAMA" || name == "EGERORTALAMA" { return "AVERAGEIF" }
+    if name == "ÇOKEĞERORTALAMA" || name == "COKEGERORTALAMA" { return "AVERAGEIFS" }
+    if name == "ÇOKMAK" || name == "COKMAK" { return "MAXIFS" }
+    if name == "ÇOKMİN" || name == "COKMIN" { return "MINIFS" }
+
+    // Date & Time
+    if name == "TARİH" || name == "TARIH" { return "DATE" }
+    if name == "ZAMAN" { return "TIME" }
+    if name == "BUGÜN" || name == "BUGUN" { return "TODAY" }
+    if name == "ŞİMDİ" || name == "SIMDI" { return "NOW" }
+    if name == "YIL" { return "YEAR" }
+    if name == "AY" { return "MONTH" }
+    if name == "GÜN" || name == "GUN" { return "DAY" }
+    if name == "HAFTANINGÜNÜ" || name == "HAFTANINGUNU" { return "WEEKDAY" }
+    if name == "SERİTARİH" || name == "SERITARIH" { return "EDATE" }
+    if name == "SERİAY" || name == "SERIAY" { return "EOMONTH" }
+    if name == "TAMİŞGÜNÜ" || name == "TAMISGUNU" { return "NETWORKDAYS" }
+    if name == "TARİHSAYISI" || name == "TARIHSAYISI" { return "DATEVALUE" }
+
+    // Info & ref
+    if name == "EBOŞSA" || name == "EBOSSA" { return "ISBLANK" }
+    if name == "EHATALIYSA" { return "ISERROR" }
+    if name == "ESAYIYSA" { return "ISNUMBER" }
+    if name == "EMETİNSE" || name == "EMETINSE" { return "ISTEXT" }
+    if name == "SATIR" { return "ROW" }
+    if name == "SÜTUN" || name == "SUTUN" { return "COLUMN" }
+    if name == "SATIRSAY" { return "ROWS" }
+    if name == "SÜTUNSAY" || name == "SUTUNSAY" { return "COLUMNS" }
+
+    // Text
+    if name == "SOLDAN" { return "LEFT" }
+    if name == "SAĞDAN" || name == "SAGDAN" { return "RIGHT" }
+    if name == "PARÇAAL" || name == "PARCAAL" { return "MID" }
+    if name == "BUL" { return "FIND" }
+    if name == "MBUL" { return "SEARCH" }
+    if name == "YERİNEKOY" || name == "YERINEKOY" { return "SUBSTITUTE" }
+    if name == "DEĞİŞTİR" || name == "DEGISTIR" { return "REPLACE" }
+    if name == "METİNBİRLEŞTİR" || name == "METINBIRLESTIR" { return "TEXTJOIN" }
+    if name == "BÖL" || name == "BOL" { return "SPLIT" }
+    if name == "SAYIYAÇEVİR" || name == "SAYIYACEVIR" { return "VALUE" }
+    if name == "METNEÇEVİR" || name == "METNECEVIR" { return "TEXT" }
+    if name == "YİNELE" || name == "YINELE" { return "REPT" }
+    if name == "YAZIM.DÜZENİ" || name == "YAZIM.DUZENI" { return "PROPER" }
+
+    // Stats, Math & Finance
+    if name == "ORTANCA" { return "MEDIAN" }
+    if name == "ENÇOK_OLAN" || name == "MODE.SNGL" { return "MODE" }
+    if name == "STDSAPMA" || name == "STDEV.S" { return "STDEV" }
+    if name == "STDEV.P" { return "STDEVP" }
+    if name == "VAR.S" { return "VAR" }
+    if name == "VAR.P" { return "VARP" }
+    if name == "PERCENTILE.INC" { return "PERCENTILE" }
+    if name == "RANK.EQ" { return "RANK" }
+    if name == "TOPLA.ÇARPIM" || name == "TOPLA.CARPIM" { return "SUMPRODUCT" }
+    if name == "TAMSAYI" { return "INT" }
+    if name == "İŞARET" || name == "ISARET" { return "SIGN" }
+    if name == "DEVRESEL_ÖDEME" || name == "DEVRESEL_ODEME" { return "PMT" }
+    if name == "GD" { return "FV" }
+    if name == "BD" { return "PV" }
+    if name == "NBD" { return "NPV" }
+    if name == "İÇ_VERİM_ORANI" || name == "IC_VERIM_ORANI" { return "IRR" }
+
+    name.clone()
+}
+
+/// Resolves a `.Range`, `.Cell`, or `.Named` AST node into `(sheet_idx, normalized CellRange)`.
+pub fn resolve_range_arg(wb: Workbook, sheet_idx: u64, ast: FormulaAst, arg_id: u32) -> Option<(u64, CellRange)> {
+    let idx = arg_id.to_u64()
+    if idx >= ast.nodes.len() {
+        return .None
+    }
+    match ast.nodes[idx] {
+        .Range { target } => {
+            let .Some(sh) = resolve_sheet_idx(wb, sheet_idx, target.sheet) else { return .None }
+            .Some((sh, target.range.normalized()))
+        }
+        .Cell { target } => {
+            let .Some(sh) = resolve_sheet_idx(wb, sheet_idx, target.sheet) else { return .None }
+            .Some((sh, CellRange { start: target.coord, end: target.coord }))
+        }
+        .Named { name } => {
+            if wb.resolve_name(name) is .Some(nt) {
+                .Some((nt.sheet_idx, nt.range.normalized()))
+            } else {
+                .None
+            }
+        }
+        _ => .None,
+    }
+}
+
+priv fn eval_range_coords(wb: Workbook, sh_idx: u64, range: CellRange) -> Vec<CellValue> fails { CellError } {
+    let norm = range.normalized()
+    if norm.cell_count() > MAX_RANGE_CELLS {
+        fail .Ref
+    }
+    let out: Vec<CellValue> = []
+    let r = norm.start.row
+    while r <= norm.end.row {
+        let c = norm.start.col
+        while c <= norm.end.col {
+            out.push(wb.get_value(sh_idx, CellCoord { row: r, col: c }))
+            c += 1u32
+        }
+        r += 1u32
+    }
+    out
+}
+
+/// Iterative linear-time Excel wildcard matcher (`*` = any chars, `?` = single char, `~*`/`~?` escape).
+/// Operates on Unicode codepoint vectors (case-folded).
+priv fn wildcard_match_chars(pat: [u32], txt: [u32]) -> bool {
+    let pi: u64 = 0u64
+    let ti: u64 = 0u64
+    let star_pi: Option<u64> = .None
+    let star_ti: u64 = 0u64
+    let pn = pat.len()
+    let tn = txt.len()
+
+    while ti < tn {
+        if pi < pn && pat[pi] == 126u32 && pi + 1u64 < pn {
+            // '~' escape for literal next char
+            if txt[ti] == pat[pi + 1u64] {
+                pi += 2u64
+                ti += 1u64
+                continue
+            }
+        } else if pi < pn && pat[pi] == 42u32 {
+            // '*'
+            star_pi = .Some(pi)
+            star_ti = ti
+            pi += 1u64
+            continue
+        } else if pi < pn && (pat[pi] == 63u32 || pat[pi] == txt[ti]) {
+            // '?' or exact char match
+            pi += 1u64
+            ti += 1u64
+            continue
+        }
+        if star_pi is .Some(sp) {
+            pi = sp + 1u64
+            star_ti += 1u64
+            ti = star_ti
+        } else {
+            return false
+        }
+    }
+    while pi < pn && pat[pi] == 42u32 {
+        pi += 1u64
+    }
+    pi == pn
+}
+
+priv fn str_to_chars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for ch: u32 in s.chars() {
+        out.push(ch)
+    }
+    out
+}
+
+priv fn chars_slice_to_str(chars: [u32], lo: u64, hi: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = lo
+    while i < hi && i < chars.len() {
+        let ch = chars[i]
+        if ch < 128u32 {
+            out.push_byte(ch.to_u8())
+        } else if ch < 0x800u32 {
+            out.push_byte((0xc0u32 | (ch >> 6u32)).to_u8())
+            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+        } else if ch < 0x10000u32 {
+            out.push_byte((0xe0u32 | (ch >> 12u32)).to_u8())
+            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+        } else {
+            out.push_byte((0xf0u32 | (ch >> 18u32)).to_u8())
+            out.push_byte((0x80u32 | ((ch >> 12u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+        }
+        i += 1u64
+    }
+    out.to_str() ?? ""
+}
+
+priv fn has_wildcard(s: str) -> bool {
+    s.contains("*") || s.contains("?") || s.contains("~")
+}
+
+/// Evaluates an Excel criteria value against a candidate cell value (`SUMIF`, `COUNTIFS`, etc.).
+pub fn matches_criteria(val: CellValue, crit: CellValue) -> bool {
+    match crit {
+        .Error { e: ce } => match val {
+            .Error { e: ve } => ve == ce,
+            _ => false,
+        },
+        .Number { v: cn } => match val {
+            .Number { v: vn } => std.f64.abs(vn - cn) < 1e-12,
+            _ => false,
+        },
+        .Bool { b: cb } => match val {
+            .Bool { b: vb } => vb == cb,
+            _ => false,
+        },
+        .Empty => val is .Empty,
+        .Text { s } => {
+            if s.starts_with(">=") {
+                let rhs = parse_literal(s[2u64..s.len()].clone())
+                return compare_criteria_ord(val, rhs, 2i32)
+            }
+            if s.starts_with("<=") {
+                let rhs = parse_literal(s[2u64..s.len()].clone())
+                return compare_criteria_ord(val, rhs, -2i32)
+            }
+            if s.starts_with("<>") {
+                let rest = s[2u64..s.len()].clone()
+                if rest.is_empty() {
+                    return !(val is .Empty)
+                }
+                return !matches_criteria_eq(val, rest)
+            }
+            if s.starts_with(">") {
+                let rhs = parse_literal(s[1u64..s.len()].clone())
+                return compare_criteria_ord(val, rhs, 1i32)
+            }
+            if s.starts_with("<") {
+                let rhs = parse_literal(s[1u64..s.len()].clone())
+                return compare_criteria_ord(val, rhs, -1i32)
+            }
+            if s.starts_with("=") {
+                let rest = s[1u64..s.len()].clone()
+                if rest.is_empty() {
+                    return val is .Empty
+                }
+                return matches_criteria_eq(val, rest)
+            }
+            matches_criteria_eq(val, s)
+        }
+    }
+}
+
+priv fn compare_criteria_ord(val: CellValue, rhs: CellValue, mode: i32) -> bool {
+    // mode: 1 (>), 2 (>=), -1 (<), -2 (<=)
+    match (val, rhs) {
+        (.Number { v: a }, .Number { v: b }) => match mode {
+            1i32 => a > b,
+            2i32 => a >= b - 1e-12,
+            -1i32 => a < b,
+            _ => a <= b + 1e-12,
+        },
+        (.Text { s: a }, .Text { s: b }) => {
+            let la = fold_lower_tr(a)
+            let lb = fold_lower_tr(b)
+            match mode {
+                1i32 => la > lb,
+                2i32 => la >= lb,
+                -1i32 => la < lb,
+                _ => la <= lb,
+            }
+        }
+        _ => false,
+    }
+}
+
+priv fn matches_criteria_eq(val: CellValue, raw_pat: str) -> bool {
+    if parse_f64_strict(raw_pat) is .Some(cn) {
+        if val is .Number { v: vn } {
+            return std.f64.abs(vn - cn) < 1e-12
+        }
+    }
+    if val is .Text { s } {
+        let ls = fold_lower_tr(s)
+        let lp = fold_lower_tr(raw_pat)
+        if has_wildcard(lp) {
+            let pc = str_to_chars(lp)
+            let tc = str_to_chars(ls)
+            return wildcard_match_chars(pc.view_of(), tc.view_of())
+        }
+        return ls == lp
+    }
+    if val is .Empty {
+        return raw_pat.is_empty()
+    }
+    let lit = parse_literal(raw_pat)
+    values_equal(val, lit)
+}
+
+priv fn sort_f64_vec(mut xs: Vec<f64>) {
+    let n = xs.len()
+    let i: u64 = 1u64
+    while i < n {
+        let key = xs[i]
+        let j = i
+        while j > 0u64 && xs[j - 1u64] > key {
+            xs[j] = xs[j - 1u64]
+            j -= 1u64
+        }
+        xs[j] = key
+        i += 1u64
+    }
+}
+
+priv fn collect_numeric_args(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> Vec<f64> fails { CellError } {
+    let vals = collect_arg_values(wb, sheet_idx, eval_coord, ast, args, depth)?
+    let nums: Vec<f64> = []
+    for v in vals {
+        match v {
+            .Error { e } => fail e,
+            .Number { v: x } => nums.push(x),
+            _ => (),
+        }
+    }
+    nums
+}
+
+priv fn eval_date_arg(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, arg_id: u32, depth: u32) -> f64 fails { CellError } {
+    let v = eval_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32)
+    match v {
+        .Error { e } => fail e,
+        .Number { v: n } => n,
+        .Text { s } => {
+            if parse_date_string(s) is .Some(d) {
+                d
+            } else if parse_f64_strict(s) is .Some(n) {
+                n
+            } else {
+                fail .Value
+            }
+        }
+        .Empty => 0.0,
+        .Bool { .. } => fail .Value,
+    }
+}
+
+priv fn eval_cond_agg(
+    mode: str,
+    target_vals: [CellValue],
+    crit_ranges: Vec<Vec<CellValue>>,
+    crits: Vec<CellValue>,
+) -> CellValue {
+    let n = target_vals.len()
+    for cr in crit_ranges {
+        if cr.len() != n {
+            return .Error { e: .Value }
+        }
+    }
+    let sum: f64 = 0.0
+    let count: u64 = 0u64
+    let num_count: u64 = 0u64
+    let min_v: f64 = 0.0
+    let max_v: f64 = 0.0
+
+    let i: u64 = 0u64
+    while i < n {
+        let ok = true
+        let ci: u64 = 0u64
+        while ci < crit_ranges.len() {
+            if !matches_criteria(crit_ranges[ci][i], crits[ci]) {
+                ok = false
+                break
+            }
+            ci += 1u64
+        }
+        if ok {
+            count += 1u64
+            match target_vals[i] {
+                .Number { v: x } => {
+                    sum += x
+                    if num_count == 0u64 {
+                        min_v = x
+                        max_v = x
+                    } else {
+                        if x < min_v { min_v = x }
+                        if x > max_v { max_v = x }
+                    }
+                    num_count += 1u64
+                }
+                _ => (),
+            }
+        }
+        i += 1u64
+    }
+
+    if mode == "COUNT" { return .Number { v: count.to_f64() } }
+    if mode == "SUM" { return .Number { v: sum } }
+    if mode == "AVG" {
+        if num_count == 0u64 { return .Error { e: .DivZero } }
+        return .Number { v: sum / num_count.to_f64() }
+    }
+    if mode == "MAX" {
+        return .Number { v: if num_count == 0u64 { 0.0 } else { max_v } }
+    }
+    .Number { v: if num_count == 0u64 { 0.0 } else { min_v } }
+}
+
+priv fn to_proper_case(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let new_word = true
+    for ch: u32 in s.chars() {
+        let is_sep = ch == 32u32 || ch == 9u32 || ch == 10u32 || ch == 45u32 || ch == 47u32 || ch == 95u32 || ch == 46u32
+        if is_sep {
+            new_word = true
+            out.push_byte(ch.to_u8())
+        } else if ch >= 65u32 && ch <= 90u32 {
+            let b = if new_word { ch.to_u8() } else { (ch + 32u32).to_u8() }
+            out.push_byte(b)
+            new_word = false
+        } else if ch >= 97u32 && ch <= 122u32 {
+            let b = if new_word { (ch - 32u32).to_u8() } else { ch.to_u8() }
+            out.push_byte(b)
+            new_word = false
+        } else if ch < 128u32 {
+            out.push_byte(ch.to_u8())
+            new_word = false
+        } else {
+            let single = chars_slice_to_str([ch], 0u64, 1u64)
+            out.push_str(single)
+            new_word = false
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+priv fn eval_text_format(v: f64, fmt_raw: str) -> str {
+    let f = ascii_lower(fmt_raw.trim())
+    if f == "dd.mm.yyyy" || f == "gg.aa.yyyy" {
+        return format_excel_date_tr(v)
+    }
+    if f == "yyyy-mm-dd" || f == "yyyy-aa-gg" {
+        return format_excel_date_iso(v)
+    }
+    if f == "0%" {
+        return format_value_with_fmt(.Number { v }, .Percent { decimals: 0u8 })
+    }
+    if f == "0.0%" {
+        return format_value_with_fmt(.Number { v }, .Percent { decimals: 1u8 })
+    }
+    if f == "0.00%" {
+        return format_value_with_fmt(.Number { v }, .Percent { decimals: 2u8 })
+    }
+    if f == "#,##0" {
+        return format_value_with_fmt(.Number { v }, .Number { decimals: 0u8, thousands: true })
+    }
+    if f == "#,##0.00" {
+        return format_value_with_fmt(.Number { v }, .Number { decimals: 2u8, thousands: true })
+    }
+    if f == "0" {
+        return format_value_with_fmt(.Number { v }, .Number { decimals: 0u8, thousands: false })
+    }
+    if f == "0.0" {
+        return format_value_with_fmt(.Number { v }, .Number { decimals: 1u8, thousands: false })
+    }
+    if f == "0.00" {
+        return format_value_with_fmt(.Number { v }, .Number { decimals: 2u8, thousands: false })
+    }
+    if f.contains("₺") {
+        return format_value_with_fmt(.Number { v }, .CurrencyTry { decimals: 2u8 })
+    }
+    if f.contains("$$") {
+        return format_value_with_fmt(.Number { v }, .CurrencyUsd { decimals: 2u8 })
+    }
+    if f.contains("€") {
+        return format_value_with_fmt(.Number { v }, .CurrencyEur { decimals: 2u8 })
+    }
+    format_number(v)
+}
+
+/// Evaluates Phase 7 extended spreadsheet functions (conditional aggregates, dates, lookup/logic,
+/// text & linear-time regex, statistics & finance).
+pub fn eval_call_ext(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    fn_name: str,
+    args: [u32],
+    depth: u32,
+) -> CellValue {
+    // 1. Conditional Aggregates
+    if fn_name == "SUMIF" || fn_name == "AVERAGEIF" {
+        if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
+        let .Some((cr_sh, cr_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Error { e: .Value } }
+        let crit_v = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let cr_vals = try { eval_range_coords(wb, cr_sh, cr_rng)? } catch { e => return .Error { e } }
+        let sum_vals = if args.len() == 3u64 {
+            let .Some((sr_sh, sr_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[2u64]) else { return .Error { e: .Value } }
+            try { eval_range_coords(wb, sr_sh, sr_rng)? } catch { e => return .Error { e } }
+        } else {
+            let cp: Vec<CellValue> = []
+            for v in cr_vals { cp.push(v.clone_val()) }
+            move cp
+        }
+        let crit_ranges: Vec<Vec<CellValue>> = [move cr_vals]
+        let crits: Vec<CellValue> = [move crit_v]
+        let mode = if fn_name == "SUMIF" { "SUM" } else { "AVG" }
+        return eval_cond_agg(mode, sum_vals.view_of(), crit_ranges, crits)
+    }
+
+    if fn_name == "COUNTIF" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let .Some((cr_sh, cr_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Error { e: .Value } }
+        let crit_v = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let cr_vals = try { eval_range_coords(wb, cr_sh, cr_rng)? } catch { e => return .Error { e } }
+        let dummy: Vec<CellValue> = []
+        for _v in cr_vals { dummy.push(.Empty) }
+        let crit_ranges: Vec<Vec<CellValue>> = [move cr_vals]
+        let crits: Vec<CellValue> = [move crit_v]
+        return eval_cond_agg("COUNT", dummy.view_of(), crit_ranges, crits)
+    }
+
+    if fn_name == "COUNTIFS" {
+        if args.len() < 2u64 || (args.len() % 2u64) != 0u64 { return .Error { e: .Value } }
+        let crit_ranges: Vec<Vec<CellValue>> = []
+        let crits: Vec<CellValue> = []
+        let i: u64 = 0u64
+        while i < args.len() {
+            let .Some((cr_sh, cr_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[i]) else { return .Error { e: .Value } }
+            let cr_vals = try { eval_range_coords(wb, cr_sh, cr_rng)? } catch { e => return .Error { e } }
+            let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[i + 1u64], depth + 1u32)
+            crit_ranges.push(move cr_vals)
+            crits.push(move cv)
+            i += 2u64
+        }
+        let dummy: Vec<CellValue> = []
+        let k: u64 = 0u64
+        while k < crit_ranges[0u64].len() {
+            dummy.push(.Empty)
+            k += 1u64
+        }
+        return eval_cond_agg("COUNT", dummy.view_of(), crit_ranges, crits)
+    }
+
+    if fn_name == "SUMIFS" || fn_name == "AVERAGEIFS" || fn_name == "MAXIFS" || fn_name == "MINIFS" {
+        if args.len() < 3u64 || ((args.len() - 1u64) % 2u64) != 0u64 { return .Error { e: .Value } }
+        let .Some((t_sh, t_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Error { e: .Value } }
+        let target_vals = try { eval_range_coords(wb, t_sh, t_rng)? } catch { e => return .Error { e } }
+        let crit_ranges: Vec<Vec<CellValue>> = []
+        let crits: Vec<CellValue> = []
+        let i: u64 = 1u64
+        while i < args.len() {
+            let .Some((cr_sh, cr_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[i]) else { return .Error { e: .Value } }
+            let cr_vals = try { eval_range_coords(wb, cr_sh, cr_rng)? } catch { e => return .Error { e } }
+            let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[i + 1u64], depth + 1u32)
+            crit_ranges.push(move cr_vals)
+            crits.push(move cv)
+            i += 2u64
+        }
+        let mode = if fn_name == "SUMIFS" { "SUM" } else if fn_name == "AVERAGEIFS" { "AVG" } else if fn_name == "MAXIFS" { "MAX" } else { "MIN" }
+        return eval_cond_agg(mode, target_vals.view_of(), crit_ranges, crits)
+    }
+
+    // 2. Date & Time
+    if fn_name == "TODAY" {
+        if args.len() != 0u64 { return .Error { e: .Value } }
+        return .Number { v: wb.today_serial }
+    }
+    if fn_name == "NOW" {
+        if args.len() != 0u64 { return .Error { e: .Value } }
+        return .Number { v: wb.now_serial }
+    }
+    if fn_name == "DATE" {
+        if args.len() != 3u64 { return .Error { e: .Value } }
+        let yv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let mv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let dv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        let y = try { std.f64.trunc(yv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        let m = try { std.f64.trunc(mv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        let d = try { std.f64.trunc(dv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        return match try ymd_to_serial(y, m, d) {
+            .Ok(s) => .Number { v: s },
+            .Err(e) => .Error { e },
+        }
+    }
+    if fn_name == "TIME" {
+        if args.len() != 3u64 { return .Error { e: .Value } }
+        let hv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let mv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        let h = try { hv.to_number()? } catch { e => return .Error { e } }
+        let m = try { mv.to_number()? } catch { e => return .Error { e } }
+        let sec = try { sv.to_number()? } catch { e => return .Error { e } }
+        let total = h * 3600.0 + m * 60.0 + sec
+        if total < 0.0 { return .Error { e: .Num } }
+        let frac = (total / 86400.0) - std.f64.floor(total / 86400.0)
+        return .Number { v: frac }
+    }
+    if fn_name == "YEAR" || fn_name == "MONTH" || fn_name == "DAY" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let s = try { eval_date_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+        let (y, m, d) = try { serial_to_ymd(s)? } catch { e => return .Error { e } }
+        if fn_name == "YEAR" { return .Number { v: y.to_f64() } }
+        if fn_name == "MONTH" { return .Number { v: m.to_f64() } }
+        return .Number { v: d.to_f64() }
+    }
+    if fn_name == "WEEKDAY" {
+        if args.len() < 1u64 || args.len() > 2u64 { return .Error { e: .Value } }
+        let s = try { eval_date_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+        let rt: i64 = if args.len() == 2u64 {
+            let rv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+            try { std.f64.trunc(rv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        } else {
+            1i64
+        }
+        return match try excel_weekday(s, rt) {
+            .Ok(w) => .Number { v: w.to_f64() },
+            .Err(e) => .Error { e },
+        }
+    }
+    if fn_name == "EDATE" || fn_name == "EOMONTH" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let s = try { eval_date_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+        let mv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let m = try { std.f64.trunc(mv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        let res = if fn_name == "EDATE" { try excel_edate(s, m) } else { try excel_eomonth(s, m) }
+        return match res {
+            .Ok(v) => .Number { v },
+            .Err(e) => .Error { e },
+        }
+    }
+    if fn_name == "DATEDIF" {
+        if args.len() != 3u64 { return .Error { e: .Value } }
+        let s0 = try { eval_date_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+        let s1 = try { eval_date_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)? } catch { e => return .Error { e } }
+        let uv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        if uv is .Error { e } { return .Error { e } }
+        return match try excel_datedif(s0, s1, uv.to_text()) {
+            .Ok(v) => .Number { v },
+            .Err(e) => .Error { e },
+        }
+    }
+    if fn_name == "NETWORKDAYS" {
+        if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
+        let s0 = try { eval_date_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+        let s1 = try { eval_date_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)? } catch { e => return .Error { e } }
+        let holidays: Vec<f64> = []
+        if args.len() == 3u64 {
+            let hargs: Vec<u32> = [args[2u64]]
+            let hvals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, hargs.view_of(), depth)? } catch { e => return .Error { e } }
+            for hv in hvals {
+                match hv {
+                    .Error { e } => return .Error { e },
+                    .Number { v } => holidays.push(v),
+                    .Text { s } => {
+                        if parse_date_string(s) is .Some(ds) { holidays.push(ds) }
+                    }
+                    _ => (),
+                }
+            }
+        }
+        return match try excel_networkdays(s0, s1, holidays.view_of()) {
+            .Ok(v) => .Number { v },
+            .Err(e) => .Error { e },
+        }
+    }
+    if fn_name == "DATEVALUE" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if v is .Error { e } { return .Error { e } }
+        if parse_date_string(v.to_text()) is .Some(d) {
+            return .Number { v: d }
+        }
+        return .Error { e: .Value }
+    }
+
+    // 3. Lookup, Logic & Info
+    if fn_name == "IFNA" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let first = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if first is .Error { e: .Na } {
+            return eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        }
+        return first
+    }
+    if fn_name == "IFS" {
+        if args.len() < 2u64 || (args.len() % 2u64) != 0u64 { return .Error { e: .Value } }
+        let i: u64 = 0u64
+        while i < args.len() {
+            let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[i], depth + 1u32)
+            let b = try { cv.to_bool()? } catch { e => return .Error { e } }
+            if b {
+                return eval_node(wb, sheet_idx, eval_coord, ast, args[i + 1u64], depth + 1u32)
+            }
+            i += 2u64
+        }
+        return .Error { e: .Na }
+    }
+    if fn_name == "SWITCH" {
+        if args.len() < 3u64 { return .Error { e: .Value } }
+        let expr_v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if expr_v is .Error { e } { return .Error { e } }
+        let i: u64 = 1u64
+        while i + 1u64 < args.len() {
+            let case_v = eval_node(wb, sheet_idx, eval_coord, ast, args[i], depth + 1u32)
+            if values_equal(expr_v, case_v) {
+                return eval_node(wb, sheet_idx, eval_coord, ast, args[i + 1u64], depth + 1u32)
+            }
+            i += 2u64
+        }
+        if i < args.len() {
+            return eval_node(wb, sheet_idx, eval_coord, ast, args[i], depth + 1u32)
+        }
+        return .Error { e: .Na }
+    }
+    if fn_name == "CHOOSE" {
+        if args.len() < 2u64 { return .Error { e: .Value } }
+        let iv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let idx_i = try { std.f64.trunc(iv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        if idx_i < 1i64 || idx_i.to_u64() >= args.len() {
+            return .Error { e: .Value }
+        }
+        return eval_node(wb, sheet_idx, eval_coord, ast, args[idx_i.to_u64()], depth + 1u32)
+    }
+    if fn_name == "INDEX" {
+        if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
+        let .Some((r_sh, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Error { e: .Value } }
+        let rv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let r_i = try { std.f64.trunc(rv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        let rows_n = (rng.end.row - rng.start.row).to_i64() + 1i64
+        let cols_n = (rng.end.col - rng.start.col).to_i64() + 1i64
+        let c_i: i64 = if args.len() == 3u64 {
+            let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+            try { std.f64.trunc(cv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        } else {
+            if rows_n == 1i64 && cols_n > 1i64 {
+                // 1D horizontal vector: INDEX(A1:E1, 3) indexes column 3
+                let tmp = r_i
+                r_i = 1i64
+                tmp
+            } else {
+                1i64
+            }
+        }
+        if r_i < 1i64 || r_i > rows_n || c_i < 1i64 || c_i > cols_n {
+            return .Error { e: .Ref }
+        }
+        let target_coord = CellCoord {
+            row: rng.start.row + (r_i - 1i64).to_u32(),
+            col: rng.start.col + (c_i - 1i64).to_u32(),
+        }
+        return wb.get_value(r_sh, target_coord)
+    }
+    if fn_name == "MATCH" {
+        if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
+        let needle = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if needle is .Error { e } { return .Error { e } }
+        let .Some((l_sh, l_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[1u64]) else { return .Error { e: .Value } }
+        let vals = try { eval_range_coords(wb, l_sh, l_rng)? } catch { e => return .Error { e } }
+        let match_type: i64 = if args.len() == 3u64 {
+            let mv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+            try { std.f64.trunc(mv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        } else {
+            1i64
+        }
+        if match_type == 0i64 {
+            let i: u64 = 0u64
+            while i < vals.len() {
+                let matched = match needle {
+                    .Text { s } => if has_wildcard(s) { matches_criteria_eq(vals[i], s) } else { values_equal(vals[i], needle) },
+                    _ => values_equal(vals[i], needle),
+                }
+                if matched {
+                    return .Number { v: (i + 1u64).to_f64() }
+                }
+                i += 1u64
+            }
+            return .Error { e: .Na }
+        }
+        if match_type > 0i64 {
+            let best: Option<u64> = .None
+            let i: u64 = 0u64
+            while i < vals.len() {
+                if compare_values(vals[i], needle) <= 0i32 {
+                    best = .Some(i + 1u64)
+                }
+                i += 1u64
+            }
+            return if best is .Some(b) { .Number { v: b.to_f64() } } else { .Error { e: .Na } }
+        }
+        // match_type < 0 (descending: smallest value >= needle)
+        let best_d: Option<u64> = .None
+        let i: u64 = 0u64
+        while i < vals.len() {
+            if compare_values(vals[i], needle) >= 0i32 {
+                best_d = .Some(i + 1u64)
+            }
+            i += 1u64
+        }
+        return if best_d is .Some(b) { .Number { v: b.to_f64() } } else { .Error { e: .Na } }
+    }
+    if fn_name == "HLOOKUP" {
+        if args.len() < 3u64 || args.len() > 4u64 { return .Error { e: .Value } }
+        let needle = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if needle is .Error { e } { return .Error { e } }
+        let .Some((sh_idx, norm)) = resolve_range_arg(wb, sheet_idx, ast, args[1u64]) else { return .Error { e: .Value } }
+        let row_idx_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        let row_idx_i = try { std.f64.floor(row_idx_v.to_number()?).to_i64() } catch { e => return .Error { e } }
+        let height_rows = (norm.end.row - norm.start.row).to_i64() + 1i64
+        if row_idx_i < 1i64 || row_idx_i > height_rows {
+            return .Error { e: .Ref }
+        }
+        let approx = if args.len() == 4u64 {
+            let av = eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32)
+            try { av.to_bool()? } catch { e => return .Error { e } }
+        } else {
+            true
+        }
+        let ret_row = norm.start.row + (row_idx_i - 1i64).to_u32()
+        let best_col: Option<u32> = .None
+        let c = norm.start.col
+        while c <= norm.end.col {
+            let k = wb.get_value(sh_idx, CellCoord { row: norm.start.row, col: c })
+            if values_equal(k, needle) {
+                return wb.get_value(sh_idx, CellCoord { row: ret_row, col: c })
+            }
+            if approx && compare_values(k, needle) <= 0i32 {
+                best_col = .Some(c)
+            }
+            c += 1u32
+        }
+        if approx {
+            if best_col is .Some(bc) {
+                return wb.get_value(sh_idx, CellCoord { row: ret_row, col: bc })
+            }
+        }
+        return .Error { e: .Na }
+    }
+    if fn_name == "ISBLANK" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        return .Bool { b: v is .Empty }
+    }
+    if fn_name == "ISERROR" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        return .Bool { b: v is .Error { .. } }
+    }
+    if fn_name == "ISNUMBER" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        return .Bool { b: v is .Number { .. } }
+    }
+    if fn_name == "ISTEXT" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        return .Bool { b: v is .Text { .. } }
+    }
+    if fn_name == "ROW" {
+        if args.len() == 0u64 {
+            return .Number { v: (eval_coord.row + 1u32).to_f64() }
+        }
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let .Some((_, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Error { e: .Value } }
+        return .Number { v: (rng.start.row + 1u32).to_f64() }
+    }
+    if fn_name == "COLUMN" {
+        if args.len() == 0u64 {
+            return .Number { v: (eval_coord.col + 1u32).to_f64() }
+        }
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let .Some((_, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Error { e: .Value } }
+        return .Number { v: (rng.start.col + 1u32).to_f64() }
+    }
+    if fn_name == "ROWS" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let .Some((_, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Error { e: .Value } }
+        return .Number { v: ((rng.end.row - rng.start.row) + 1u32).to_f64() }
+    }
+    if fn_name == "COLUMNS" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let .Some((_, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Error { e: .Value } }
+        return .Number { v: ((rng.end.col - rng.start.col) + 1u32).to_f64() }
+    }
+
+    // 4. Text & Linear-Time Regex (`pkg/regex`)
+    if fn_name == "LEFT" || fn_name == "RIGHT" {
+        if args.len() < 1u64 || args.len() > 2u64 { return .Error { e: .Value } }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if sv is .Error { e } { return .Error { e } }
+        let n_i: i64 = if args.len() == 2u64 {
+            let nv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+            try { std.f64.trunc(nv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        } else {
+            1i64
+        }
+        if n_i < 0i64 { return .Error { e: .Value } }
+        let chars = str_to_chars(sv.to_text())
+        let cnt = n_i.to_u64()
+        let clen = chars.len()
+        if fn_name == "LEFT" {
+            let hi = if cnt > clen { clen } else { cnt }
+            return .Text { s: chars_slice_to_str(chars.view_of(), 0u64, hi) }
+        }
+        let lo = if cnt >= clen { 0u64 } else { clen - cnt }
+        return .Text { s: chars_slice_to_str(chars.view_of(), lo, clen) }
+    }
+    if fn_name == "MID" {
+        if args.len() != 3u64 { return .Error { e: .Value } }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if sv is .Error { e } { return .Error { e } }
+        let st_v = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let ln_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        let start_i = try { std.f64.trunc(st_v.to_number()?).to_i64() } catch { e => return .Error { e } }
+        let len_i = try { std.f64.trunc(ln_v.to_number()?).to_i64() } catch { e => return .Error { e } }
+        if start_i < 1i64 || len_i < 0i64 { return .Error { e: .Value } }
+        let chars = str_to_chars(sv.to_text())
+        let lo = (start_i - 1i64).to_u64()
+        if lo >= chars.len() || len_i == 0i64 {
+            return .Text { s: "" }
+        }
+        let hi = lo + len_i.to_u64()
+        let hi_c = if hi > chars.len() { chars.len() } else { hi }
+        return .Text { s: chars_slice_to_str(chars.view_of(), lo, hi_c) }
+    }
+    if fn_name == "FIND" || fn_name == "SEARCH" {
+        if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
+        let nv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let hv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if nv is .Error { e } { return .Error { e } }
+        if hv is .Error { e } { return .Error { e } }
+        let start_i: i64 = if args.len() == 3u64 {
+            let st_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+            try { std.f64.trunc(st_v.to_number()?).to_i64() } catch { e => return .Error { e } }
+        } else {
+            1i64
+        }
+        if start_i < 1i64 { return .Error { e: .Value } }
+        let n_txt = if fn_name == "SEARCH" { fold_lower_tr(nv.to_text()) } else { nv.to_text() }
+        let h_txt = if fn_name == "SEARCH" { fold_lower_tr(hv.to_text()) } else { hv.to_text() }
+        let nc = str_to_chars(n_txt)
+        let hc = str_to_chars(h_txt)
+        let start_u = (start_i - 1i64).to_u64()
+        if start_u > hc.len() { return .Error { e: .Value } }
+        if nc.len() == 0u64 { return .Number { v: start_i.to_f64() } }
+        if nc.len() > hc.len() { return .Error { e: .Value } }
+        let pos = start_u
+        while pos + nc.len() <= hc.len() {
+            let ok = true
+            let k: u64 = 0u64
+            while k < nc.len() {
+                if hc[pos + k] != nc[k] {
+                    ok = false
+                    break
+                }
+                k += 1u64
+            }
+            if ok {
+                return .Number { v: (pos + 1u64).to_f64() }
+            }
+            pos += 1u64
+        }
+        return .Error { e: .Value }
+    }
+    if fn_name == "SUBSTITUTE" {
+        if args.len() < 3u64 || args.len() > 4u64 { return .Error { e: .Value } }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let ov = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let nv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        if sv is .Error { e } { return .Error { e } }
+        if ov is .Error { e } { return .Error { e } }
+        if nv is .Error { e } { return .Error { e } }
+        let text = sv.to_text()
+        let old_s = ov.to_text()
+        let new_s = nv.to_text()
+        if old_s.is_empty() { return .Text { s: text } }
+        if args.len() == 3u64 {
+            return .Text { s: text.replace(old_s, new_s) }
+        }
+        let iv = eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32)
+        let inst = try { std.f64.trunc(iv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        if inst < 1i64 { return .Error { e: .Value } }
+        let out = std.bytes.Bytes.new()
+        let pos: u64 = 0u64
+        let occ: i64 = 0i64
+        while pos < text.len() {
+            let hit = try { text.find_from(old_s, pos)? } catch { std.NotFound { .. } => text.len() }
+            if hit >= text.len() {
+                out.push_str(text[pos..text.len()].clone())
+                break
+            }
+            occ += 1i64
+            out.push_str(text[pos..hit].clone())
+            if occ == inst {
+                out.push_str(new_s)
+                out.push_str(text[(hit + old_s.len())..text.len()].clone())
+                break
+            } else {
+                out.push_str(old_s)
+                pos = hit + old_s.len()
+            }
+        }
+        return .Text { s: out.to_str() ?? text }
+    }
+    if fn_name == "REPLACE" {
+        if args.len() != 4u64 { return .Error { e: .Value } }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let st_v = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let ln_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        let nv = eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32)
+        if sv is .Error { e } { return .Error { e } }
+        if nv is .Error { e } { return .Error { e } }
+        let start_i = try { std.f64.trunc(st_v.to_number()?).to_i64() } catch { e => return .Error { e } }
+        let num_i = try { std.f64.trunc(ln_v.to_number()?).to_i64() } catch { e => return .Error { e } }
+        if start_i < 1i64 || num_i < 0i64 { return .Error { e: .Value } }
+        let chars = str_to_chars(sv.to_text())
+        let lo = (start_i - 1i64).to_u64()
+        let lo_c = if lo > chars.len() { chars.len() } else { lo }
+        let hi = lo_c + num_i.to_u64()
+        let hi_c = if hi > chars.len() { chars.len() } else { hi }
+        let left_p = chars_slice_to_str(chars.view_of(), 0u64, lo_c)
+        let right_p = chars_slice_to_str(chars.view_of(), hi_c, chars.len())
+        let mid_p = nv.to_text()
+        return .Text { s: "${left_p}${mid_p}${right_p}" }
+    }
+    if fn_name == "TEXTJOIN" {
+        if args.len() < 3u64 { return .Error { e: .Value } }
+        let dv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let igv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if dv is .Error { e } { return .Error { e } }
+        let delim = dv.to_text()
+        let ignore_empty = try { igv.to_bool()? } catch { e => return .Error { e } }
+        let rest_args: Vec<u32> = []
+        let ai: u64 = 2u64
+        while ai < args.len() {
+            rest_args.push(args[ai])
+            ai += 1u64
+        }
+        let vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, rest_args.view_of(), depth)? } catch { e => return .Error { e } }
+        let out = std.bytes.Bytes.new()
+        let first = true
+        for v in vals {
+            if v is .Error { e } { return .Error { e } }
+            let t = v.to_text()
+            if ignore_empty && t.is_empty() {
+                continue
+            }
+            if !first {
+                out.push_str(delim)
+            }
+            out.push_str(t)
+            first = false
+        }
+        return .Text { s: out.to_str() ?? "" }
+    }
+    if fn_name == "SPLIT" {
+        if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let dv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if sv is .Error { e } { return .Error { e } }
+        if dv is .Error { e } { return .Error { e } }
+        let idx_i: i64 = if args.len() == 3u64 {
+            let iv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+            try { std.f64.trunc(iv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        } else {
+            1i64
+        }
+        let delim = dv.to_text()
+        if delim.is_empty() || idx_i < 1i64 { return .Error { e: .Value } }
+        let parts = sv.to_text().split(delim)
+        let want = (idx_i - 1i64).to_u64()
+        if want >= parts.len() { return .Error { e: .Na } }
+        return .Text { s: parts[want].clone() }
+    }
+    if fn_name == "VALUE" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if v is .Number { v: x } { return .Number { v: x } }
+        if v is .Error { e } { return .Error { e } }
+        let s = v.to_text().trim()
+        if parse_f64_strict(s) is .Some(x) { return .Number { v: x } }
+        if parse_date_string(s) is .Some(d) { return .Number { v: d } }
+        return .Error { e: .Value }
+    }
+    if fn_name == "TEXT" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let vv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let fv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if vv is .Error { e } { return .Error { e } }
+        if fv is .Error { e } { return .Error { e } }
+        let num = match try vv.to_number() {
+            .Ok(x) => x,
+            .Err(_) => return .Text { s: vv.to_text() },
+        }
+        return .Text { s: eval_text_format(num, fv.to_text()) }
+    }
+    if fn_name == "REPT" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let nv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if sv is .Error { e } { return .Error { e } }
+        let cnt = try { std.f64.trunc(nv.to_number()?).to_i64() } catch { e => return .Error { e } }
+        if cnt < 0i64 || cnt > 4096i64 { return .Error { e: .Value } }
+        let s = sv.to_text()
+        if s.len() * cnt.to_u64() > 32_768u64 { return .Error { e: .Value } }
+        let out = std.bytes.Bytes.with_capacity(s.len() * cnt.to_u64())
+        let k: i64 = 0i64
+        while k < cnt {
+            out.push_str(s)
+            k += 1i64
+        }
+        return .Text { s: out.to_str() ?? "" }
+    }
+    if fn_name == "PROPER" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if sv is .Error { e } { return .Error { e } }
+        return .Text { s: to_proper_case(sv.to_text()) }
+    }
+    if fn_name == "REGEXMATCH" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let pv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if sv is .Error { e } { return .Error { e } }
+        if pv is .Error { e } { return .Error { e } }
+        let pat = pv.to_text()
+        let m = match try regex.Matcher.compile(pat, regex.CompileOptions {}) {
+            .Ok(m) => move m,
+            .Err(_) => return .Error { e: .Value },
+        }
+        return .Bool { b: regex.is_match(m, sv.to_text()) }
+    }
+    if fn_name == "REGEXEXTRACT" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let pv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if sv is .Error { e } { return .Error { e } }
+        if pv is .Error { e } { return .Error { e } }
+        let hay = sv.to_text()
+        let pat = pv.to_text()
+        let m = match try regex.Matcher.compile(pat, regex.CompileOptions {}) {
+            .Ok(m) => move m,
+            .Err(_) => return .Error { e: .Value },
+        }
+        if m.captures(hay) is .Some(caps) {
+            // Return capture group 1 if present (Google Sheets behavior), else full match (group 0)
+            let grp: u64 = if caps.len() > 1u64 { 1u64 } else { 0u64 }
+            if caps.text(hay, grp) is .Some(extracted) {
+                return .Text { s: extracted }
+            }
+            if caps.text(hay, 0u64) is .Some(full) {
+                return .Text { s: full }
+            }
+        }
+        return .Error { e: .Na }
+    }
+    if fn_name == "REGEXREPLACE" {
+        if args.len() != 3u64 { return .Error { e: .Value } }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let pv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let rv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        if sv is .Error { e } { return .Error { e } }
+        if pv is .Error { e } { return .Error { e } }
+        if rv is .Error { e } { return .Error { e } }
+        let hay = sv.to_text()
+        let pat = pv.to_text()
+        let tpl = rv.to_text()
+        let m = match try regex.Matcher.compile(pat, regex.CompileOptions {}) {
+            .Ok(m) => move m,
+            .Err(_) => return .Error { e: .Value },
+        }
+        let all_caps = m.captures_all(hay)
+        if all_caps.len() == 0u64 {
+            return .Text { s: hay }
+        }
+        let hay_vec = std.bytes.of_str(hay)
+        let hay_bytes = hay_vec.view_of()
+        let out = std.bytes.Bytes.with_capacity(hay.len() + 16u64)
+        let last_hi: u64 = 0u64
+        for caps in all_caps {
+            if caps.get(0u64) is .Some(sp) {
+                if sp.lo >= last_hi && sp.hi <= hay.len() {
+                    out.push_str(hay[last_hi..sp.lo].clone())
+                    regex.expand_template_into(tpl, hay_bytes, caps, mut out)
+                    last_hi = sp.hi
+                }
+            }
+        }
+        if last_hi <= hay.len() {
+            out.push_str(hay[last_hi..hay.len()].clone())
+        }
+        return .Text { s: out.to_str() ?? hay }
+    }
+
+    // 5. Statistics, Math & Finance
+    if fn_name == "PI" {
+        if args.len() != 0u64 { return .Error { e: .Value } }
+        return .Number { v: std.f64.PI }
+    }
+    if fn_name == "INT" || fn_name == "SIGN" || fn_name == "LN" || fn_name == "LOG10" || fn_name == "EXP" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let x = try { v.to_number()? } catch { e => return .Error { e } }
+        if fn_name == "INT" { return .Number { v: std.f64.floor(x) } }
+        if fn_name == "SIGN" {
+            return .Number { v: if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 } }
+        }
+        if fn_name == "LN" {
+            if x <= 0.0 { return .Error { e: .Num } }
+            return .Number { v: std.f64.ln(x) }
+        }
+        if fn_name == "LOG10" {
+            if x <= 0.0 { return .Error { e: .Num } }
+            return .Number { v: std.f64.log10(x) }
+        }
+        let r = std.f64.exp(x)
+        if !std.f64.is_finite(r) { return .Error { e: .Num } }
+        return .Number { v: r }
+    }
+    if fn_name == "LOG" {
+        if args.len() < 1u64 || args.len() > 2u64 { return .Error { e: .Value } }
+        let xv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let x = try { xv.to_number()? } catch { e => return .Error { e } }
+        if x <= 0.0 { return .Error { e: .Num } }
+        let base: f64 = if args.len() == 2u64 {
+            let bv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+            try { bv.to_number()? } catch { e => return .Error { e } }
+        } else {
+            10.0
+        }
+        if base <= 0.0 || std.f64.abs(base - 1.0) < 1e-12 { return .Error { e: .Num } }
+        return .Number { v: std.f64.ln(x) / std.f64.ln(base) }
+    }
+    if fn_name == "MOD" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let av = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let bv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let a = try { av.to_number()? } catch { e => return .Error { e } }
+        let b = try { bv.to_number()? } catch { e => return .Error { e } }
+        if std.f64.abs(b) == 0.0 { return .Error { e: .DivZero } }
+        return .Number { v: a - b * std.f64.floor(a / b) }
+    }
+    if fn_name == "MEDIAN" {
+        let nums = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, args, depth)? } catch { e => return .Error { e } }
+        let n = nums.len()
+        if n == 0u64 { return .Error { e: .Num } }
+        sort_f64_vec(mut nums)
+        let mid = n / 2u64
+        if (n & 1u64) == 1u64 {
+            return .Number { v: nums[mid] }
+        }
+        return .Number { v: (nums[mid - 1u64] + nums[mid]) / 2.0 }
+    }
+    if fn_name == "MODE" {
+        let nums = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, args, depth)? } catch { e => return .Error { e } }
+        let n = nums.len()
+        if n < 2u64 { return .Error { e: .Na } }
+        sort_f64_vec(mut nums)
+        let best_val = nums[0u64]
+        let best_cnt: u64 = 1u64
+        let cur_cnt: u64 = 1u64
+        let i: u64 = 1u64
+        while i < n {
+            if std.f64.abs(nums[i] - nums[i - 1u64]) < 1e-12 {
+                cur_cnt += 1u64
+                if cur_cnt > best_cnt {
+                    best_cnt = cur_cnt
+                    best_val = nums[i]
+                }
+            } else {
+                cur_cnt = 1u64
+            }
+            i += 1u64
+        }
+        if best_cnt < 2u64 { return .Error { e: .Na } }
+        return .Number { v: best_val }
+    }
+    if fn_name == "STDEV" || fn_name == "STDEVP" || fn_name == "VAR" || fn_name == "VARP" {
+        let nums = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, args, depth)? } catch { e => return .Error { e } }
+        let n = nums.len()
+        let is_sample = fn_name == "STDEV" || fn_name == "VAR"
+        if (is_sample && n < 2u64) || (!is_sample && n == 0u64) {
+            return .Error { e: .DivZero }
+        }
+        let sum: f64 = 0.0
+        for x in nums { sum += x }
+        let mean = sum / n.to_f64()
+        let sq: f64 = 0.0
+        for x in nums {
+            let d = x - mean
+            sq += d * d
+        }
+        let denom = if is_sample { (n - 1u64).to_f64() } else { n.to_f64() }
+        let variance = sq / denom
+        if fn_name == "VAR" || fn_name == "VARP" {
+            return .Number { v: variance }
+        }
+        return .Number { v: std.f64.sqrt(variance) }
+    }
+    if fn_name == "PERCENTILE" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let r_args: Vec<u32> = [args[0u64]]
+        let nums = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, r_args.view_of(), depth)? } catch { e => return .Error { e } }
+        if nums.len() == 0u64 { return .Error { e: .Num } }
+        let kv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let k = try { kv.to_number()? } catch { e => return .Error { e } }
+        if k < 0.0 || k > 1.0 { return .Error { e: .Num } }
+        sort_f64_vec(mut nums)
+        let pos = k * (nums.len() - 1u64).to_f64()
+        let lo = std.f64.floor(pos).to_u64()
+        let hi = std.f64.ceil(pos).to_u64()
+        let frac = pos - lo.to_f64()
+        return .Number { v: nums[lo] + frac * (nums[hi] - nums[lo]) }
+    }
+    if fn_name == "RANK" {
+        if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
+        let xv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let x = try { xv.to_number()? } catch { e => return .Error { e } }
+        let r_args: Vec<u32> = [args[1u64]]
+        let nums = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, r_args.view_of(), depth)? } catch { e => return .Error { e } }
+        let asc = if args.len() == 3u64 {
+            let ov = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+            let on = try { ov.to_number()? } catch { e => return .Error { e } }
+            on != 0.0
+        } else {
+            false
+        }
+        let found = false
+        let better: u64 = 0u64
+        for v in nums {
+            if std.f64.abs(v - x) < 1e-12 {
+                found = true
+            } else if asc && v < x {
+                better += 1u64
+            } else if !asc && v > x {
+                better += 1u64
+            }
+        }
+        if !found { return .Error { e: .Na } }
+        return .Number { v: (better + 1u64).to_f64() }
+    }
+    if fn_name == "SUMPRODUCT" {
+        if args.len() == 0u64 { return .Error { e: .Value } }
+        let arrays: Vec<Vec<CellValue>> = []
+        let expected_len: u64 = 0u64
+        let ai: u64 = 0u64
+        while ai < args.len() {
+            let one: Vec<u32> = [args[ai]]
+            let vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, one.view_of(), depth)? } catch { e => return .Error { e } }
+            if ai == 0u64 {
+                expected_len = vals.len()
+            } else if vals.len() != expected_len {
+                return .Error { e: .Value }
+            }
+            arrays.push(move vals)
+            ai += 1u64
+        }
+        let total: f64 = 0.0
+        let i: u64 = 0u64
+        while i < expected_len {
+            let prod: f64 = 1.0
+            let k: u64 = 0u64
+            while k < arrays.len() {
+                match arrays[k][i] {
+                    .Error { e } => return .Error { e },
+                    .Number { v: x } => { prod = prod * x }
+                    _ => { prod = 0.0 }
+                }
+                k += 1u64
+            }
+            total += prod
+            i += 1u64
+        }
+        return .Number { v: total }
+    }
+
+    // Finance: PMT, FV, PV, NPV, IRR
+    if fn_name == "PMT" {
+        if args.len() < 3u64 || args.len() > 5u64 { return .Error { e: .Value } }
+        let rate = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let nper = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let pv = try { eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let fv: f64 = if args.len() >= 4u64 {
+            try { eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        } else { 0.0 }
+        let typ: f64 = if args.len() == 5u64 {
+            let tv = try { eval_node(wb, sheet_idx, eval_coord, ast, args[4u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+            if tv != 0.0 { 1.0 } else { 0.0 }
+        } else { 0.0 }
+        if std.f64.abs(nper) < 1e-12 { return .Error { e: .Num } }
+        if std.f64.abs(rate) < 1e-12 {
+            return .Number { v: -(pv + fv) / nper }
+        }
+        let pvif = std.f64.pow(1.0 + rate, nper)
+        let pmt = -rate * (pv * pvif + fv) / ((pvif - 1.0) * (1.0 + rate * typ))
+        if !std.f64.is_finite(pmt) { return .Error { e: .Num } }
+        return .Number { v: pmt }
+    }
+    if fn_name == "FV" {
+        if args.len() < 3u64 || args.len() > 5u64 { return .Error { e: .Value } }
+        let rate = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let nper = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let pmt = try { eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let pv: f64 = if args.len() >= 4u64 {
+            try { eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        } else { 0.0 }
+        let typ: f64 = if args.len() == 5u64 {
+            let tv = try { eval_node(wb, sheet_idx, eval_coord, ast, args[4u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+            if tv != 0.0 { 1.0 } else { 0.0 }
+        } else { 0.0 }
+        if std.f64.abs(rate) < 1e-12 {
+            return .Number { v: -(pv + pmt * nper) }
+        }
+        let term = std.f64.pow(1.0 + rate, nper)
+        let fv = -(pv * term + pmt * (1.0 + rate * typ) * (term - 1.0) / rate)
+        if !std.f64.is_finite(fv) { return .Error { e: .Num } }
+        return .Number { v: fv }
+    }
+    if fn_name == "PV" {
+        if args.len() < 3u64 || args.len() > 5u64 { return .Error { e: .Value } }
+        let rate = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let nper = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let pmt = try { eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let fv: f64 = if args.len() >= 4u64 {
+            try { eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        } else { 0.0 }
+        let typ: f64 = if args.len() == 5u64 {
+            let tv = try { eval_node(wb, sheet_idx, eval_coord, ast, args[4u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+            if tv != 0.0 { 1.0 } else { 0.0 }
+        } else { 0.0 }
+        if std.f64.abs(rate) < 1e-12 {
+            return .Number { v: -(fv + pmt * nper) }
+        }
+        let term = std.f64.pow(1.0 + rate, nper)
+        let pv = -(fv + pmt * (1.0 + rate * typ) * (term - 1.0) / rate) / term
+        if !std.f64.is_finite(pv) { return .Error { e: .Num } }
+        return .Number { v: pv }
+    }
+    if fn_name == "NPV" {
+        if args.len() < 2u64 { return .Error { e: .Value } }
+        let rate = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        if rate <= -1.0 { return .Error { e: .DivZero } }
+        let rest: Vec<u32> = []
+        let ai: u64 = 1u64
+        while ai < args.len() {
+            rest.push(args[ai])
+            ai += 1u64
+        }
+        let cfs = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, rest.view_of(), depth)? } catch { e => return .Error { e } }
+        let acc: f64 = 0.0
+        let t: u64 = 1u64
+        for cf in cfs {
+            acc += cf / std.f64.pow(1.0 + rate, t.to_f64())
+            t += 1u64
+        }
+        if !std.f64.is_finite(acc) { return .Error { e: .Num } }
+        return .Number { v: acc }
+    }
+    if fn_name == "IRR" {
+        if args.len() < 1u64 || args.len() > 2u64 { return .Error { e: .Value } }
+        let cf_args: Vec<u32> = [args[0u64]]
+        let cfs = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, cf_args.view_of(), depth)? } catch { e => return .Error { e } }
+        if cfs.len() < 2u64 { return .Error { e: .Num } }
+        let has_pos = false
+        let has_neg = false
+        for c in cfs {
+            if c > 0.0 { has_pos = true }
+            if c < 0.0 { has_neg = true }
+        }
+        if !has_pos || !has_neg { return .Error { e: .Num } }
+        let r: f64 = if args.len() == 2u64 {
+            try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        } else {
+            0.1
+        }
+        let iter: u32 = 0u32
+        while iter < 100u32 {
+            let f_val: f64 = 0.0
+            let df_val: f64 = 0.0
+            let i: u64 = 0u64
+            while i < cfs.len() {
+                let p = std.f64.pow(1.0 + r, i.to_f64())
+                if !std.f64.is_finite(p) || p == 0.0 {
+                    return .Error { e: .Num }
+                }
+                f_val += cfs[i] / p
+                if i > 0u64 {
+                    df_val -= (i.to_f64() * cfs[i]) / (p * (1.0 + r))
+                }
+                i += 1u64
+            }
+            if std.f64.abs(f_val) < 1e-9 {
+                return .Number { v: r }
+            }
+            if std.f64.abs(df_val) < 1e-14 {
+                break
+            }
+            let next_r = r - f_val / df_val
+            if !std.f64.is_finite(next_r) || next_r <= -0.999999 {
+                break
+            }
+            if std.f64.abs(next_r - r) < 1e-9 {
+                return .Number { v: next_r }
+            }
+            r = next_r
+            iter += 1u32
+        }
+        return .Error { e: .Num }
+    }
+
+    .Error { e: .Name }
+}
+
+// --- Formula Autocomplete Catalog ---
+
+@derive(Eq, Show)
+pub struct FuncHint {
+    pub name: str
+    pub sig: str
+    pub desc: str
+}
+
+/// Extracts the trailing identifier currently being typed in a formula (e.g. `"=SUM(A1)+AVE"` -> `(9, "AVE")`).
+pub fn extract_editing_ident(formula_text: str) -> Option<(u64, str)> {
+    let trimmed = formula_text.trim()
+    if !trimmed.starts_with("=") || formula_text.len() < 2u64 {
+        return .None
+    }
+    let n = formula_text.len()
+    let end = n
+    let start = end
+    while start > 0u64 {
+        let b = formula_text.byte(start - 1u64)
+        let ok = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 46u8 || b >= 128u8
+        if ok {
+            start -= 1u64
+        } else {
+            break
+        }
+    }
+    if start == end {
+        return .None
+    }
+    // Only trigger if preceded by '=', '(', ',', ';', '+', '-', '*', '/', '&', '<', '>', ' '
+    if start > 0u64 {
+        let prev = formula_text.byte(start - 1u64)
+        let is_delim = prev == 61u8 || prev == 40u8 || prev == 44u8 || prev == 59u8
+            || prev == 43u8 || prev == 45u8 || prev == 42u8 || prev == 47u8
+            || prev == 38u8 || prev == 60u8 || prev == 62u8 || prev == 32u8
+        if !is_delim {
+            return .None
+        }
+    }
+    let ident = formula_text[start..end].clone()
+    if ident.len() < 1u64 {
+        return .None
+    }
+    .Some((start, ident))
+}
+
+priv fn func_catalog() -> Vec<FuncHint> {
+    [
+        FuncHint { name: "SUM", sig: "SUM(aralık, ...)", desc: "Toplam (TOPLA)" },
+        FuncHint { name: "SUMIF", sig: "SUMIF(aralık, ölçüt, [toplam])", desc: "Koşullu toplam (ETOPLA)" },
+        FuncHint { name: "SUMIFS", sig: "SUMIFS(toplam, ölçüt_ar1, ölçüt1, ...)", desc: "Çok koşullu toplam" },
+        FuncHint { name: "SUMPRODUCT", sig: "SUMPRODUCT(dizi1, dizi2, ...)", desc: "Çarpımların toplamı" },
+        FuncHint { name: "AVERAGE", sig: "AVERAGE(aralık, ...)", desc: "Aritmetik ortalama" },
+        FuncHint { name: "AVERAGEIF", sig: "AVERAGEIF(aralık, ölçüt, [ort])", desc: "Koşullu ortalama" },
+        FuncHint { name: "AVERAGEIFS", sig: "AVERAGEIFS(ort, ölçüt_ar1, ölçüt1, ...)", desc: "Çok koşullu ortalama" },
+        FuncHint { name: "COUNT", sig: "COUNT(aralık, ...)", desc: "Sayısal hücre sayısı" },
+        FuncHint { name: "COUNTA", sig: "COUNTA(aralık, ...)", desc: "Dolu hücre sayısı" },
+        FuncHint { name: "COUNTIF", sig: "COUNTIF(aralık, ölçüt)", desc: "Koşullu sayım (EĞERSAY)" },
+        FuncHint { name: "COUNTIFS", sig: "COUNTIFS(aralık1, ölçüt1, ...)", desc: "Çok koşullu sayım" },
+        FuncHint { name: "MIN", sig: "MIN(aralık, ...)", desc: "En küçük değer" },
+        FuncHint { name: "MAX", sig: "MAX(aralık, ...)", desc: "En büyük değer" },
+        FuncHint { name: "MINIFS", sig: "MINIFS(aralık, ölçüt_ar1, ölçüt1, ...)", desc: "Koşullu en küçük" },
+        FuncHint { name: "MAXIFS", sig: "MAXIFS(aralık, ölçüt_ar1, ölçüt1, ...)", desc: "Koşullu en büyük" },
+        FuncHint { name: "IF", sig: "IF(koşul, doğru, [yanlış])", desc: "Koşullu dal (EĞER)" },
+        FuncHint { name: "IFS", sig: "IFS(koşul1, değer1, ...)", desc: "Çoklu koşul (ÇOKEĞER)" },
+        FuncHint { name: "IFERROR", sig: "IFERROR(ifade, yedek)", desc: "Hata yakalama" },
+        FuncHint { name: "IFNA", sig: "IFNA(ifade, yedek)", desc: "#N/A yakalama" },
+        FuncHint { name: "SWITCH", sig: "SWITCH(ifade, durum1, sonuç1, ...)", desc: "Eşleşen durumu seç" },
+        FuncHint { name: "AND", sig: "AND(k1, k2, ...)", desc: "Mantıksal VE" },
+        FuncHint { name: "OR", sig: "OR(k1, k2, ...)", desc: "Mantıksal VEYA" },
+        FuncHint { name: "NOT", sig: "NOT(koşul)", desc: "Mantıksal DEĞİL" },
+        FuncHint { name: "VLOOKUP", sig: "VLOOKUP(aranan, tablo, sütun, [yaklaşık])", desc: "Düşey arama" },
+        FuncHint { name: "HLOOKUP", sig: "HLOOKUP(aranan, tablo, satır, [yaklaşık])", desc: "Yatay arama" },
+        FuncHint { name: "XLOOKUP", sig: "XLOOKUP(aranan, arama_ar, dönüş_ar, [yoksa])", desc: "Çapraz arama" },
+        FuncHint { name: "INDEX", sig: "INDEX(aralık, satır, [sütun])", desc: "Konumdan değer al (İNDİS)" },
+        FuncHint { name: "MATCH", sig: "MATCH(aranan, aralık, [tür])", desc: "Sıra numarası bul (KAÇINCI)" },
+        FuncHint { name: "CHOOSE", sig: "CHOOSE(indeks, v1, v2, ...)", desc: "İndekse göre seç" },
+        FuncHint { name: "DATE", sig: "DATE(yıl, ay, gün)", desc: "Tarih seri numarası" },
+        FuncHint { name: "TODAY", sig: "TODAY()", desc: "Bugünün tarihi (BUGÜN)" },
+        FuncHint { name: "NOW", sig: "NOW()", desc: "Şu anki tarih ve saat" },
+        FuncHint { name: "YEAR", sig: "YEAR(tarih)", desc: "Yıl bileşeni" },
+        FuncHint { name: "MONTH", sig: "MONTH(tarih)", desc: "Ay bileşeni (1-12)" },
+        FuncHint { name: "DAY", sig: "DAY(tarih)", desc: "Gün bileşeni (1-31)" },
+        FuncHint { name: "WEEKDAY", sig: "WEEKDAY(tarih, [tür])", desc: "Haftanın günü" },
+        FuncHint { name: "EDATE", sig: "EDATE(tarih, ay_farkı)", desc: "Ay ekle/çıkar" },
+        FuncHint { name: "EOMONTH", sig: "EOMONTH(tarih, ay_farkı)", desc: "Ay sonu tarihi" },
+        FuncHint { name: "DATEDIF", sig: "DATEDIF(başlangıç, bitiş, birim)", desc: "İki tarih farkı (Y/M/D)" },
+        FuncHint { name: "NETWORKDAYS", sig: "NETWORKDAYS(başl, bitiş, [tatiller])", desc: "İş günü sayısı" },
+        FuncHint { name: "DATEVALUE", sig: "DATEVALUE(metin)", desc: "Metinden tarih" },
+        FuncHint { name: "LEFT", sig: "LEFT(metin, [adet])", desc: "Soldan karakter al" },
+        FuncHint { name: "RIGHT", sig: "RIGHT(metin, [adet])", desc: "Sağdan karakter al" },
+        FuncHint { name: "MID", sig: "MID(metin, başla, uzunluk)", desc: "Ortadan parça al" },
+        FuncHint { name: "FIND", sig: "FIND(aranan, metin, [başla])", desc: "Büyük/küçük duyarlı bul" },
+        FuncHint { name: "SEARCH", sig: "SEARCH(aranan, metin, [başla])", desc: "Harf duyarsız bul" },
+        FuncHint { name: "SUBSTITUTE", sig: "SUBSTITUTE(metin, eski, yeni, [sıra])", desc: "Metin değiştir" },
+        FuncHint { name: "REPLACE", sig: "REPLACE(metin, başla, adet, yeni)", desc: "Konumla değiştir" },
+        FuncHint { name: "TEXTJOIN", sig: "TEXTJOIN(ayırıcı, boş_atla, aralık...)", desc: "Ayırıcıyla birleştir" },
+        FuncHint { name: "SPLIT", sig: "SPLIT(metin, ayırıcı, [indeks])", desc: "Ayırıcıya göre böl" },
+        FuncHint { name: "TEXT", sig: "TEXT(sayı, biçim)", desc: "Biçimli metne çevir" },
+        FuncHint { name: "VALUE", sig: "VALUE(metin)", desc: "Metni sayıya çevir" },
+        FuncHint { name: "REPT", sig: "REPT(metin, tekrar)", desc: "Metni yinele" },
+        FuncHint { name: "PROPER", sig: "PROPER(metin)", desc: "Kelime başlarını büyüt" },
+        FuncHint { name: "REGEXMATCH", sig: "REGEXMATCH(metin, desen)", desc: "Doğrusal zamanlı regex eşleşme" },
+        FuncHint { name: "REGEXEXTRACT", sig: "REGEXEXTRACT(metin, desen)", desc: "Regex ile parça çıkar" },
+        FuncHint { name: "REGEXREPLACE", sig: "REGEXREPLACE(metin, desen, yeni)", desc: "Regex ile değiştir" },
+        FuncHint { name: "MEDIAN", sig: "MEDIAN(aralık, ...)", desc: "Ortanca değer" },
+        FuncHint { name: "MODE", sig: "MODE(aralık, ...)", desc: "En sık görülen sayı" },
+        FuncHint { name: "STDEV", sig: "STDEV(aralık, ...)", desc: "Örneklem standart sapma" },
+        FuncHint { name: "VAR", sig: "VAR(aralık, ...)", desc: "Örneklem varyans" },
+        FuncHint { name: "PERCENTILE", sig: "PERCENTILE(aralık, k)", desc: "Yüzdelik dilim (0..1)" },
+        FuncHint { name: "RANK", sig: "RANK(sayı, aralık, [sıra])", desc: "Sıralama derecesi" },
+        FuncHint { name: "ROUND", sig: "ROUND(sayı, [basamak])", desc: "Yuvarla" },
+        FuncHint { name: "MOD", sig: "MOD(sayı, bölen)", desc: "Kalan (modülo)" },
+        FuncHint { name: "INT", sig: "INT(sayı)", desc: "Tam sayıya yuvarla" },
+        FuncHint { name: "PMT", sig: "PMT(oran, dönem, bd, [gd])", desc: "Kredi/taksit ödemesi" },
+        FuncHint { name: "FV", sig: "FV(oran, dönem, ödeme, [bd])", desc: "Gelecek değer" },
+        FuncHint { name: "PV", sig: "PV(oran, dönem, ödeme, [gd])", desc: "Bugünkü değer" },
+        FuncHint { name: "NPV", sig: "NPV(oran, nakit1, ...)", desc: "Net bugünkü değer" },
+        FuncHint { name: "IRR", sig: "IRR(nakit_akışı, [tahmin])", desc: "İç verim oranı" },
+        FuncHint { name: "ISBLANK", sig: "ISBLANK(değer)", desc: "Boş mu?" },
+        FuncHint { name: "ISERROR", sig: "ISERROR(değer)", desc: "Hata mı?" },
+        FuncHint { name: "ISNUMBER", sig: "ISNUMBER(değer)", desc: "Sayı mı?" },
+        FuncHint { name: "ISTEXT", sig: "ISTEXT(değer)", desc: "Metin mi?" },
+        FuncHint { name: "ROW", sig: "ROW([hücre])", desc: "Satır numarası" },
+        FuncHint { name: "COLUMN", sig: "COLUMN([hücre])", desc: "Sütun numarası" },
+        FuncHint { name: "ROWS", sig: "ROWS(aralık)", desc: "Aralıktaki satır sayısı" },
+        FuncHint { name: "COLUMNS", sig: "COLUMNS(aralık)", desc: "Aralıktaki sütun sayısı" },
+    ]
+}
+
+/// Returns up to `max_count` matching function autocomplete hints (prefix matches prioritized).
+pub fn suggest_functions(prefix: str, max_count: u64) -> Vec<FuncHint> {
+    let out: Vec<FuncHint> = []
+    let p_up = ascii_upper(prefix.trim())
+    if p_up.is_empty() || max_count == 0u64 {
+        return out
+    }
+    let cat = func_catalog()
+    // Pass 1: exact prefix match on canonical function name
+    for h in cat {
+        if out.len() >= max_count {
+            return out
+        }
+        if h.name.starts_with(p_up) {
+            out.push(FuncHint { name: h.name.clone(), sig: h.sig.clone(), desc: h.desc.clone() })
+        }
+    }
+    // Pass 2: Turkish description/alias substring match if still room
+    if out.len() < max_count {
+        let p_tr = fold_lower_tr(prefix.trim())
+        for h in cat {
+            if out.len() >= max_count {
+                break
+            }
+            if !h.name.starts_with(p_up) && fold_lower_tr(h.desc).contains(p_tr) {
+                out.push(FuncHint { name: h.name.clone(), sig: h.sig.clone(), desc: h.desc.clone() })
+            }
+        }
+    }
+    out
+}

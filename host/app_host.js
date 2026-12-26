@@ -358,6 +358,11 @@ async function openWindow(bytes, width, height, reduced) {
       if (typeof fn !== 'function') return 0
       return guard(() => fn(handle) >>> 0)
     },
+    setTodaySerial(todaySerial, nowSerial) {
+      const fn = e.sheet_set_today_serial
+      if (typeof fn !== 'function') return 0
+      return guard(() => fn(handle, todaySerial, nowSerial) >>> 0)
+    },
     edit(now, id, command, anchor, caret, data = '', basis = undefined) {
       const payload = encoder.encode(data)
       if (payload.length > MAX_EDIT_BYTES) return false
@@ -1803,6 +1808,12 @@ export async function start(opts = {}) {
       teardown()
     })
     resize()
+    try {
+      const now = new Date()
+      const todaySerial = Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000) + 25569
+      const frac = (now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds()) / 86400
+      ui.setTodaySerial(todaySerial, todaySerial + frac)
+    } catch {}
     void restoreFromLocalDb()
   } catch (err) {
     teardown()

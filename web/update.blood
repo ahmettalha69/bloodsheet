@@ -196,7 +196,6 @@ pub fn AppModel.begin_type_host(mut s: AppModel, data: [u8]) -> u32 {
     let blen = text.len()
     s.formula_field.select(blen, blen)
     s.formula_dirty = true
-    s.pending_focus_formula = true
     1u32
 }
 
@@ -206,6 +205,10 @@ pub fn formula_input_id() -> ui.Id {
 
 pub fn find_input_id() -> ui.Id {
     ui.Id.root().child("app-stack").child("root").child("find-bar").child("find-input")
+}
+
+pub fn name_range_input_id() -> ui.Id {
+    ui.Id.root().child("app-stack").child("root").child("name-bar").child("name-range-input")
 }
 
 pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -250,8 +253,67 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 }
             }
         }
+        .ApplyFormulaSuggestion { name, start_pos } => {
+            let cur = s.formula_field.value.clone()
+            let prefix = if start_pos <= cur.len() { cur[0u64..start_pos].clone() } else { "=" }
+            let next = "${prefix}${name}("
+            let nlen = next.len()
+            s.formula_field.set(next)
+            s.formula_field.select(nlen, nlen)
+            s.formula_dirty = true
+            cmds.focus(formula_input_id())
+        }
+        .OpenNameRange => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.name_bar_open = true
+            s.name_range_field.set("")
+            let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, s.find_open || s.name_bar_open)
+            s.vis_rows = vr
+            s.vis_cols = vc
+            cmds.focus(name_range_input_id())
+        }
+        .CloseNameRange => {
+            s.name_bar_open = false
+            let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, s.find_open)
+            s.vis_rows = vr
+            s.vis_cols = vc
+            cmds.focus(ui.Id.none())
+        }
+        .NameRangeChange { change } => {
+            let _ = s.name_range_field.apply_change(change)
+        }
+        .CommitNameRange => {
+            let nm = s.name_range_field.value.trim()
+            let range = s.selection_range()
+            if s.wb.define_name(nm, s.wb.active_sheet, range) {
+                let rlbl = core.format_range(range)
+                s.status_msg = "Ad tanımlandı: ${nm} (${rlbl})"
+                s.name_bar_open = false
+                let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, s.find_open)
+                s.vis_rows = vr
+                s.vis_cols = vc
+            } else {
+                s.status_msg = "Geçersiz aralık adı (A1 formatı kullanılamaz)"
+            }
+            cmds.focus(ui.Id.none())
+        }
         .CommitFormula => {
-            if s.renaming_sheet is .Some(sh_idx) {
+            if s.name_bar_open {
+                let nm = s.name_range_field.value.trim()
+                let range = s.selection_range()
+                if s.wb.define_name(nm, s.wb.active_sheet, range) {
+                    let rlbl = core.format_range(range)
+                    s.status_msg = "Ad tanımlandı: ${nm} (${rlbl})"
+                    s.name_bar_open = false
+                    let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, s.find_open)
+                    s.vis_rows = vr
+                    s.vis_cols = vc
+                } else {
+                    s.status_msg = "Geçersiz aralık adı"
+                }
+                cmds.focus(ui.Id.none())
+            } else if s.renaming_sheet is .Some(sh_idx) {
                 let nm = s.rename_field.value.clone()
                 s.wb.rename_sheet(sh_idx, nm)
                 s.renaming_sheet = .None
@@ -281,6 +343,12 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             if s.context_menu is .Some(_) || s.sheet_menu is .Some(_) {
                 s.context_menu = .None
                 s.sheet_menu = .None
+            } else if s.name_bar_open {
+                s.name_bar_open = false
+                let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, s.find_open)
+                s.vis_rows = vr
+                s.vis_cols = vc
+                cmds.focus(ui.Id.none())
             } else if s.renaming_sheet is .Some(_) {
                 s.renaming_sheet = .None
                 cmds.focus(ui.Id.none())

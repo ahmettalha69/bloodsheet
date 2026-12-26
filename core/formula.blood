@@ -46,6 +46,7 @@ pub enum ExprNode {
     Error { e: CellError },
     Cell { target: CellRef },
     Range { target: RangeRef },
+    Named { name: str },
     Unary { op: UnaryOp, rhs: u32 },
     Binary { op: BinOp, lhs: u32, rhs: u32 },
     Call { name: str, args: Vec<u32> },
@@ -61,6 +62,7 @@ pub struct FormulaAst {
 pub enum DepRef {
     Cell { target: CellRef },
     Range { target: RangeRef },
+    Named { name: str },
 }
 
 @derive(Eq, Show)
@@ -427,20 +429,25 @@ priv fn parse_pow(mut p: Parser, depth: u32) -> u32 fails { CellError } {
 }
 
 priv fn parse_ref_or_range(mut p: Parser, move sheet: Option<str>, first_ident: str) -> u32 fails { CellError } {
-    let .Some(start_coord) = parse_a1(first_ident) else { fail .Name }
-    if p.peek() is .Colon {
-        p.bump()
-        match p.peek() {
-            .Ident { s: second } => {
-                p.bump()
-                let .Some(end_coord) = parse_a1(second) else { fail .Ref }
-                let range = CellRange { start: start_coord, end: end_coord }.normalized()
-                return p.emit(.Range { target: RangeRef { sheet: move sheet, range } })?
+    if parse_a1(first_ident) is .Some(start_coord) {
+        if p.peek() is .Colon {
+            p.bump()
+            match p.peek() {
+                .Ident { s: second } => {
+                    p.bump()
+                    let .Some(end_coord) = parse_a1(second) else { fail .Ref }
+                    let range = CellRange { start: start_coord, end: end_coord }.normalized()
+                    return p.emit(.Range { target: RangeRef { sheet: move sheet, range } })?
+                }
+                _ => fail .Parse,
             }
-            _ => fail .Parse,
         }
+        return p.emit(.Cell { target: CellRef { sheet: move sheet, coord: start_coord } })?
     }
-    p.emit(.Cell { target: CellRef { sheet: move sheet, coord: start_coord } })?
+    if sheet is .None && !(p.peek() is .Colon) && !first_ident.contains("$$") {
+        return p.emit(.Named { name: first_ident.clone() })?
+    }
+    fail .Name
 }
 
 priv fn parse_primary(mut p: Parser, depth: u32) -> u32 fails { CellError } {
@@ -553,14 +560,91 @@ priv fn clone_opt_str(o: Option<str>) -> Option<str> {
     }
 }
 
-/// Extracts all direct cell and range references from a parsed formula AST.
+/// Extracts all direct cell, range, and named references from a parsed formula AST.
 pub fn collect_deps(ast: FormulaAst) -> Vec<DepRef> {
     let deps: Vec<DepRef> = []
     for node in ast.nodes {
         match node {
             .Cell { target } => deps.push(.Cell { target: CellRef { sheet: clone_opt_str(target.sheet), coord: target.coord } }),
             .Range { target } => deps.push(.Range { target: RangeRef { sheet: clone_opt_str(target.sheet), range: target.range } }),
+            .Named { name } => deps.push(.Named { name: name.clone() }),
             _ => (),
+        }
+    }
+    deps
+}
+
+/// Leniently extracts cell, range, and named references even from an in-progress formula being edited.
+pub fn extract_formula_refs_lenient(raw: str) -> Vec<DepRef> {
+    let deps: Vec<DepRef> = []
+    let trimmed = raw.trim()
+    if !trimmed.starts_with("=") {
+        return deps
+    }
+    let body = trimmed[1u64..trimmed.len()].clone()
+    let toks = match try tokenize(body) {
+        .Ok(t) => move t,
+        .Err(_) => return deps,
+    }
+    let i: u64 = 0u64
+    let n = toks.len()
+    while i < n {
+        let sheet_opt: Option<str> = .None
+        let start_i = i
+        match toks[i] {
+            .QuotedSheet { s } => {
+                if i + 1u64 < n && toks[i + 1u64] is .Bang {
+                    sheet_opt = .Some(s.clone())
+                    i += 2u64
+                } else {
+                    i += 1u64
+                    continue
+                }
+            }
+            .Ident { s } => {
+                if i + 1u64 < n && toks[i + 1u64] is .Bang {
+                    sheet_opt = .Some(s.clone())
+                    i += 2u64
+                }
+            }
+            _ => {
+                i += 1u64
+                continue
+            }
+        }
+        if i < n {
+            if toks[i] is .Ident { s: ident } {
+                let is_call = i + 1u64 < n && toks[i + 1u64] is .LParen
+                if !is_call {
+                    if parse_a1(ident) is .Some(c1) {
+                        if i + 2u64 < n && toks[i + 1u64] is .Colon {
+                            if toks[i + 2u64] is .Ident { s: ident2 } {
+                                if parse_a1(ident2) is .Some(c2) {
+                                    deps.push(.Range {
+                                        target: RangeRef {
+                                            sheet: move sheet_opt,
+                                            range: CellRange { start: c1, end: c2 }.normalized(),
+                                        },
+                                    })
+                                    i += 3u64
+                                    continue
+                                }
+                            }
+                        }
+                        deps.push(.Cell { target: CellRef { sheet: move sheet_opt, coord: c1 } })
+                        i += 1u64
+                        continue
+                    } else if sheet_opt is .None {
+                        let up = ascii_upper(ident)
+                        if up != "TRUE" && up != "FALSE" && ident != "DOĞRU" && ident != "YANLIŞ" {
+                            deps.push(.Named { name: ident.clone() })
+                        }
+                    }
+                }
+            }
+        }
+        if i == start_i {
+            i += 1u64
         }
     }
     deps

@@ -385,3 +385,13 @@ pub fn sheet_edit_rev(handle: u64) -> u32 {
     defer { std.hot.box_put<State>(handle, move s) }
     s.model.wb.edit_rev.to_u32()
 }
+
+@export("sheet_set_today_serial")
+pub fn sheet_set_today_serial(handle: u64, today_serial: f64, now_serial: f64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.wb.set_today_serial(today_serial, now_serial)
+    s.model.wb.rebuild_graph_and_recalc()
+    s.surface.win.invalidate()
+    1u32
+}

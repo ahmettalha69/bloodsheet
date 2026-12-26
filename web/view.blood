@@ -264,6 +264,7 @@ priv fn draw_context_menu(s: AppModel, menu: ContextMenu, pal: Palette, mut v: u
                 ctx_menu_row(mut v, "m-clear", "İçeriği Temizle", "Del", item_st, lbl_st, kbd_st, .ClearSelection)
                 ctx_menu_row(mut v, "m-bold", "Kalın Yazı", "Ctrl+B", item_st, lbl_st, kbd_st, .ToggleBold)
                 ctx_menu_row(mut v, "m-merge", "Hücreleri Birleştir", "", item_st, lbl_st, kbd_st, .ToggleMerge)
+                ctx_menu_row(mut v, "m-name", "Aralığa Ad Ver", "", item_st, lbl_st, kbd_st, .OpenNameRange)
                 ctx_menu_row(mut v, "m-clrst", "Biçimi Temizle", "", item_st, lbl_st, kbd_st, .ClearStyles)
 
                 v.rect("sep2", ui.Box { w: .Fill, h: .Fixed(1.0), style: sep_st })
@@ -343,14 +344,130 @@ priv fn is_find_match(s: AppModel, coord: core.CellCoord) -> bool {
     false
 }
 
+priv fn collect_formula_ref_highlights(s: AppModel) -> Vec<(core.CellRange, u32)> {
+    let out: Vec<(core.CellRange, u32)> = []
+    let raw = s.formula_field.value.trim()
+    if !raw.starts_with("=") {
+        return out
+    }
+    let colors: [u32; 4] = [0x3b82f6u32, 0x10b981u32, 0xf59e0bu32, 0xa855f7u32]
+    let deps = core.extract_formula_refs_lenient(raw)
+    let sh = s.wb.active_sheet
+    let ci: u64 = 0u64
+    for d in deps {
+        let maybe_rng: Option<core.CellRange> = match d {
+            .Cell { target } => {
+                if core.resolve_sheet_idx(s.wb, sh, target.sheet) == .Some(sh) {
+                    .Some(core.CellRange { start: target.coord, end: target.coord })
+                } else {
+                    .None
+                }
+            }
+            .Range { target } => {
+                if core.resolve_sheet_idx(s.wb, sh, target.sheet) == .Some(sh) {
+                    .Some(target.range.normalized())
+                } else {
+                    .None
+                }
+            }
+            .Named { name } => {
+                if s.wb.resolve_name(name) is .Some(nt) {
+                    if nt.sheet_idx == sh { .Some(nt.range.normalized()) } else { .None }
+                } else {
+                    .None
+                }
+            }
+        }
+        if maybe_rng is .Some(r) {
+            out.push((r, colors[ci % 4u64]))
+            ci += 1u64
+        }
+    }
+    out
+}
+
+priv fn ref_highlight_color(highlights: [(core.CellRange, u32)], coord: core.CellCoord) -> Option<u32> {
+    for h in highlights {
+        if h.0.contains(coord) {
+            return .Some(h.1)
+        }
+    }
+    .None
+}
+
+priv fn find_selection_named_label(s: AppModel, sel: core.CellRange) -> Option<str> {
+    let sh = s.wb.active_sheet
+    let keys = s.wb.named_ranges.keys_view()
+    for k in keys {
+        if s.wb.named_ranges.get_view(k) is .Some(nt) {
+            if nt.sheet_idx == sh && nt.range.normalized() == sel.normalized() {
+                return .Some(nt.display_name.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn draw_formula_autocomplete(
+    s: AppModel,
+    start_pos: u64,
+    hints: [core.FuncHint],
+    pal: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let card_st = v.style(ui.Style {
+        overlay: true,
+        bg: .Some(pal.toolbar_bg),
+        border_w: 1.0,
+        border: .Some(pal.accent),
+        radius: 8.0,
+        pad: ui.Insets.all(6.0),
+        shadow_blur: 18.0,
+        shadow_dy: 6.0,
+        shadow_alpha: 0.45,
+        clip_children: true,
+    })
+    let row_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.btn_hover),
+        pressed_bg: .Some(pal.btn_pressed),
+        radius: 5.0,
+        pad: ui.Insets.xy(8.0, 4.0),
+    })
+    let fn_st = v.style(ui.Style { color: .Some(pal.accent), font: ui.Font.sized(12.0, ui.FACE_BOLD) })
+    let sig_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(11.5, ui.FACE_MONO) })
+    let desc_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    let _ = s
+
+    let top_y = TOOLBAR_H + FORMAT_BAR_H + FORMULA_H + 2.0
+    let pos_pad = ui.Insets { left: 120.0, top: top_y, right: 0.0, bottom: 0.0, specified: true }
+    v.col("ac-layer", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
+        v.col("ac-card", ui.Box { w: .Fixed(560.0), h: .Hug, gap: 2.0, style: card_st }) { mut v =>
+            let i: u64 = 0u64
+            while i < hints.len() {
+                let h = hints[i]
+                let fname = h.name.clone()
+                v.row("ac_${i}", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 10.0, align: .Center, style: row_st }) { mut v =>
+                    v.on_click(.ApplyFormulaSuggestion { name: fname, start_pos })
+                    v.text_box("n", h.name.clone(), .Fixed(112.0), .Fixed(20.0), fn_st)
+                    v.text_box("s", h.sig.clone(), .Fill, .Fixed(20.0), sig_st)
+                    v.text_box("d", h.desc.clone(), .Fixed(152.0), .Fixed(20.0), desc_st)
+                }
+                i += 1u64
+            }
+        }
+    }
+}
+
 pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
     register_shortcuts(mut v)
 
     let vw = v.width()
     let vh = v.height()
-    let (vis_rows, _vis_cols) = calc_visible_dims(vw, vh, s.find_open)
+    let (vis_rows, _vis_cols) = calc_visible_dims(vw, vh, s.find_open || s.name_bar_open)
     let pal = palette(s.dark_theme)
     let sel_range = s.selection_range()
+    let ref_highlights = collect_formula_ref_highlights(s)
     let sh_idx = s.wb.active_sheet
     let freeze_r = if sh_idx < s.wb.sheets.len() { s.wb.sheets[sh_idx].freeze_rows } else { 0u32 }
     let freeze_c = if sh_idx < s.wb.sheets.len() { s.wb.sheets[sh_idx].freeze_cols } else { 0u32 }
@@ -602,23 +719,43 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 tool_btn(mut v, "f-brd", "Kenar", if act_st.border_mask != 0u8 { fmt_on_st } else { fmt_btn_st }, .ToggleBorder)
                 tool_btn(mut v, "f-mrg", "Birleştir", fmt_btn_st, .ToggleMerge)
                 tool_btn(mut v, "f-cf", "Koşullu", fmt_btn_st, .CycleCondFormat)
+                tool_btn(mut v, "f-name", "Ad Ver", if s.name_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenNameRange)
                 tool_btn(mut v, "f-clr", "Biçim ×", fmt_btn_st, .ClearStyles)
             }
 
             // 2. Formula Bar
             v.row("formula-bar", ui.Box { w: .Fill, h: .Fixed(FORMULA_H), gap: 8.0, align: .Center, style: formula_bar_st }) { mut v =>
-                let sel_label = core.format_range(sel_range)
-                v.text_box("cell-ref", sel_label, .Fixed(82.0), .Fixed(26.0), ref_box_st)
+                let sel_label = find_selection_named_label(s, sel_range) ?? core.format_range(sel_range)
+                v.text_box("cell-ref", sel_label, .Fixed(92.0), .Fixed(26.0), ref_box_st)
                 v.text("fx", "fx", fx_st)
                 v.text_field(
                     "formula-input",
-                    "Formül veya değer",
+                    "Formül veya değer (ör. =SUMIFS(...) · =Tutarlar)",
                     s.formula_field,
                     ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: field_st },
                     |move ch| .FormulaChange { change: move ch },
                 )
                 tool_btn(mut v, "apply-f", "Uygula", accent_btn_st, .CommitFormula)
                 tool_btn(mut v, "cancel-f", "İptal", btn_st, .CancelFormula)
+            }
+
+            // 2a. Optional Named Range Definition Bar (Phase 7)
+            if s.name_bar_open {
+                let rng_lbl = core.format_range(sel_range)
+                v.row("name-bar", ui.Box { w: .Fill, h: .Fixed(NAME_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+                    v.text("nlbl", "Aralık Adı (${rng_lbl}):", muted_st)
+                    v.text_field(
+                        "name-range-input",
+                        "Örn: SatisTutarlari",
+                        s.name_range_field,
+                        ui.FieldSpec { w: .Fixed(200.0), h: .Fixed(26.0), style: find_field_st },
+                        |move ch| .NameRangeChange { change: move ch },
+                    )
+                    tool_btn(mut v, "n-ok", "Kaydet", accent_btn_st, .CommitNameRange)
+                    tool_btn(mut v, "n-no", "Kapat", btn_st, .CloseNameRange)
+                    v.space()
+                    v.text("n-tip", "Formüllerde doğrudan ad ile kullanın: =SUM(Tutarlar)", muted_st)
+                }
             }
 
             // 2b. Optional Find & Replace Bar (Ctrl+F / Ctrl+H)
@@ -708,6 +845,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                 let in_sel = sel_range.contains(coord)
                                 let in_fill = if autofill_preview is .Some(fr) { fr.contains(coord) && !in_sel } else { false }
                                 let is_match = is_find_match(s, coord)
+                                let ref_rgb: Option<u32> = if !is_active { ref_highlight_color(ref_highlights.view_of(), coord) } else { .None }
                                 let cstyle = s.wb.get_cell_style(sh_idx, coord)
                                 let cf = s.wb.eval_cond_format(sh_idx, coord)
                                 let has_custom_bg = core.has_rgb(cf.bg_rgb) || core.has_rgb(cstyle.bg_rgb)
@@ -715,6 +853,16 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
 
                                 let cst = if is_active {
                                     cell_active_st
+                                } else if ref_rgb is .Some(hrgb) {
+                                    let hc = ui.Color.from_rgb(hrgb, 1.0)
+                                    let hbg = ui.Color.from_rgb(hrgb, if s.dark_theme { 0.16 } else { 0.12 })
+                                    v.style(ui.Style {
+                                        bg: .Some(hbg),
+                                        border_w: if s.formula_dirty { 2.0 } else { 1.5 },
+                                        border: .Some(hc),
+                                        pad: ui.Insets.xy(5.0, 3.0),
+                                        clip_children: true,
+                                    })
                                 } else if in_fill {
                                     cell_fill_st
                                 } else if is_match {
@@ -865,6 +1013,14 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     v.text("stats", "Adet: ${stats.count} · Toplam: ${sum_s} · Ort: ${avg_s}", stat_st)
                 } else {
                     v.text("stats", "Adet: ${stats.count} · Satır ${s.scroll_row + 1u32}", muted_st)
+                }
+            }
+        }
+        if s.formula_dirty && s.context_menu is .None && s.sheet_menu is .None {
+            if core.extract_editing_ident(s.formula_field.value) is .Some((start_pos, ident)) {
+                let hints = core.suggest_functions(ident, 6u64)
+                if hints.len() > 0u64 {
+                    draw_formula_autocomplete(s, start_pos, hints.view_of(), pal, mut v)
                 }
             }
         }

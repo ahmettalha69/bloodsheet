@@ -47,11 +47,20 @@ pub struct UndoEntry {
     pub edits: Vec<CellEdit>
 }
 
+pub struct NamedTarget {
+    pub display_name: str
+    pub sheet_idx: u64
+    pub range: CellRange
+}
+
 pub struct Workbook {
     pub sheets: Vec<Sheet>
     pub active_sheet: u64 = 0u64
     pub graph: DepGraph
     pub styles: StyleTable
+    pub named_ranges: std.SecureMap<str, NamedTarget>
+    pub today_serial: f64 = 46022.0
+    pub now_serial: f64 = 46022.5
     pub undo_stack: Vec<UndoEntry>
     pub redo_stack: Vec<UndoEntry>
     pub edit_rev: u64 = 0u64
@@ -424,8 +433,59 @@ pub fn Workbook.new() -> Workbook {
         active_sheet: 0u64,
         graph: DepGraph.new(77u64),
         styles: StyleTable.new(),
+        named_ranges: std.SecureMap.with_key<str, NamedTarget>(make_sip_key(0x9e37_79b9u64)),
+        today_serial: 46022.0,
+        now_serial: 46022.5,
         undo_stack: [],
         redo_stack: [],
+    }
+}
+
+/// Defines or updates a workbook-level Named Range (e.g., `Tutarlar -> Satışlar!E2:E6`).
+pub fn Workbook.define_name(mut wb: Workbook, raw_name: str, sheet_idx: u64, range: CellRange) -> bool {
+    let clean = raw_name.trim()
+    if clean.is_empty() || sheet_idx >= wb.sheets.len() {
+        return false
+    }
+    // Disallow names that look like A1 cell coordinates
+    if parse_a1(clean) is .Some(_) {
+        return false
+    }
+    let key = fold_lower_tr(clean)
+    wb.named_ranges.insert(key, NamedTarget {
+        display_name: clean.clone(),
+        sheet_idx,
+        range: range.normalized(),
+    })
+    wb.rebuild_graph_and_recalc()
+    wb.edit_rev += 1u64
+    true
+}
+
+pub fn Workbook.delete_name(mut wb: Workbook, raw_name: str) -> bool {
+    let key = fold_lower_tr(raw_name.trim())
+    if wb.named_ranges.remove(key) is .Some(_) {
+        wb.rebuild_graph_and_recalc()
+        wb.edit_rev += 1u64
+        true
+    } else {
+        false
+    }
+}
+
+pub fn Workbook.resolve_name(wb: Workbook, raw_name: str) -> Option<NamedTarget> {
+    let key = fold_lower_tr(raw_name.trim())
+    if wb.named_ranges.get_view(key) is .Some(nt) {
+        .Some(NamedTarget { display_name: nt.display_name.clone(), sheet_idx: nt.sheet_idx, range: nt.range })
+    } else {
+        .None
+    }
+}
+
+pub fn Workbook.set_today_serial(mut wb: Workbook, today: f64, now_val: f64) {
+    if std.f64.is_finite(today) && today >= 1.0 {
+        wb.today_serial = std.f64.floor(today)
+        wb.now_serial = if std.f64.is_finite(now_val) && now_val >= 1.0 { now_val } else { wb.today_serial }
     }
 }
 
@@ -540,7 +600,7 @@ pub fn Workbook.populated_count(wb: Workbook, sheet_idx: u64) -> u64 {
     wb.sheets[sheet_idx].cells.len()
 }
 
-priv fn resolve_sheet_idx(wb: Workbook, current_sheet: u64, opt_name: Option<str>) -> Option<u64> {
+pub fn resolve_sheet_idx(wb: Workbook, current_sheet: u64, opt_name: Option<str>) -> Option<u64> {
     match opt_name {
         .None => .Some(current_sheet),
         .Some(name) => wb.find_sheet(name),
@@ -566,6 +626,22 @@ priv fn expand_dep_keys(wb: Workbook, current_sheet: u64, ast: FormulaAst) -> Ve
                             let c = norm.start.col
                             while c <= norm.end.col {
                                 keys.push(pack_sheet_cell(sh_idx.to_u32(), CellCoord { row: r, col: c }))
+                                c += 1u32
+                            }
+                            r += 1u32
+                        }
+                    }
+                }
+            }
+            .Named { name } => {
+                if wb.resolve_name(name) is .Some(nt) {
+                    let norm = nt.range.normalized()
+                    if norm.cell_count() <= MAX_RANGE_CELLS {
+                        let r = norm.start.row
+                        while r <= norm.end.row {
+                            let c = norm.start.col
+                            while c <= norm.end.col {
+                                keys.push(pack_sheet_cell(nt.sheet_idx.to_u32(), CellCoord { row: r, col: c }))
                                 c += 1u32
                             }
                             r += 1u32
@@ -638,7 +714,7 @@ priv fn apply_raw_without_recalc(mut wb: Workbook, sheet_idx: u64, coord: CellCo
     cell_key
 }
 
-priv fn eval_range_values(wb: Workbook, current_sheet: u64, target: RangeRef) -> Vec<CellValue> fails { CellError } {
+pub fn eval_range_values(wb: Workbook, current_sheet: u64, target: RangeRef) -> Vec<CellValue> fails { CellError } {
     let .Some(sh_idx) = resolve_sheet_idx(wb, current_sheet, target.sheet) else { fail .Ref }
     let norm = target.range.normalized()
     if norm.cell_count() > MAX_RANGE_CELLS {
@@ -657,7 +733,7 @@ priv fn eval_range_values(wb: Workbook, current_sheet: u64, target: RangeRef) ->
     out
 }
 
-priv fn collect_arg_values(wb: Workbook, sheet_idx: u64, ast: FormulaAst, args: [u32], depth: u32) -> Vec<CellValue> fails { CellError } {
+pub fn collect_arg_values(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> Vec<CellValue> fails { CellError } {
     let out: Vec<CellValue> = []
     for arg_id in args {
         let node = ast.nodes[arg_id.to_u64()]
@@ -668,8 +744,24 @@ priv fn collect_arg_values(wb: Workbook, sheet_idx: u64, ast: FormulaAst, args: 
                     out.push(move v)
                 }
             }
+            .Named { name } => {
+                let .Some(nt) = wb.resolve_name(name) else { fail .Name }
+                let norm = nt.range.normalized()
+                if norm.cell_count() > MAX_RANGE_CELLS {
+                    fail .Ref
+                }
+                let r = norm.start.row
+                while r <= norm.end.row {
+                    let c = norm.start.col
+                    while c <= norm.end.col {
+                        out.push(wb.get_value(nt.sheet_idx, CellCoord { row: r, col: c }))
+                        c += 1u32
+                    }
+                    r += 1u32
+                }
+            }
             _ => {
-                let v = eval_node(wb, sheet_idx, ast, arg_id, depth + 1u32)
+                let v = eval_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32)
                 out.push(move v)
             }
         }
@@ -727,43 +819,20 @@ priv fn eval_binary(op: BinOp, lv: CellValue, rv: CellValue) -> CellValue {
     }
 }
 
-priv fn eval_call(wb: Workbook, sheet_idx: u64, ast: FormulaAst, name: str, args: [u32], depth: u32) -> CellValue {
-    // Normalize Turkish & English function names
-    let fn_name = if name == "TOPLA" { "SUM" }
-        else if name == "AVG" || name == "ORTALAMA" { "AVERAGE" }
-        else if name == "MAK" { "MAX" }
-        else if name == "SAY" { "COUNT" }
-        else if name == "EĞER" || name == "EGER" { "IF" }
-        else if name == "VE" { "AND" }
-        else if name == "VEYA" { "OR" }
-        else if name == "DEĞİL" || name == "DEGIL" { "NOT" }
-        else if name == "EĞERHATA" || name == "EGERHATA" { "IFERROR" }
-        else if name == "YUVARLA" { "ROUND" }
-        else if name == "MUTLAK" { "ABS" }
-        else if name == "TABANAYUVARLA" { "FLOOR" }
-        else if name == "TAVANAYUVARLA" { "CEIL" }
-        else if name == "KAREKÖK" || name == "KAREKOK" { "SQRT" }
-        else if name == "KUVVET" { "POWER" }
-        else if name == "UZUNLUK" { "LEN" }
-        else if name == "BİRLEŞTİR" || name == "BIRLESTIR" || name == "CONCATENATE" { "CONCAT" }
-        else if name == "BÜYÜKHARF" || name == "BUYUKHARF" { "UPPER" }
-        else if name == "KÜÇÜKHARF" || name == "KUCUKHARF" { "LOWER" }
-        else if name == "KIRP" { "TRIM" }
-        else if name == "DÜŞEYARA" || name == "DUSEYARA" { "VLOOKUP" }
-        else if name == "ÇAPRAZARA" || name == "CAPRAZARA" { "XLOOKUP" }
-        else { name }
+priv fn eval_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, name: str, args: [u32], depth: u32) -> CellValue {
+    let fn_name = normalize_fn_name(name)
 
     // Lazy / special control-flow functions first
     if fn_name == "IF" {
         if args.len() < 2u64 || args.len() > 3u64 {
             return .Error { e: .Value }
         }
-        let cond_v = eval_node(wb, sheet_idx, ast, args[0u64], depth + 1u32)
+        let cond_v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
         let cond = try { cond_v.to_bool()? } catch { e => return .Error { e } }
         if cond {
-            return eval_node(wb, sheet_idx, ast, args[1u64], depth + 1u32)
+            return eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
         } else if args.len() == 3u64 {
-            return eval_node(wb, sheet_idx, ast, args[2u64], depth + 1u32)
+            return eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
         } else {
             return .Bool { b: false }
         }
@@ -773,9 +842,9 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, ast: FormulaAst, name: str, args
         if args.len() != 2u64 {
             return .Error { e: .Value }
         }
-        let first = eval_node(wb, sheet_idx, ast, args[0u64], depth + 1u32)
+        let first = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
         match first {
-            .Error { .. } => return eval_node(wb, sheet_idx, ast, args[1u64], depth + 1u32),
+            .Error { .. } => return eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32),
             _ => return first,
         }
     }
@@ -784,16 +853,13 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, ast: FormulaAst, name: str, args
         if args.len() < 3u64 || args.len() > 4u64 {
             return .Error { e: .Value }
         }
-        let needle = eval_node(wb, sheet_idx, ast, args[0u64], depth + 1u32)
+        let needle = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
         match needle {
             .Error { e } => return .Error { e },
             _ => (),
         }
-        let range_node = ast.nodes[args[1u64].to_u64()]
-        let .Range { target } = range_node else { return .Error { e: .Value } }
-        let .Some(sh_idx) = resolve_sheet_idx(wb, sheet_idx, target.sheet) else { return .Error { e: .Ref } }
-        let norm = target.range.normalized()
-        let col_idx_v = eval_node(wb, sheet_idx, ast, args[2u64], depth + 1u32)
+        let .Some((sh_idx, norm)) = resolve_range_arg(wb, sheet_idx, ast, args[1u64]) else { return .Error { e: .Value } }
+        let col_idx_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
         let col_idx_f = try { col_idx_v.to_number()? } catch { e => return .Error { e } }
         let col_idx_i = std.f64.floor(col_idx_f).to_i64()
         let width_cols = (norm.end.col - norm.start.col).to_i64() + 1i64
@@ -801,7 +867,7 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, ast: FormulaAst, name: str, args
             return .Error { e: .Ref }
         }
         let approx = if args.len() == 4u64 {
-            let av = eval_node(wb, sheet_idx, ast, args[3u64], depth + 1u32)
+            let av = eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32)
             try { av.to_bool()? } catch { e => return .Error { e } }
         } else {
             true
@@ -831,17 +897,15 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, ast: FormulaAst, name: str, args
         if args.len() < 3u64 || args.len() > 4u64 {
             return .Error { e: .Value }
         }
-        let needle = eval_node(wb, sheet_idx, ast, args[0u64], depth + 1u32)
+        let needle = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
         match needle {
             .Error { e } => return .Error { e },
             _ => (),
         }
-        let lookup_node = ast.nodes[args[1u64].to_u64()]
-        let return_node = ast.nodes[args[2u64].to_u64()]
-        let .Range { target: l_target } = lookup_node else { return .Error { e: .Value } }
-        let .Range { target: r_target } = return_node else { return .Error { e: .Value } }
-        let l_vals = try { eval_range_values(wb, sheet_idx, l_target)? } catch { e => return .Error { e } }
-        let r_vals = try { eval_range_values(wb, sheet_idx, r_target)? } catch { e => return .Error { e } }
+        let l_one: Vec<u32> = [args[1u64]]
+        let r_one: Vec<u32> = [args[2u64]]
+        let l_vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, l_one.view_of(), depth)? } catch { e => return .Error { e } }
+        let r_vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, r_one.view_of(), depth)? } catch { e => return .Error { e } }
         if l_vals.len() != r_vals.len() {
             return .Error { e: .Value }
         }
@@ -853,14 +917,14 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, ast: FormulaAst, name: str, args
             i += 1u64
         }
         if args.len() == 4u64 {
-            return eval_node(wb, sheet_idx, ast, args[3u64], depth + 1u32)
+            return eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32)
         }
         return .Error { e: .Na }
     }
 
     // Aggregate functions
     if fn_name == "SUM" || fn_name == "AVERAGE" || fn_name == "MIN" || fn_name == "MAX" || fn_name == "COUNT" || fn_name == "COUNTA" {
-        let vals = try { collect_arg_values(wb, sheet_idx, ast, args, depth)? } catch { e => return .Error { e } }
+        let vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, args, depth)? } catch { e => return .Error { e } }
         if fn_name == "COUNTA" {
             let n: u64 = 0u64
             for v in vals {
@@ -905,7 +969,7 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, ast: FormulaAst, name: str, args
 
     // Logical functions
     if fn_name == "AND" || fn_name == "OR" {
-        let vals = try { collect_arg_values(wb, sheet_idx, ast, args, depth)? } catch { e => return .Error { e } }
+        let vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, args, depth)? } catch { e => return .Error { e } }
         if vals.len() == 0u64 {
             return .Error { e: .Value }
         }
@@ -932,29 +996,29 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, ast: FormulaAst, name: str, args
 
     if fn_name == "NOT" {
         if args.len() != 1u64 { return .Error { e: .Value } }
-        let v = eval_node(wb, sheet_idx, ast, args[0u64], depth + 1u32)
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
         let b = try { v.to_bool()? } catch { e => return .Error { e } }
         return .Bool { b: !b }
     }
 
     // Math functions
-    if fn_name == "ABS" || fn_name == "FLOOR" || fn_name == "CEIL" || fn_name == "CEILING" || fn_name == "SQRT" {
+    if fn_name == "ABS" || fn_name == "FLOOR" || fn_name == "CEIL" || fn_name == "SQRT" {
         if args.len() != 1u64 { return .Error { e: .Value } }
-        let v = eval_node(wb, sheet_idx, ast, args[0u64], depth + 1u32)
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
         let x = try { v.to_number()? } catch { e => return .Error { e } }
         if fn_name == "ABS" { return .Number { v: std.f64.abs(x) } }
         if fn_name == "FLOOR" { return .Number { v: std.f64.floor(x) } }
-        if fn_name == "CEIL" || fn_name == "CEILING" { return .Number { v: std.f64.ceil(x) } }
+        if fn_name == "CEIL" { return .Number { v: std.f64.ceil(x) } }
         if x < 0.0 { return .Error { e: .Num } }
         return .Number { v: std.f64.sqrt(x) }
     }
 
     if fn_name == "ROUND" {
         if args.len() < 1u64 || args.len() > 2u64 { return .Error { e: .Value } }
-        let v = eval_node(wb, sheet_idx, ast, args[0u64], depth + 1u32)
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
         let x = try { v.to_number()? } catch { e => return .Error { e } }
         let digits: f64 = if args.len() == 2u64 {
-            let dv = eval_node(wb, sheet_idx, ast, args[1u64], depth + 1u32)
+            let dv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
             try { dv.to_number()? } catch { e => return .Error { e } }
         } else {
             0.0
@@ -969,8 +1033,8 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, ast: FormulaAst, name: str, args
 
     if fn_name == "POWER" {
         if args.len() != 2u64 { return .Error { e: .Value } }
-        let av = eval_node(wb, sheet_idx, ast, args[0u64], depth + 1u32)
-        let bv = eval_node(wb, sheet_idx, ast, args[1u64], depth + 1u32)
+        let av = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let bv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
         let a = try { av.to_number()? } catch { e => return .Error { e } }
         let b = try { bv.to_number()? } catch { e => return .Error { e } }
         let r = std.f64.pow(a, b)
@@ -981,7 +1045,7 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, ast: FormulaAst, name: str, args
     // Text functions
     if fn_name == "LEN" {
         if args.len() != 1u64 { return .Error { e: .Value } }
-        let v = eval_node(wb, sheet_idx, ast, args[0u64], depth + 1u32)
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
         match v {
             .Error { e } => return .Error { e },
             _ => (),
@@ -995,7 +1059,7 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, ast: FormulaAst, name: str, args
     }
 
     if fn_name == "CONCAT" {
-        let vals = try { collect_arg_values(wb, sheet_idx, ast, args, depth)? } catch { e => return .Error { e } }
+        let vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, args, depth)? } catch { e => return .Error { e } }
         let out = std.bytes.Bytes.new()
         for v in vals {
             match v {
@@ -1008,7 +1072,7 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, ast: FormulaAst, name: str, args
 
     if fn_name == "UPPER" || fn_name == "LOWER" || fn_name == "TRIM" {
         if args.len() != 1u64 { return .Error { e: .Value } }
-        let v = eval_node(wb, sheet_idx, ast, args[0u64], depth + 1u32)
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
         match v {
             .Error { e } => return .Error { e },
             _ => (),
@@ -1019,10 +1083,10 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, ast: FormulaAst, name: str, args
         return .Text { s: s.trim() }
     }
 
-    .Error { e: .Name }
+    eval_call_ext(wb, sheet_idx, eval_coord, ast, fn_name, args, depth)
 }
 
-priv fn eval_node(wb: Workbook, sheet_idx: u64, ast: FormulaAst, node_id: u32, depth: u32) -> CellValue {
+pub fn eval_node(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, node_id: u32, depth: u32) -> CellValue {
     if depth >= MAX_EVAL_DEPTH || node_id.to_u64() >= ast.nodes.len() {
         return .Error { e: .Parse }
     }
@@ -1040,8 +1104,19 @@ priv fn eval_node(wb: Workbook, sheet_idx: u64, ast: FormulaAst, node_id: u32, d
             }
         }
         .Range { .. } => .Error { e: .Value },
+        .Named { name } => {
+            if wb.resolve_name(name) is .Some(nt) {
+                if nt.range.start == nt.range.end {
+                    wb.get_value(nt.sheet_idx, nt.range.start)
+                } else {
+                    .Error { e: .Value }
+                }
+            } else {
+                .Error { e: .Name }
+            }
+        }
         .Unary { op, rhs } => {
-            let rv = eval_node(wb, sheet_idx, ast, rhs, depth + 1u32)
+            let rv = eval_node(wb, sheet_idx, eval_coord, ast, rhs, depth + 1u32)
             let x = try { rv.to_number()? } catch { e => return .Error { e } }
             match op {
                 .Neg => .Number { v: -x },
@@ -1049,11 +1124,11 @@ priv fn eval_node(wb: Workbook, sheet_idx: u64, ast: FormulaAst, node_id: u32, d
             }
         }
         .Binary { op, lhs, rhs } => {
-            let lv = eval_node(wb, sheet_idx, ast, lhs, depth + 1u32)
-            let rv = eval_node(wb, sheet_idx, ast, rhs, depth + 1u32)
+            let lv = eval_node(wb, sheet_idx, eval_coord, ast, lhs, depth + 1u32)
+            let rv = eval_node(wb, sheet_idx, eval_coord, ast, rhs, depth + 1u32)
             eval_binary(op, lv, rv)
         }
-        .Call { name, args } => eval_call(wb, sheet_idx, ast, name, args.view_of(), depth),
+        .Call { name, args } => eval_call(wb, sheet_idx, eval_coord, ast, name, args.view_of(), depth),
     }
 }
 
@@ -1066,7 +1141,7 @@ priv fn eval_single_cell(mut wb: Workbook, key: u64) {
     let packed = coord.pack()
     let maybe_val: Option<CellValue> = if wb.sheets[sh_idx].cells.get_view(packed) is .Some(cell) {
         if cell.ast is .Some(ast) {
-            .Some(eval_node(wb, sh_idx, ast, ast.root, 0u32))
+            .Some(eval_node(wb, sh_idx, coord, ast, ast.root, 0u32))
         } else {
             .None
         }
@@ -1894,6 +1969,11 @@ pub fn Workbook.with_sample_data() -> Workbook {
     wb.map_range_style(1u64, CellRange { start: CellCoord.new(3u32, 0u32), end: CellCoord.new(3u32, 1u32) }, |st| {
         CellStyle { bold: true, ..st }
     })
+
+    // Phase 7 default named ranges on sample workbook
+    let _ = wb.define_name("Tutarlar", 0u64, CellRange { start: CellCoord.new(1u32, 4u32), end: CellCoord.new(5u32, 4u32) })
+    let _ = wb.define_name("Urunler", 0u64, CellRange { start: CellCoord.new(1u32, 0u32), end: CellCoord.new(5u32, 0u32) })
+    let _ = wb.define_name("Sehirler", 0u64, CellRange { start: CellCoord.new(1u32, 1u32), end: CellCoord.new(5u32, 1u32) })
 
     wb.undo_stack.clear()
     wb.redo_stack.clear()
