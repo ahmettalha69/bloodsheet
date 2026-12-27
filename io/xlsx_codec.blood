@@ -335,6 +335,11 @@ priv fn parse_styles_xml(xml_bytes: [u8]) -> Vec<core.CellStyle> {
                                 let w = a.value(buf)
                                 if w == "1" || core.ascii_lower(w) == "true" { cur_xf.wrap = true }
                             }
+                        } else if in_xf && token.named(buf, "protection") {
+                            if token.attr(buf, "locked") is .Some(a) {
+                                let lv = core.ascii_lower(a.value(buf))
+                                if lv == "0" || lv == "false" { cur_xf.unlocked = true }
+                            }
                         }
                     }
                     .EndTag => {
@@ -564,13 +569,22 @@ priv struct ParsedSheetData {
     row_heights: Vec<(u32, f32)>
     merges: Vec<core.CellRange>
     cond_rules: Vec<core.CondFormatRule>
+    validations: Vec<core.ValidationRule>
+    row_groups: Vec<core.RowGroup>
+    tab_rgb: u32 = core.COLOR_UNSET
+    protected: bool = false
     freeze_rows: u32 = 0u32
     freeze_cols: u32 = 0u32
     max_row: u32 = 0u32
 }
 
 priv fn parse_a1_range_ref(raw: str) -> Option<core.CellRange> {
-    let parts = raw.trim().split(":")
+    let t = raw.trim()
+    let parts = t.split(":")
+    if parts.len() == 1u64 {
+        let .Some(s) = core.parse_a1(parts[0u64]) else { return .None }
+        return .Some(core.CellRange { start: s, end: s })
+    }
     if parts.len() != 2u64 {
         return .None
     }
@@ -589,6 +603,10 @@ priv fn parse_worksheet_full(
     let row_heights: Vec<(u32, f32)> = []
     let merges: Vec<core.CellRange> = []
     let cond_rules: Vec<core.CondFormatRule> = []
+    let validations: Vec<core.ValidationRule> = []
+    let outline_rows: Vec<(u32, bool)> = []
+    let tab_rgb: u32 = core.COLOR_UNSET
+    let sheet_protected = false
     let freeze_rows: u32 = 0u32
     let freeze_cols: u32 = 0u32
     let cur_cf_range: Option<core.CellRange> = .None
@@ -603,6 +621,16 @@ priv fn parse_worksheet_full(
     let in_cf_formula = false
     let cf_formula_idx: u32 = 0u32
     let cf_f_buf = std.bytes.Bytes.new()
+
+    let in_dv = false
+    let cur_dv_type = ""
+    let cur_dv_sqref = ""
+    let cur_dv_bskind = ""
+    let cur_dv_f1 = ""
+    let cur_dv_f2 = ""
+    let in_dv_f1 = false
+    let in_dv_f2 = false
+    let dv_buf = std.bytes.Bytes.new()
 
     let sc = xml.Scanner.new()
     sc.push(xml_bytes)
@@ -635,7 +663,29 @@ priv fn parse_worksheet_full(
                 let buf = sc.buffer()
                 match token.kind {
                     .StartTag => {
-                        if token.named(buf, "pane") {
+                        if token.named(buf, "tabColor") {
+                            if token.attr(buf, "rgb") is .Some(a) {
+                                tab_rgb = parse_hex_rgb(a.value(buf))
+                            }
+                        } else if token.named(buf, "sheetProtection") {
+                            let sh_flag = if token.attr(buf, "sheet") is .Some(a) { a.value(buf) } else { "1" }
+                            if sh_flag != "0" && core.ascii_lower(sh_flag) != "false" {
+                                sheet_protected = true
+                            }
+                        } else if token.named(buf, "dataValidation") {
+                            in_dv = true
+                            cur_dv_type = if token.attr(buf, "type") is .Some(a) { core.ascii_lower(a.value(buf)) } else { "" }
+                            cur_dv_sqref = if token.attr(buf, "sqref") is .Some(a) { a.value(buf) } else { "" }
+                            cur_dv_bskind = if token.attr(buf, "bsKind") is .Some(a) { a.value(buf) } else { "" }
+                            cur_dv_f1 = ""
+                            cur_dv_f2 = ""
+                        } else if in_dv && token.named(buf, "formula1") {
+                            in_dv_f1 = true
+                            dv_buf.clear()
+                        } else if in_dv && token.named(buf, "formula2") {
+                            in_dv_f2 = true
+                            dv_buf.clear()
+                        } else if token.named(buf, "pane") {
                             let state = if token.attr(buf, "state") is .Some(a) { core.ascii_lower(a.value(buf)) } else { "" }
                             if state == "frozen" || state == "frozensplit" {
                                 if token.attr(buf, "ySplit") is .Some(ya) {
@@ -700,6 +750,15 @@ priv fn parse_worksheet_full(
                                     row_heights.push((cur_row, (ht_pt * 1.333).to_f32()))
                                 }
                             }
+                            if token.attr(buf, "outlineLevel") is .Some(ola) {
+                                if parse_u64_safe(ola.value(buf), 0u64) > 0u64 {
+                                    let is_hid = if token.attr(buf, "hidden") is .Some(ha) {
+                                        let hv = ha.value(buf)
+                                        hv == "1" || core.ascii_lower(hv) == "true"
+                                    } else { false }
+                                    outline_rows.push((cur_row, is_hid))
+                                }
+                            }
                             next_col = 0u32
                         } else if token.named(buf, "c") {
                             in_c = true
@@ -740,7 +799,23 @@ priv fn parse_worksheet_full(
                         }
                     }
                     .EmptyTag => {
-                        if token.named(buf, "pane") {
+                        if token.named(buf, "tabColor") {
+                            if token.attr(buf, "rgb") is .Some(a) {
+                                tab_rgb = parse_hex_rgb(a.value(buf))
+                            }
+                        } else if token.named(buf, "sheetProtection") {
+                            let sh_flag = if token.attr(buf, "sheet") is .Some(a) { a.value(buf) } else { "1" }
+                            if sh_flag != "0" && core.ascii_lower(sh_flag) != "false" {
+                                sheet_protected = true
+                            }
+                        } else if token.named(buf, "dataValidation") {
+                            let dvt = if token.attr(buf, "type") is .Some(a) { core.ascii_lower(a.value(buf)) } else { "" }
+                            let sq = if token.attr(buf, "sqref") is .Some(a) { a.value(buf) } else { "" }
+                            let bsk = if token.attr(buf, "bsKind") is .Some(a) { a.value(buf) } else { "" }
+                            if (bsk == "nonEmpty" || dvt == "custom") && parse_a1_range_ref(sq) is .Some(rng) {
+                                validations.push(core.ValidationRule { range: rng, kind: .NonEmpty })
+                            }
+                        } else if token.named(buf, "pane") {
                             let state = if token.attr(buf, "state") is .Some(a) { core.ascii_lower(a.value(buf)) } else { "" }
                             if state == "frozen" || state == "frozensplit" {
                                 if token.attr(buf, "ySplit") is .Some(ya) {
@@ -789,6 +864,21 @@ priv fn parse_worksheet_full(
                                 }
                             }
                         } else if token.named(buf, "row") {
+                            if token.attr(buf, "r") is .Some(ra) {
+                                let parsed_r = parse_u64_safe(ra.value(buf), cur_row.to_u64() + 1u64)
+                                if parsed_r > 0u64 && parsed_r <= core.MAX_ROWS.to_u64() {
+                                    cur_row = (parsed_r - 1u64).to_u32()
+                                }
+                            }
+                            if token.attr(buf, "outlineLevel") is .Some(ola) {
+                                if parse_u64_safe(ola.value(buf), 0u64) > 0u64 {
+                                    let is_hid = if token.attr(buf, "hidden") is .Some(ha) {
+                                        let hv = ha.value(buf)
+                                        hv == "1" || core.ascii_lower(hv) == "true"
+                                    } else { false }
+                                    outline_rows.push((cur_row, is_hid))
+                                }
+                            }
                             cur_row += 1u32
                             next_col = 0u32
                         } else if token.named(buf, "c") {
@@ -807,7 +897,47 @@ priv fn parse_worksheet_full(
                         }
                     }
                     .EndTag => {
-                        if token.named(buf, "formula") && in_cf_formula {
+                        if in_dv && token.named(buf, "formula1") {
+                            cur_dv_f1 = (dv_buf.to_str() ?? "").trim()
+                            in_dv_f1 = false
+                        } else if in_dv && token.named(buf, "formula2") {
+                            cur_dv_f2 = (dv_buf.to_str() ?? "").trim()
+                            in_dv_f2 = false
+                        } else if in_dv && token.named(buf, "dataValidation") {
+                            if parse_a1_range_ref(cur_dv_sqref) is .Some(rng) {
+                                if cur_dv_bskind == "nonEmpty" {
+                                    validations.push(core.ValidationRule { range: rng, kind: .NonEmpty })
+                                } else if cur_dv_type == "list" && !cur_dv_f1.is_empty() {
+                                    if cur_dv_f1.starts_with("\"") && cur_dv_f1.ends_with("\"") && cur_dv_f1.len() >= 2u64 {
+                                        let inner = cur_dv_f1[1u64..cur_dv_f1.len() - 1u64].clone()
+                                        let parts = inner.split(",")
+                                        let litems: Vec<str> = []
+                                        for p in parts {
+                                            let pt = p.trim()
+                                            if !pt.is_empty() { litems.push(pt) }
+                                        }
+                                        if litems.len() > 0u64 {
+                                            validations.push(core.ValidationRule { range: rng, kind: .List { items: move litems } })
+                                        }
+                                    } else {
+                                        let ref_clean = if cur_dv_f1.starts_with("=") { cur_dv_f1[1u64..cur_dv_f1.len()].trim() } else { cur_dv_f1.clone() }
+                                        if !ref_clean.is_empty() {
+                                            validations.push(core.ValidationRule { range: rng, kind: .ListRef { ref_str: ref_clean } })
+                                        }
+                                    }
+                                } else if cur_dv_type == "decimal" || cur_dv_type == "whole" {
+                                    if core.parse_f64_strict(cur_dv_f1) is .Some(mn) {
+                                        let mx = core.parse_f64_strict(cur_dv_f2) ?? mn
+                                        validations.push(core.ValidationRule { range: rng, kind: .NumberRange { min: mn, max: mx } })
+                                    }
+                                } else if cur_dv_type == "custom" {
+                                    validations.push(core.ValidationRule { range: rng, kind: .NonEmpty })
+                                }
+                            }
+                            in_dv = false
+                            in_dv_f1 = false
+                            in_dv_f2 = false
+                        } else if token.named(buf, "formula") && in_cf_formula {
                             let fs = (cf_f_buf.to_str() ?? "").trim()
                             if cf_formula_idx == 0u32 { cur_cf_f1 = fs } else { cur_cf_f2 = fs }
                             cf_formula_idx += 1u32
@@ -892,7 +1022,9 @@ priv fn parse_worksheet_full(
                         }
                     }
                     .Text => {
-                        if in_cf_formula {
+                        if in_dv_f1 || in_dv_f2 {
+                            dv_buf.push_str(xml.decode(token.content(buf)))
+                        } else if in_cf_formula {
                             cf_f_buf.push_str(xml.decode(token.content(buf)))
                         } else if in_c {
                             if in_f {
@@ -920,6 +1052,27 @@ priv fn parse_worksheet_full(
             }
         }
     }
+    // Reconstruct contiguous row groups from parsed outlineLevel attributes
+    let row_groups: Vec<core.RowGroup> = []
+    if outline_rows.len() > 0u64 {
+        let g_start = outline_rows[0u64].0
+        let g_end = g_start
+        let g_col = outline_rows[0u64].1
+        let oi: u64 = 1u64
+        while oi < outline_rows.len() {
+            let (rr, hid) = outline_rows[oi]
+            if rr == g_end + 1u32 && hid == g_col {
+                g_end = rr
+            } else {
+                row_groups.push(core.RowGroup { start_row: g_start, end_row: g_end, collapsed: g_col })
+                g_start = rr
+                g_end = rr
+                g_col = hid
+            }
+            oi += 1u64
+        }
+        row_groups.push(core.RowGroup { start_row: g_start, end_row: g_end, collapsed: g_col })
+    }
     ParsedSheetData {
         cells: move items,
         styles: move style_refs,
@@ -927,6 +1080,10 @@ priv fn parse_worksheet_full(
         row_heights: move row_heights,
         merges: move merges,
         cond_rules: move cond_rules,
+        validations: move validations,
+        row_groups: move row_groups,
+        tab_rgb,
+        protected: sheet_protected,
         freeze_rows,
         freeze_cols,
         max_row: max_row_seen,
@@ -1012,6 +1169,18 @@ pub fn import_xlsx_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats f
             }
             for cr in move parsed.cond_rules {
                 next_wb.add_cond_rule(idx, move cr)
+            }
+            for vr in move parsed.validations {
+                next_wb.add_validation(idx, move vr)
+            }
+            if parsed.row_groups.len() > 0u64 {
+                next_wb.sheets[idx].row_groups = move parsed.row_groups
+            }
+            if core.has_rgb(parsed.tab_rgb) {
+                next_wb.set_sheet_tab_color(idx, parsed.tab_rgb)
+            }
+            if parsed.protected {
+                next_wb.sheets[idx].protected = true
             }
             if parsed.freeze_rows > 0u32 || parsed.freeze_cols > 0u32 {
                 next_wb.set_freeze(idx, parsed.freeze_rows, parsed.freeze_cols)
@@ -1176,21 +1345,31 @@ priv fn build_styles_xml(table: core.StyleTable) -> std.bytes.Bytes {
 
         let nfid = num_fmt_ooxml_id(st.num_fmt)
         let has_align = !(st.align is .Auto) || st.wrap
+        let has_prot = st.unlocked
         xf_xml.push_str("<xf numFmtId=\"${nfid}\" fontId=\"${font_id}\" fillId=\"${fill_id}\" borderId=\"${border_id}\" xfId=\"0\"")
         if nfid > 0u64 { xf_xml.push_str(" applyNumberFormat=\"1\"") }
         if font_id > 0u64 { xf_xml.push_str(" applyFont=\"1\"") }
         if fill_id > 0u64 { xf_xml.push_str(" applyFill=\"1\"") }
         if border_id > 0u64 { xf_xml.push_str(" applyBorder=\"1\"") }
-        if has_align {
-            xf_xml.push_str(" applyAlignment=\"1\"><alignment")
-            match st.align {
-                .Left => xf_xml.push_str(" horizontal=\"left\""),
-                .Center => xf_xml.push_str(" horizontal=\"center\""),
-                .Right => xf_xml.push_str(" horizontal=\"right\""),
-                .Auto => (),
+        if has_align { xf_xml.push_str(" applyAlignment=\"1\"") }
+        if has_prot { xf_xml.push_str(" applyProtection=\"1\"") }
+        if has_align || has_prot {
+            xf_xml.push_str(">")
+            if has_align {
+                xf_xml.push_str("<alignment")
+                match st.align {
+                    .Left => xf_xml.push_str(" horizontal=\"left\""),
+                    .Center => xf_xml.push_str(" horizontal=\"center\""),
+                    .Right => xf_xml.push_str(" horizontal=\"right\""),
+                    .Auto => (),
+                }
+                if st.wrap { xf_xml.push_str(" wrapText=\"1\"") }
+                xf_xml.push_str("/>")
             }
-            if st.wrap { xf_xml.push_str(" wrapText=\"1\"") }
-            xf_xml.push_str("/></xf>")
+            if has_prot {
+                xf_xml.push_str("<protection locked=\"0\"/>")
+            }
+            xf_xml.push_str("</xf>")
         } else {
             xf_xml.push_str("/>")
         }
@@ -1256,6 +1435,11 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
     out.push_str("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
 
+    // Sheet tab color (<sheetPr><tabColor .../></sheetPr>)
+    if core.has_rgb(wb.sheets[sheet_idx].tab_rgb) {
+        out.push_str("<sheetPr><tabColor rgb=\"${format_hex_argb(wb.sheets[sheet_idx].tab_rgb)}\"/></sheetPr>")
+    }
+
     // Freeze panes (<sheetViews>)
     let fr = wb.sheets[sheet_idx].freeze_rows
     let fc = wb.sheets[sheet_idx].freeze_cols
@@ -1316,6 +1500,18 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
             }
         }
     }
+    // Also include grouped rows so empty outline groups persist across round-trips
+    for rg in wb.sheets[sheet_idx].row_groups {
+        let rr = rg.start_row
+        while rr <= rg.end_row && rr < core.MAX_ROWS {
+            if !row_cols.contains(rr) {
+                row_nums.push(rr)
+                let empty_cols: Vec<u32> = []
+                row_cols.insert(rr, move empty_cols)
+            }
+            rr += 1u32
+        }
+    }
     sort_u32_vec(mut row_nums)
 
     for r in row_nums {
@@ -1327,6 +1523,20 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
             if wb.sheets[sheet_idx].row_heights.get_cloned(r) is .Some(rh_px) {
                 let ht_pt = core.format_number(rh_px.to_f64() / 1.333)
                 out.push_str(" ht=\"${ht_pt}\" customHeight=\"1\"")
+            }
+            let in_group = false
+            let group_collapsed = false
+            for rg in wb.sheets[sheet_idx].row_groups {
+                if r >= rg.start_row && r <= rg.end_row {
+                    in_group = true
+                    if rg.collapsed { group_collapsed = true }
+                }
+            }
+            if in_group {
+                out.push_str(" outlineLevel=\"1\"")
+            }
+            if group_collapsed || wb.is_row_hidden(sheet_idx, r) {
+                out.push_str(" hidden=\"1\"")
             }
             out.push_str(">")
             for col in cols {
@@ -1412,6 +1622,23 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
 
     out.push_str("</sheetData>")
 
+    // Sheet protection (<sheetProtection>)
+    if wb.sheets[sheet_idx].protected {
+        out.push_str("<sheetProtection sheet=\"1\" objects=\"1\" scenarios=\"1\"/>")
+    }
+
+    // AutoFilter (<autoFilter>)
+    if wb.sheets[sheet_idx].filters.len() > 0u64 {
+        let (mr, mc) = wb.sheet_bounds(sheet_idx)
+        if mr > 0u32 && mc > 0u32 {
+            let af_rng = core.format_range(core.CellRange {
+                start: core.CellCoord.new(0u32, 0u32),
+                end: core.CellCoord.new(mr - 1u32, mc - 1u32),
+            })
+            out.push_str("<autoFilter ref=\"${af_rng}\"/>")
+        }
+    }
+
     // Merged cells (<mergeCells>)
     let merges = wb.sheets[sheet_idx].merges.view_of()
     if merges.len() > 0u64 {
@@ -1463,6 +1690,43 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
         }
         out.push_str("</conditionalFormatting>")
         r_pri += 1u64
+    }
+
+    // Data validations (<dataValidations>)
+    let vals = wb.sheets[sheet_idx].validations.view_of()
+    if vals.len() > 0u64 {
+        out.push_str("<dataValidations count=\"${vals.len()}\">")
+        for vr in vals {
+            let sq = core.format_range(vr.range.normalized())
+            match vr.kind {
+                .List { items } => {
+                    let joined = std.bytes.Bytes.new()
+                    let li: u64 = 0u64
+                    while li < items.len() {
+                        if li > 0u64 { joined.push_byte(44u8) }
+                        joined.push_str(items[li])
+                        li += 1u64
+                    }
+                    let jstr = joined.to_str() ?? ""
+                    out.push_str("<dataValidation type=\"list\" allowBlank=\"1\" sqref=\"${sq}\"><formula1>\"")
+                    xml.escape_text(mut out, jstr)
+                    out.push_str("\"</formula1></dataValidation>")
+                }
+                .ListRef { ref_str } => {
+                    let clean = if ref_str.starts_with("=") { ref_str[1u64..ref_str.len()].clone() } else { ref_str.clone() }
+                    out.push_str("<dataValidation type=\"list\" allowBlank=\"1\" sqref=\"${sq}\"><formula1>")
+                    xml.escape_text(mut out, clean)
+                    out.push_str("</formula1></dataValidation>")
+                }
+                .NumberRange { min, max } => {
+                    out.push_str("<dataValidation type=\"decimal\" operator=\"between\" allowBlank=\"1\" sqref=\"${sq}\"><formula1>${core.format_number(min)}</formula1><formula2>${core.format_number(max)}</formula2></dataValidation>")
+                }
+                .NonEmpty => {
+                    out.push_str("<dataValidation type=\"custom\" allowBlank=\"0\" bsKind=\"nonEmpty\" sqref=\"${sq}\"><formula1>LEN(TRIM(A1))&gt;0</formula1></dataValidation>")
+                }
+            }
+        }
+        out.push_str("</dataValidations>")
     }
 
     out.push_str("</worksheet>")

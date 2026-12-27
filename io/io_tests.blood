@@ -296,3 +296,39 @@ test "phase 12 encrypted bsheet aes256-gcm pbkdf2 roundtrip and tamper rejection
     let res_tam = try import_bsheet_bytes(mut wb_tam, tampered.view_of(), pwd.view_of())
     assert res_tam == .Err(.WrongPassword)
 }
+
+test "tur 2 xlsx persistence for protection unlocked tab color row groups validations and print csv skip hidden" {
+    let wb = core.Workbook.with_sample_data()
+    let sh: u64 = 0u64
+    wb.set_sheet_tab_color(sh, core.pack_rgb(0xe11d48u32))
+    let _ = wb.toggle_sheet_protection(sh)
+    let _ = wb.toggle_range_unlocked(sh, core.CellRange { start: core.CellCoord.new(1u32, 2u32), end: core.CellCoord.new(1u32, 2u32) })
+    wb.group_rows(sh, 2u32, 3u32)
+    let _ = wb.toggle_row_group_at(sh, 2u32) // collapsed = true
+    wb.add_validation(sh, core.ValidationRule {
+        range: core.CellRange { start: core.CellCoord.new(1u32, 1u32), end: core.CellCoord.new(5u32, 1u32) },
+        kind: .ListRef { ref_str: "Satışlar!B2:B6" },
+    })
+
+    // Print-safe CSV: evaluated values (no "=SUM"), skips hidden/collapsed rows!
+    let print_csv = export_csv_str(wb, sh, CsvExportOptions { export_formulas: false, skip_hidden: true })
+    assert !print_csv.contains("=SUM")
+    assert print_csv.contains("189030")
+    assert !print_csv.contains("Ankara") // Row 2 is collapsed inside row_group(2..3)
+
+    // XLSX round-trip preserves tab_rgb, protected, unlocked, row_groups, validations
+    let xlsx = export_xlsx_bytes(wb)?
+    let wb2 = core.Workbook.new()
+    let _ = import_xlsx_bytes(mut wb2, xlsx.view_of())?
+    assert wb2.sheets[0u64].tab_rgb == core.pack_rgb(0xe11d48u32)
+    assert wb2.is_sheet_protected(0u64)
+    assert wb2.is_cell_protected(0u64, core.CellCoord.new(1u32, 0u32))
+    assert !wb2.is_cell_protected(0u64, core.CellCoord.new(1u32, 2u32))
+    assert wb2.sheets[0u64].row_groups.len() == 1u64
+    assert wb2.sheets[0u64].row_groups[0u64].start_row == 2u32
+    assert wb2.sheets[0u64].row_groups[0u64].end_row == 3u32
+    assert wb2.sheets[0u64].row_groups[0u64].collapsed
+    assert wb2.sheets[0u64].validations.len() == 1u64
+    assert wb2.validate_input(0u64, core.CellCoord.new(1u32, 1u32), "İstanbul") is .None
+    assert wb2.validate_input(0u64, core.CellCoord.new(1u32, 1u32), "Mars") is .Some(_)
+}

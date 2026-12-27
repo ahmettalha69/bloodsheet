@@ -742,23 +742,31 @@ pub fn Workbook.create_pivot_sheet(mut wb: Workbook, spec: PivotSpec) -> u64 {
     let col_key_idx: std.SecureMap<str, u64> = std.SecureMap.with_key<str, u64>(make_sip_key(0x9102u64))
     let buckets: std.SecureMap<u64, PivotAcc> = std.SecureMap.with_key<u64, PivotAcc>(make_sip_key(0x9103u64))
 
+    let grand_col_accs: Vec<PivotAcc> = []
+    let row_tot_accs: Vec<PivotAcc> = []
+    let grand_all_acc = PivotAcc {}
     if spec.col_col is .None {
         col_keys.push("${agg_lbl} (${val_title})")
         col_key_idx.insert("__single__", 0u64)
+        grand_col_accs.push(PivotAcc {})
     }
 
     let r = norm.start.row + 1u32
     while r <= norm.end.row {
         if !wb.is_row_hidden(spec.src_sheet, r) {
             let rk_disp = wb.get_display(spec.src_sheet, CellCoord.new(r, spec.row_col)).trim()
-            if !rk_disp.is_empty() {
-                let rk_fold = fold_lower_tr(rk_disp)
+            let v_cell = wb.get_value(spec.src_sheet, CellCoord.new(r, spec.val_col))
+            // Keep rows with empty group key as "(Boş)" whenever the value cell is non-empty!
+            if !rk_disp.is_empty() || !(v_cell is .Empty) {
+                let rk_eff = if rk_disp.is_empty() { "(Boş)" } else { rk_disp }
+                let rk_fold = fold_lower_tr(rk_eff)
                 let ri: u64 = if row_key_idx.get_cloned(rk_fold) is .Some(ix) {
                     ix
                 } else {
                     let ix = row_keys.len()
-                    row_keys.push(rk_disp)
+                    row_keys.push(rk_eff)
                     row_key_idx.insert(rk_fold, ix)
+                    row_tot_accs.push(PivotAcc {})
                     ix
                 }
 
@@ -772,6 +780,7 @@ pub fn Workbook.create_pivot_sheet(mut wb: Workbook, spec: PivotSpec) -> u64 {
                         let cix = col_keys.len()
                         col_keys.push(ck_eff)
                         col_key_idx.insert(ck_fold, cix)
+                        grand_col_accs.push(PivotAcc {})
                         cix
                     }
                 } else {
@@ -779,10 +788,19 @@ pub fn Workbook.create_pivot_sheet(mut wb: Workbook, spec: PivotSpec) -> u64 {
                 }
 
                 let bkey = (ri << 32u64) | (ci & 0xffff_ffffu64)
-                let v = wb.get_value(spec.src_sheet, CellCoord.new(r, spec.val_col))
                 let acc = buckets.remove(bkey) ?? PivotAcc {}
-                acc.push_val(v)
+                acc.push_val(v_cell)
                 buckets.insert(bkey, acc)
+
+                let r_acc = row_tot_accs[ri]
+                r_acc.push_val(v_cell)
+                row_tot_accs[ri] = r_acc
+
+                let c_acc = grand_col_accs[ci]
+                c_acc.push_val(v_cell)
+                grand_col_accs[ci] = c_acc
+
+                grand_all_acc.push_val(v_cell)
             }
         }
         r += 1u32
@@ -825,23 +843,28 @@ pub fn Workbook.create_pivot_sheet(mut wb: Workbook, spec: PivotSpec) -> u64 {
         let cj: u64 = 0u64
         while cj < n_cols {
             let bkey = (ri << 32u64) | (cj & 0xffff_ffffu64)
-            let val_f: f64 = if buckets.get_view(bkey) is .Some(acc) {
-                acc.result(spec.agg)
-            } else {
-                0.0
+            if buckets.get_view(bkey) is .Some(acc) {
+                items.push((CellCoord.new(dr, (cj + 1u64).to_u32()), format_number(acc.result(spec.agg))))
+            } else if spec.agg is .Sum || spec.agg is .Count {
+                items.push((CellCoord.new(dr, (cj + 1u64).to_u32()), "0"))
             }
-            items.push((CellCoord.new(dr, (cj + 1u64).to_u32()), format_number(val_f)))
             cj += 1u64
         }
         if has_cross {
             let first_ref = format_a1(CellCoord.new(dr, 1u32))
             let last_ref = format_a1(CellCoord.new(dr, n_cols.to_u32()))
-            items.push((CellCoord.new(dr, total_col_idx), "=SUM(${first_ref}:${last_ref})"))
+            let row_tot_str = match spec.agg {
+                .Average => format_number(row_tot_accs[ri].result(.Average)),
+                .Min => "=MIN(${first_ref}:${last_ref})",
+                .Max => "=MAX(${first_ref}:${last_ref})",
+                _ => "=SUM(${first_ref}:${last_ref})",
+            }
+            items.push((CellCoord.new(dr, total_col_idx), row_tot_str))
         }
         ri += 1u64
     }
 
-    // Grand Total row
+    // Grand Total row (uses true weighted Average from underlying observations, NOT average-of-averages!)
     let tot_row = (row_keys.len() + 1u64).to_u32()
     items.push((CellCoord.new(tot_row, 0u32), "Genel Toplam"))
     if row_keys.len() > 0u64 {
@@ -850,13 +873,21 @@ pub fn Workbook.create_pivot_sheet(mut wb: Workbook, spec: PivotSpec) -> u64 {
         while cc <= last_c {
             let top_ref = format_a1(CellCoord.new(1u32, cc))
             let bot_ref = format_a1(CellCoord.new(tot_row - 1u32, cc))
-            let fn_s = match spec.agg {
-                .Average => "ROUND(AVERAGE(${top_ref}:${bot_ref}), 2)",
-                .Min => "MIN(${top_ref}:${bot_ref})",
-                .Max => "MAX(${top_ref}:${bot_ref})",
-                _ => "SUM(${top_ref}:${bot_ref})",
+            let tot_cell_s = match spec.agg {
+                .Average => {
+                    if has_cross && cc == total_col_idx {
+                        format_number(grand_all_acc.result(.Average))
+                    } else if (cc - 1u32).to_u64() < grand_col_accs.len() {
+                        format_number(grand_col_accs[(cc - 1u32).to_u64()].result(.Average))
+                    } else {
+                        "=AVERAGE(${top_ref}:${bot_ref})"
+                    }
+                }
+                .Min => "=MIN(${top_ref}:${bot_ref})",
+                .Max => "=MAX(${top_ref}:${bot_ref})",
+                _ => "=SUM(${top_ref}:${bot_ref})",
             }
-            items.push((CellCoord.new(tot_row, cc), "=${fn_s}"))
+            items.push((CellCoord.new(tot_row, cc), tot_cell_s))
             cc += 1u32
         }
     }

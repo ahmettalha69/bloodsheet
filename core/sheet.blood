@@ -1477,6 +1477,18 @@ priv fn mark_cell_cycle(mut wb: Workbook, key: u64) {
     }
 }
 
+priv fn ast_has_dynamic_ref(ast: FormulaAst) -> bool {
+    for nd in ast.nodes {
+        if nd is .Call { name, .. } {
+            let fn_name = normalize_fn_name(name)
+            if fn_name == "INDIRECT" || fn_name == "OFFSET" {
+                return true
+            }
+        }
+    }
+    false
+}
+
 priv fn recalc_from_seeds(mut wb: Workbook, seeds: [u64]) {
     let plan = wb.graph.plan_recalc(seeds)
     for k in plan.order {
@@ -1485,7 +1497,46 @@ priv fn recalc_from_seeds(mut wb: Workbook, seeds: [u64]) {
     for k in plan.cyclic {
         mark_cell_cycle(mut wb, k)
     }
+    // Two-pass spill recalculation handles chained dynamic arrays (e.g. A1=MMULT(D1:E2, ...), D1=MINVERSE(...))
     wb.recalc_all_spills()
+    wb.recalc_all_spills()
+
+    // Re-evaluate any formula depending on active spill cells OR volatile dynamic refs (INDIRECT / OFFSET)
+    let extra_seeds: Vec<u64> = []
+    let dyn_cells: Vec<u64> = []
+    let sh_i: u64 = 0u64
+    while sh_i < wb.sheets.len() {
+        let sp_keys = wb.sheets[sh_i].spill_cells.keys()
+        for pk in sp_keys {
+            extra_seeds.push(pack_sheet_cell(sh_i.to_u32(), CellCoord.unpack(pk)))
+        }
+        let c_keys = wb.sheets[sh_i].cells.keys()
+        for ck in c_keys {
+            if wb.sheets[sh_i].cells.get_view(ck) is .Some(cell) {
+                if cell.ast is .Some(ast) {
+                    if ast_has_dynamic_ref(ast) {
+                        dyn_cells.push(pack_sheet_cell(sh_i.to_u32(), CellCoord.unpack(ck)))
+                    }
+                }
+            }
+        }
+        sh_i += 1u64
+    }
+    for dk in dyn_cells {
+        eval_single_cell(mut wb, dk)
+        extra_seeds.push(dk)
+    }
+    if extra_seeds.len() > 0u64 {
+        let plan2 = wb.graph.plan_recalc(extra_seeds.view_of())
+        for k in plan2.order {
+            // Skip spill shadow cells themselves (only re-evaluate actual cells referencing them)
+            let sh = unpack_sheet_idx(k).to_u64()
+            let co = unpack_sheet_coord(k)
+            if sh < wb.sheets.len() && wb.sheets[sh].cells.contains(co.pack()) {
+                eval_single_cell(mut wb, k)
+            }
+        }
+    }
 }
 
 pub fn Workbook.rebuild_graph_and_recalc(mut wb: Workbook) {
@@ -1568,6 +1619,38 @@ pub fn Workbook.set_cell(mut wb: Workbook, sheet_idx: u64, coord: CellCoord, raw
     let seed = apply_raw_without_recalc(mut wb, sheet_idx, coord, raw)
     let seeds: Vec<u64> = [seed]
     recalc_from_seeds(mut wb, seeds.view_of())
+    wb.edit_rev += 1u64
+}
+
+/// Writes a batch of typed `CellValue`s directly as literal data (NEVER executing `=` strings as formulas).
+/// Used by SQL query results to prevent formula injection (`'=1+1` stays literal `"=1+1"`) and preserve exact numeric/empty types.
+pub fn Workbook.set_cells_typed_batch(mut wb: Workbook, sheet_idx: u64, items: [(CellCoord, CellValue)]) {
+    if sheet_idx >= wb.sheets.len() || items.len() == 0u64 {
+        return
+    }
+    for pair in items {
+        let coord = pair.0
+        let val = pair.1.clone_val()
+        let packed = coord.pack()
+        let cell_key = pack_sheet_cell(sheet_idx.to_u32(), coord)
+        wb.graph.remove_cell(cell_key)
+        if val is .Empty {
+            let _ = wb.sheets[sheet_idx].cells.remove(packed)
+        } else {
+            if coord.row + 1u32 > wb.sheets[sheet_idx].max_row { wb.sheets[sheet_idx].max_row = coord.row + 1u32 }
+            if coord.col + 1u32 > wb.sheets[sheet_idx].max_col { wb.sheets[sheet_idx].max_col = coord.col + 1u32 }
+            let disp = val.display()
+            let raw = match val {
+                .Text { s } => if s.trim().starts_with("=") { "'${s}" } else { s.clone() },
+                _ => disp,
+            }
+            wb.sheets[sheet_idx].cells.insert(packed, Cell {
+                raw,
+                ast: .None,
+                value: move val,
+            })
+        }
+    }
     wb.edit_rev += 1u64
 }
 

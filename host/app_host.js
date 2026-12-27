@@ -318,6 +318,10 @@ async function openWindow(bytes, width, height, reduced) {
     exportCsv() {
       return copyOut('sheet_export_csv_len', 'sheet_export_csv_copy')
     },
+    exportPrintCsv() {
+      return copyOut('sheet_export_print_csv_len', 'sheet_export_csv_copy')
+        || copyOut('sheet_export_csv_len', 'sheet_export_csv_copy')
+    },
     importXlsx(bytes) {
       const fn = e.sheet_import_xlsx
       if (typeof fn !== 'function') return null
@@ -1529,7 +1533,7 @@ export async function start(opts = {}) {
   function printActiveSheet() {
     if (tornDown || ui.dead) return
     try {
-      const csvBytes = ui.exportCsv()
+      const csvBytes = ui.exportPrintCsv()
       if (!csvBytes) return
       const text = decoder.decode(csvBytes).replace(/^\uFEFF/, '')
       const rows = []
@@ -1548,7 +1552,7 @@ export async function start(opts = {}) {
       }
       if (field.length > 0 || cur.length > 0) { cur.push(field); rows.push(cur) }
       const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      const sheetTitle = ui.exportFilename ? ui.exportFilename() : 'BloodSheet'
+      const sheetTitle = (ui.activeName && ui.activeName()) || 'BloodSheet'
       const head = rows.length > 0 ? `<thead><tr>${rows[0].map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>` : ''
       const body = rows.slice(1).map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')
       const html = `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>${esc(sheetTitle)}</title><style>@page{size:landscape;margin:12mm}body{font-family:system-ui,-apple-system,sans-serif;color:#0f172a;margin:0}h2{font-size:15px;margin:0 0 8px}table{border-collapse:collapse;width:100%;font-size:11px}th,td{border:1px solid #cbd5e1;padding:4px 7px;text-align:left}thead th{background:#f1f5f9;font-weight:700}thead{display:table-header-group}tr{page-break-inside:avoid}.ft{margin-top:8px;font-size:10px;color:#64748b}</style></head><body><h2>${esc(sheetTitle)}</h2><table>${head}<tbody>${body}</tbody></table><div class="ft">BloodSheet · Yerel Baskı · ${new Date().toLocaleDateString('tr-TR')}</div></body></html>`

@@ -1297,3 +1297,99 @@ test "tur 1 p0 numerical hardening unary pow qr poly3 schur eigen fft chisq pois
     let lp_bad = solve_lp_simplex(LpProblem { title: "NegRHS", var_names: ["x1"], con_names: ["C1"], c_obj: [1.0], a_rows: move a_bad, b_rhs: [-5.0] })
     assert !lp_bad.optimal
 }
+
+test "tur 2 p0 data engineering sql multi-join null injection spill indirect dag pivot accuracy and turkish flash fill" {
+    let wb = Workbook.new()
+    wb.sheets[0u64].name = "Siparis"
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "Id")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "MusteriId")
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "Not")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "1")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "M1")
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "'=1+1")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "2")
+    wb.set_cell(0u64, CellCoord.new(2u32, 1u32), "") // NULL key must NOT join!
+    wb.set_cell(0u64, CellCoord.new(2u32, 2u32), "")
+
+    let msh = wb.add_sheet("Musteri")
+    wb.set_cell(msh, CellCoord.new(0u32, 0u32), "Id")
+    wb.set_cell(msh, CellCoord.new(0u32, 1u32), "SehirId")
+    wb.set_cell(msh, CellCoord.new(1u32, 0u32), "M1")
+    wb.set_cell(msh, CellCoord.new(1u32, 1u32), "34")
+    wb.set_cell(msh, CellCoord.new(2u32, 0u32), "") // NULL key in right table
+    wb.set_cell(msh, CellCoord.new(2u32, 1u32), "99")
+
+    let csh = wb.add_sheet("Sehir")
+    wb.set_cell(csh, CellCoord.new(0u32, 0u32), "Id")
+    wb.set_cell(csh, CellCoord.new(0u32, 1u32), "Ad")
+    wb.set_cell(csh, CellCoord.new(1u32, 0u32), "34")
+    wb.set_cell(csh, CellCoord.new(1u32, 1u32), "İstanbul")
+
+    // 1. 3-table chained JOIN + NULL key non-match + COALESCE + formula injection safety ('=1+1 stays literal "=1+1")
+    let jr = wb.run_sql("SELECT a.Id, c.Ad, COALESCE(a.Not, 'YOK') FROM Siparis a INNER JOIN Musteri b ON a.MusteriId = b.Id INNER JOIN Sehir c ON b.SehirId = c.Id")?
+    assert jr.rows == 1u32
+    assert wb.get_display(jr.sheet_idx, CellCoord.new(1u32, 1u32)) == "İstanbul"
+    assert wb.get_display(jr.sheet_idx, CellCoord.new(1u32, 2u32)) == "=1+1"
+
+    // LEFT JOIN keeps unmatched row with COALESCE fallback
+    let ljr = wb.run_sql("SELECT a.Id, COALESCE(a.Not, 'YOK') FROM Siparis a LEFT JOIN Musteri b ON a.MusteriId = b.Id")?
+    assert ljr.rows == 2u32
+    assert wb.get_display(ljr.sheet_idx, CellCoord.new(2u32, 1u32)) == "YOK"
+
+    // Strict SQL syntax rejection (trailing garbage & invalid LIMIT)
+    let bad_lim = try wb.run_sql("SELECT * FROM Siparis LIMIT -5")
+    assert bad_lim is .Err(_)
+    let bad_trail = try wb.run_sql("SELECT * FROM Siparis a GARBAGE")
+    assert bad_trail is .Err(_)
+
+    // 2. Chained spill + spill dependent live update + INDIRECT live recalc
+    let dsh = wb.add_sheet("Dag")
+    wb.set_cell(dsh, CellCoord.new(0u32, 0u32), "10")
+    wb.set_cell(dsh, CellCoord.new(1u32, 0u32), "20")
+    wb.set_cell(dsh, CellCoord.new(0u32, 1u32), "=SORT(A1:A2)")
+    wb.set_cell(dsh, CellCoord.new(0u32, 2u32), "=SUM(B1:B2)")
+    wb.set_cell(dsh, CellCoord.new(0u32, 3u32), "=INDIRECT(\"A1\")")
+    assert wb.get_display(dsh, CellCoord.new(0u32, 2u32)) == "30"
+    assert wb.get_display(dsh, CellCoord.new(0u32, 3u32)) == "10"
+    wb.set_cell(dsh, CellCoord.new(0u32, 0u32), "13")
+    assert wb.get_display(dsh, CellCoord.new(0u32, 2u32)) == "33"
+    assert wb.get_display(dsh, CellCoord.new(0u32, 3u32)) == "13"
+
+    // 3. Pivot empty key preservation + weighted Average Grand Total (100 vs 0,0,0,0 -> weighted avg = 20, NOT (100+0)/2 = 50!)
+    let psh = wb.add_sheet("PivSrc")
+    wb.set_cell(psh, CellCoord.new(0u32, 0u32), "Grup")
+    wb.set_cell(psh, CellCoord.new(0u32, 1u32), "Deger")
+    wb.set_cell(psh, CellCoord.new(1u32, 0u32), "A")
+    wb.set_cell(psh, CellCoord.new(1u32, 1u32), "100")
+    wb.set_cell(psh, CellCoord.new(2u32, 0u32), "B")
+    wb.set_cell(psh, CellCoord.new(2u32, 1u32), "0")
+    wb.set_cell(psh, CellCoord.new(3u32, 0u32), "B")
+    wb.set_cell(psh, CellCoord.new(3u32, 1u32), "0")
+    wb.set_cell(psh, CellCoord.new(4u32, 0u32), "B")
+    wb.set_cell(psh, CellCoord.new(4u32, 1u32), "0")
+    wb.set_cell(psh, CellCoord.new(5u32, 0u32), "")
+    wb.set_cell(psh, CellCoord.new(5u32, 1u32), "0")
+    let pv = wb.create_pivot_sheet(PivotSpec {
+        src_sheet: psh,
+        src_range: CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(5u32, 1u32) },
+        row_col: 0u32,
+        col_col: .None,
+        val_col: 1u32,
+        agg: .Average,
+        target_name: "PivTest",
+    })
+    // Rows: header(0), A(1), B(2), (Boş)(3), Genel Toplam(4)
+    assert wb.get_display(pv, CellCoord.new(3u32, 0u32)) == "(Boş)"
+    assert wb.get_display(pv, CellCoord.new(4u32, 1u32)) == "20"
+
+    // 4. Turkish Flash Fill (i -> İ, ı -> I)
+    let fsh = wb.add_sheet("Flash")
+    wb.set_cell(fsh, CellCoord.new(0u32, 0u32), "Sehir")
+    wb.set_cell(fsh, CellCoord.new(0u32, 1u32), "Buyuk")
+    wb.set_cell(fsh, CellCoord.new(1u32, 0u32), "izmir")
+    wb.set_cell(fsh, CellCoord.new(1u32, 1u32), "İZMİR")
+    wb.set_cell(fsh, CellCoord.new(2u32, 0u32), "istanbul")
+    let filled = wb.flash_fill(fsh, 1u32)
+    assert filled == 1u32
+    assert wb.get_display(fsh, CellCoord.new(2u32, 1u32)) == "İSTANBUL"
+}

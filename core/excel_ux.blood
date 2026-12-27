@@ -310,6 +310,37 @@ priv enum FlashPattern {
     JoinTwo { sep: str, suffix: str },
 }
 
+priv fn fold_upper_tr(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    for ch: u32 in s.chars() {
+        let up: u32 = if ch == 105u32 { 0x0130u32 } // i -> İ
+            else if ch == 0x0131u32 { 73u32 }       // ı -> I
+            else if ch == 0x011fu32 { 0x011eu32 }   // ğ -> Ğ
+            else if ch == 0x00fcu32 { 0x00dcu32 }   // ü -> Ü
+            else if ch == 0x015fu32 { 0x015eu32 }   // ş -> Ş
+            else if ch == 0x00f6u32 { 0x00d6u32 }   // ö -> Ö
+            else if ch == 0x00e7u32 { 0x00c7u32 }   // ç -> Ç
+            else if ch >= 97u32 && ch <= 122u32 { ch - 32u32 }
+            else { ch }
+        if up < 128u32 {
+            out.push_byte(up.to_u8())
+        } else if up < 0x800u32 {
+            out.push_byte((0xc0u32 | (up >> 6u32)).to_u8())
+            out.push_byte((0x80u32 | (up & 0x3fu32)).to_u8())
+        } else if up < 0x10000u32 {
+            out.push_byte((0xe0u32 | (up >> 12u32)).to_u8())
+            out.push_byte((0x80u32 | ((up >> 6u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | (up & 0x3fu32)).to_u8())
+        } else {
+            out.push_byte((0xf0u32 | (up >> 18u32)).to_u8())
+            out.push_byte((0x80u32 | ((up >> 12u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | ((up >> 6u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | (up & 0x3fu32)).to_u8())
+        }
+    }
+    out.to_str() ?? ascii_upper(s)
+}
+
 priv fn infer_flash_pattern(src1: str, src2_opt: Option<str>, target: str) -> Option<FlashPattern> {
     let s1 = src1.trim()
     let tgt = target.trim()
@@ -336,11 +367,11 @@ priv fn infer_flash_pattern(src1: str, src2_opt: Option<str>, target: str) -> Op
         let suf = tgt[(hit1 + s1.len())..tgt.len()].clone()
         return .Some(.Wrap { prefix: pre, suffix: suf })
     }
-    // 3. Case transform
-    if tgt == ascii_upper(s1) && tgt != s1 {
+    // 3. Turkish-aware case transform (istanbul <-> İSTANBUL, ışık <-> IŞIK)
+    if tgt == fold_upper_tr(s1) && tgt != s1 {
         return .Some(.Upper)
     }
-    if tgt == ascii_lower(s1) && tgt != s1 {
+    if tgt == fold_lower_tr(s1) && tgt != s1 {
         return .Some(.Lower)
     }
     // 4. Delimiter token extraction (space, '-', '/', ',', '_')
@@ -369,8 +400,8 @@ priv fn apply_flash_pattern(pat: FlashPattern, src1: str, src2_opt: Option<str>)
     let s1 = src1.trim()
     match pat {
         .Wrap { prefix, suffix } => "${prefix}${s1}${suffix}",
-        .Upper => ascii_upper(s1),
-        .Lower => ascii_lower(s1),
+        .Upper => fold_upper_tr(s1),
+        .Lower => fold_lower_tr(s1),
         .SplitToken { sep, index, from_end } => {
             let parts = s1.split(sep)
             if parts.len() == 0u64 {

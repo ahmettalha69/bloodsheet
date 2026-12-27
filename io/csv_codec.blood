@@ -8,6 +8,7 @@ pub struct CsvExportOptions {
     pub delimiter: u8 = ','
     pub sanitize_formulas: bool = false
     pub export_formulas: bool = true
+    pub skip_hidden: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -152,8 +153,13 @@ pub fn export_csv_bytes(wb: core.Workbook, sheet_idx: u64, export_opts: CsvExpor
     }
     let csv_opts = csv.Options { delimiter: export_opts.delimiter, quote: 34u8 }
     let r: u32 = 0u32
+    let emitted_rows: u32 = 0u32
     while r < max_row {
-        if r > 0u32 {
+        if export_opts.skip_hidden && wb.is_row_hidden(sheet_idx, r) {
+            r += 1u32
+            continue
+        }
+        if emitted_rows > 0u32 {
             out.push_byte(10u8)
         }
         let c: u32 = 0u32
@@ -176,6 +182,7 @@ pub fn export_csv_bytes(wb: core.Workbook, sheet_idx: u64, export_opts: CsvExpor
             csv.write_field(mut out, bytes.view_of(), csv_opts)
             c += 1u32
         }
+        emitted_rows += 1u32
         r += 1u32
     }
     out

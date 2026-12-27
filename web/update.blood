@@ -538,6 +538,25 @@ priv fn update_vis_after_bars(mut s: AppModel) {
     s.vis_cols = vc
 }
 
+priv fn is_range_protected(wb: core.Workbook, sheet_idx: u64, range: core.CellRange) -> bool {
+    if !wb.is_sheet_protected(sheet_idx) {
+        return false
+    }
+    let norm = range.normalized()
+    let r = norm.start.row
+    while r <= norm.end.row {
+        let c = norm.start.col
+        while c <= norm.end.col {
+            if wb.is_cell_protected(sheet_idx, core.CellCoord.new(r, c)) {
+                return true
+            }
+            c += 1u32
+        }
+        r += 1u32
+    }
+    false
+}
+
 priv fn table_range_for_action(s: AppModel) -> core.CellRange {
     let sel = s.selection_range()
     if sel.start != sel.end {
@@ -597,24 +616,38 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .FillDown => {
             close_all_popovers(mut s)
-            let n = s.wb.fill_down(s.wb.active_sheet, s.selection_range())
-            sync_formula_from_active(mut s)
-            s.status_msg = "Aşağı dolduruldu (${n} hücre)"
+            let rng = s.selection_range()
+            if is_range_protected(s.wb, s.wb.active_sheet, rng) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücreler doldurulamaz"
+            } else {
+                let n = s.wb.fill_down(s.wb.active_sheet, rng)
+                sync_formula_from_active(mut s)
+                s.status_msg = "Aşağı dolduruldu (${n} hücre)"
+            }
         }
         .FillRight => {
             close_all_popovers(mut s)
-            let n = s.wb.fill_right(s.wb.active_sheet, s.selection_range())
-            sync_formula_from_active(mut s)
-            s.status_msg = "Sağa dolduruldu (${n} hücre)"
+            let rng = s.selection_range()
+            if is_range_protected(s.wb, s.wb.active_sheet, rng) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücreler doldurulamaz"
+            } else {
+                let n = s.wb.fill_right(s.wb.active_sheet, rng)
+                sync_formula_from_active(mut s)
+                s.status_msg = "Sağa dolduruldu (${n} hücre)"
+            }
         }
         .FlashFill => {
             close_all_popovers(mut s)
-            let n = s.wb.flash_fill(s.wb.active_sheet, s.active.col)
-            sync_formula_from_active(mut s)
-            s.status_msg = if n > 0u32 {
-                "Hızlı Doldur (Ctrl+E): ${n} hücre desenle dolduruldu"
+            if s.wb.is_sheet_protected(s.wb.active_sheet) {
+                s.status_msg = "Sayfa korumalı! Hızlı Doldur kilitli sayfada kapalı"
             } else {
-                "Hızlı Doldur: sol sütuna göre 1 örnek satır yazıp Ctrl+E basın"
+                let n = s.wb.flash_fill(s.wb.active_sheet, s.active.col)
+                sync_formula_from_active(mut s)
+                s.status_msg = if n > 0u32 {
+                    "Hızlı Doldur (Ctrl+E): ${n} hücre desenle dolduruldu"
+                } else {
+                    "Hızlı Doldur: sol sütuna göre 1 örnek satır yazıp Ctrl+E basın"
+                }
             }
         }
         .InsertSparkline => {
@@ -799,9 +832,13 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .PickValOption { val } => {
             s.val_dropdown_open = false
-            s.wb.set_cell(s.wb.active_sheet, s.active, val.clone())
-            sync_formula_from_active(mut s)
-            s.status_msg = "${core.format_a1(s.active)} = ${val}"
+            if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücre değiştirilemez"
+            } else {
+                s.wb.set_cell(s.wb.active_sheet, s.active, val.clone())
+                sync_formula_from_active(mut s)
+                s.status_msg = "${core.format_a1(s.active)} = ${val}"
+            }
         }
         .RemoveDuplicates => {
             s.context_menu = .None
@@ -1119,15 +1156,19 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.context_menu = .None
             commit_formula_if_dirty(mut s)
             let range = s.selection_range()
-            let tsv = s.wb.copy_tsv(s.wb.active_sheet, range)
-            let b = std.bytes.Bytes.with_capacity(tsv.len())
-            b.push_str(tsv)
-            s.tsv_cache = move b
-            s.has_cached_tsv = true
-            s.wb.clear_range(s.wb.active_sheet, range)
-            sync_formula_from_active(mut s)
-            s.pending_action = ACTION_COPY_TSV
-            s.status_msg = "Seçim kesildi"
+            if is_range_protected(s.wb, s.wb.active_sheet, range) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücre kesilemez"
+            } else {
+                let tsv = s.wb.copy_tsv(s.wb.active_sheet, range)
+                let b = std.bytes.Bytes.with_capacity(tsv.len())
+                b.push_str(tsv)
+                s.tsv_cache = move b
+                s.has_cached_tsv = true
+                s.wb.clear_range(s.wb.active_sheet, range)
+                sync_formula_from_active(mut s)
+                s.pending_action = ACTION_COPY_TSV
+                s.status_msg = "Seçim kesildi"
+            }
         }
         .CloseContextMenu => {
             close_all_popovers(mut s)
@@ -1359,6 +1400,8 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.paste_menu_open = false
             if s.clip_snap.cells.len() == 0u64 {
                 s.status_msg = "Önce Ctrl+C ile bir aralık kopyalayın"
+            } else if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücreye yapıştırılamaz"
             } else {
                 let n = s.wb.paste_special_snap(s.wb.active_sheet, s.active, s.clip_snap, mode)
                 sync_formula_from_active(mut s)
@@ -1528,26 +1571,34 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             }
         }
         .ReplaceCurrent => {
-            let q = s.find_field.value.clone()
-            let rep = s.replace_field.value.clone()
-            if !q.is_empty() {
-                let raw = s.wb.get_raw(s.wb.active_sheet, s.active)
-                let next = raw.replace(q, rep)
-                if next != raw {
-                    s.wb.set_cell(s.wb.active_sheet, s.active, next)
-                    sync_formula_from_active(mut s)
-                    refresh_find_matches(mut s)
-                    s.status_msg = "Hücre değiştirildi"
+            if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücre değiştirilemez"
+            } else {
+                let q = s.find_field.value.clone()
+                let rep = s.replace_field.value.clone()
+                if !q.is_empty() {
+                    let raw = s.wb.get_raw(s.wb.active_sheet, s.active)
+                    let next = raw.replace(q, rep)
+                    if next != raw {
+                        s.wb.set_cell(s.wb.active_sheet, s.active, next)
+                        sync_formula_from_active(mut s)
+                        refresh_find_matches(mut s)
+                        s.status_msg = "Hücre değiştirildi"
+                    }
                 }
             }
         }
         .ReplaceAll => {
-            let q = s.find_field.value.clone()
-            let rep = s.replace_field.value.clone()
-            let n = s.wb.replace_all(s.wb.active_sheet, q, rep, false)
-            sync_formula_from_active(mut s)
-            refresh_find_matches(mut s)
-            s.status_msg = "${n} hücre değiştirildi"
+            if s.wb.is_sheet_protected(s.wb.active_sheet) {
+                s.status_msg = "Sayfa korumalı! Toplu değiştirme kilitli sayfada kapalı"
+            } else {
+                let q = s.find_field.value.clone()
+                let rep = s.replace_field.value.clone()
+                let n = s.wb.replace_all(s.wb.active_sheet, q, rep, false)
+                sync_formula_from_active(mut s)
+                refresh_find_matches(mut s)
+                s.status_msg = "${n} hücre değiştirildi"
+            }
         }
         .SelectSheet { idx } => {
             s.context_menu = .None
@@ -2660,6 +2711,15 @@ pub fn AppModel.prepare_export_csv(mut s: AppModel) -> u32 {
     s.export_cache.len().to_u32()
 }
 
+pub fn AppModel.prepare_export_print_csv(mut s: AppModel) -> u32 {
+    commit_formula_if_dirty(mut s)
+    s.export_cache = io.export_csv_bytes(s.wb, s.wb.active_sheet, io.CsvExportOptions {
+        export_formulas: false,
+        skip_hidden: true,
+    })
+    s.export_cache.len().to_u32()
+}
+
 pub fn AppModel.import_xlsx_host(mut s: AppModel, data: [u8]) -> u32 {
     let res = try io.import_xlsx_bytes(mut s.wb, data)
     match res {
@@ -2819,6 +2879,10 @@ pub fn AppModel.prepare_copy_tsv(mut s: AppModel) -> u32 {
 }
 
 pub fn AppModel.paste_tsv_host(mut s: AppModel, data: [u8]) -> u32 {
+    if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
+        s.status_msg = "Sayfa korumalı! Kilitli hücreye yapıştırılamaz"
+        return 0u32
+    }
     let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed { .. } => return 0u32 }
     let count = s.wb.paste_tsv(s.wb.active_sheet, s.active, text)
     sync_formula_from_active(mut s)

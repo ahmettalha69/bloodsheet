@@ -40,6 +40,7 @@ priv struct SqlSelectItem {
     pub agg: SqlAggKind = .None
     pub col_name: str = ""
     pub alias: str = ""
+    pub coalesce_default: Option<str> = .None
 }
 
 @derive(Copy, Eq, Show)
@@ -271,12 +272,12 @@ priv fn eval_sql_cond(val: CellValue, cond: SqlCond) -> bool {
                 .Text { s: cond.rhs_str.clone() }
             }
             match cond.op {
-                .Eq => values_equal(val, rhs_v),
-                .Ne => !values_equal(val, rhs_v),
-                .Lt => compare_values(val, rhs_v) < 0i32,
-                .Le => compare_values(val, rhs_v) <= 0i32,
-                .Gt => compare_values(val, rhs_v) > 0i32,
-                .Ge => compare_values(val, rhs_v) >= 0i32,
+                .Eq => if val is .Empty { false } else { values_equal(val, rhs_v) },
+                .Ne => if val is .Empty { false } else { !values_equal(val, rhs_v) },
+                .Lt => if val is .Empty { false } else { compare_values(val, rhs_v) < 0i32 },
+                .Le => if val is .Empty { false } else { compare_values(val, rhs_v) <= 0i32 },
+                .Gt => if val is .Empty { false } else { compare_values(val, rhs_v) > 0i32 },
+                .Ge => if val is .Empty { false } else { compare_values(val, rhs_v) >= 0i32 },
                 _ => false,
             }
         }
@@ -409,6 +410,29 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
             let up = ascii_upper(id)
             if pos + 2u64 < toks.len() && toks[pos + 1u64] is .LParen {
                 pos += 2u64
+                if up == "COALESCE" {
+                    let col_n = if toks[pos] is .Ident { s: cn } { pos += 1u64; cn.clone() } else { fail .Syntax }
+                    if pos >= toks.len() || !(toks[pos] is .Comma) { fail .Syntax }
+                    pos += 1u64
+                    if pos >= toks.len() { fail .Syntax }
+                    let def_s = match toks[pos] {
+                        .Str { s } => s.clone(),
+                        .Num { s } => s.clone(),
+                        .Ident { s } => s.clone(),
+                        _ => fail .Syntax,
+                    }
+                    pos += 1u64
+                    if pos >= toks.len() || !(toks[pos] is .RParen) { fail .Syntax }
+                    pos += 1u64
+                    let alias = col_n.clone()
+                    if pos + 1u64 < toks.len() && tok_is_kw(toks[pos], "AS") {
+                        pos += 1u64
+                        alias = match toks[pos] { .Ident { s: al } => al.clone(), .Str { s: al } => al.clone(), _ => fail .Syntax }
+                        pos += 1u64
+                    }
+                    selects.push(SqlSelectItem { col_name: col_n, alias, coalesce_default: .Some(def_s) })
+                    continue
+                }
                 let agg_kind: SqlAggKind = if up == "SUM" || up == "TOPLA" {
                     .Sum
                 } else if up == "AVG" || up == "ORTALAMA" {
@@ -510,9 +534,9 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
         }
     }
 
-    // Optional INNER JOIN / LEFT [OUTER] JOIN <Sheet2> [AS b] ON <col1> = <col2>
-    let join_opt: Option<SqlJoinSpec> = .None
-    if pos < toks.len() && (tok_is_kw(toks[pos], "JOIN") || tok_is_kw(toks[pos], "INNER") || tok_is_kw(toks[pos], "LEFT")) {
+    // Support chained INNER JOIN / LEFT [OUTER] JOIN <SheetK> [AS alias] ON <col1> = <col2> (2, 3, 4+ tables!)
+    let joins: Vec<SqlJoinSpec> = []
+    while pos < toks.len() && (tok_is_kw(toks[pos], "JOIN") || tok_is_kw(toks[pos], "INNER") || tok_is_kw(toks[pos], "LEFT")) {
         let is_left = false
         if tok_is_kw(toks[pos], "LEFT") {
             is_left = true
@@ -554,7 +578,7 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
         pos += 1u64
         let rhs_j = match toks[pos] { .Ident { s } => s.clone(), _ => fail .Syntax }
         pos += 1u64
-        join_opt = .Some(SqlJoinSpec {
+        joins.push(SqlJoinSpec {
             is_left,
             right_sheet: right_sh,
             right_name,
@@ -773,23 +797,25 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
         order_opt = .Some(SqlOrderSpec { expr_name: expr_s.clone(), ascending: asc })
     }
 
-    // Optional LIMIT clause
+    // Optional LIMIT clause (strict non-negative integer) + reject any trailing unparsed tokens!
     let limit_opt: Option<u64> = .None
-    if pos + 1u64 < toks.len() && tok_is_kw(toks[pos], "LIMIT") {
+    if pos < toks.len() && tok_is_kw(toks[pos], "LIMIT") {
+        if pos + 1u64 >= toks.len() { fail .Syntax }
         pos += 1u64
         if toks[pos] is .Num { s } {
-            if parse_f64_strict(s) is .Some(v) {
-                if v >= 0.0 {
-                    limit_opt = .Some(v.to_u64())
-                }
-            }
+            let .Some(v) = parse_f64_strict(s) else { fail .Syntax }
+            if v < 0.0 || std.f64.abs(v - std.f64.trunc(v)) > 1e-9 { fail .Syntax }
+            limit_opt = .Some(v.to_u64())
             pos += 1u64
         } else {
             fail .Syntax
         }
     }
+    if pos < toks.len() {
+        fail .Syntax
+    }
 
-    // Build unified virtual source table (single sheet OR hash-joined two sheets)
+    // Build unified virtual source table (single sheet OR multi-table hash-joined chain)
     let (max_r, max_c) = wb.sheet_bounds(src_sh)
     if max_r == 0u32 || max_c == 0u32 {
         fail .UnknownColumn
@@ -807,92 +833,116 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
 
     let table_rows: Vec<Vec<CellValue>> = []
     let table_is_sum: Vec<bool> = []
+    let r: u32 = 1u32
+    while r < max_r {
+        if row_has_data(wb, src_sh, r, max_c) {
+            let is_sum = is_summary_row(wb, src_sh, r, max_c)
+            if joins.len() > 0u64 && is_sum {
+                r += 1u32
+                continue
+            }
+            let row_v: Vec<CellValue> = []
+            let c0: u32 = 0u32
+            while c0 < max_c {
+                row_v.push(wb.get_value(src_sh, CellCoord.new(r, c0)))
+                c0 += 1u32
+            }
+            table_rows.push(move row_v)
+            table_is_sum.push(is_sum)
+        }
+        r += 1u32
+    }
 
-    if join_opt is .Some(js) {
+    // Apply each chained JOIN sequentially (never matching empty/NULL keys!)
+    for js in joins {
         let (r_mr, r_mc) = wb.sheet_bounds(js.right_sheet)
         if r_mr == 0u32 || r_mc == 0u32 { fail .UnknownColumn }
         let right_headers = read_sheet_headers(wb, js.right_sheet)
+        let right_qual: Vec<Vec<str>> = []
         let ri_h: u64 = 0u64
         while ri_h < right_headers.len() {
             let rh = right_headers[ri_h].clone()
-            headers.push(rh.clone())
-            qual_aliases.push(["${js.right_alias}.${rh}", "${js.right_name}.${rh}", rh])
+            right_qual.push(["${js.right_alias}.${rh}", "${js.right_name}.${rh}", rh])
             ri_h += 1u64
         }
 
-        // Resolve join key columns (support a.Col = b.Col or b.Col = a.Col)
-        let l_key_opt = find_header_col(left_headers.view_of(), strip_qual_prefix(js.left_col))
-        let r_key_opt = find_header_col(right_headers.view_of(), strip_qual_prefix(js.right_col))
+        // Resolve join key columns (support left.col = right.col or right.col = left.col)
+        let l_key_opt = find_sql_col(headers.view_of(), qual_aliases.view_of(), js.left_col)
+        let r_key_opt = find_sql_col(right_headers.view_of(), right_qual.view_of(), js.right_col)
         let (l_key, r_key): (u32, u32) = if l_key_opt is .Some(lk) && r_key_opt is .Some(rk) {
             (lk, rk)
         } else {
-            let lk2 = find_header_col(left_headers.view_of(), strip_qual_prefix(js.right_col))
-            let rk2 = find_header_col(right_headers.view_of(), strip_qual_prefix(js.left_col))
+            let lk2 = find_sql_col(headers.view_of(), qual_aliases.view_of(), js.right_col)
+            let rk2 = find_sql_col(right_headers.view_of(), right_qual.view_of(), js.left_col)
             if lk2 is .Some(a) && rk2 is .Some(b) { (a, b) } else { fail .UnknownColumn }
         }
 
-        // Build hash index on right table
+        // Hash index on right table — strictly skip empty/NULL keys (SQL NULL != NULL)
         let r_index: std.SecureMap<str, Vec<u32>> = std.SecureMap.with_key<str, Vec<u32>>(make_sip_key(0x7014u64))
         let rr: u32 = 1u32
         while rr < r_mr {
             if !is_summary_row(wb, js.right_sheet, rr, r_mc) && row_has_data(wb, js.right_sheet, rr, r_mc) {
-                let k = fold_lower_tr(wb.get_display(js.right_sheet, CellCoord.new(rr, r_key)).trim())
-                if r_index.get_view(k) is .Some(existing_v) {
-                    let next_v: Vec<u32> = []
-                    let ei: u64 = 0u64
-                    while ei < existing_v.len() { next_v.push(existing_v[ei]); ei += 1u64 }
-                    next_v.push(rr)
-                    r_index.insert(k, move next_v)
-                } else {
-                    r_index.insert(k, [rr])
+                let rv = wb.get_value(js.right_sheet, CellCoord.new(rr, r_key))
+                if !(rv is .Empty) {
+                    let k = fold_lower_tr(rv.display().trim())
+                    if !k.is_empty() {
+                        if r_index.get_view(k) is .Some(existing_v) {
+                            let next_v: Vec<u32> = []
+                            let ei: u64 = 0u64
+                            while ei < existing_v.len() { next_v.push(existing_v[ei]); ei += 1u64 }
+                            next_v.push(rr)
+                            r_index.insert(k, move next_v)
+                        } else {
+                            r_index.insert(k, [rr])
+                        }
+                    }
                 }
             }
             rr += 1u32
         }
 
-        let lr: u32 = 1u32
-        while lr < max_r && table_rows.len() < 4000u64 {
-            if !is_summary_row(wb, src_sh, lr, max_c) && row_has_data(wb, src_sh, lr, max_c) {
-                let lk_s = fold_lower_tr(wb.get_display(src_sh, CellCoord.new(lr, l_key)).trim())
+        let next_rows: Vec<Vec<CellValue>> = []
+        let next_sums: Vec<bool> = []
+        let lr_i: u64 = 0u64
+        while lr_i < table_rows.len() && next_rows.len() < 25_000u64 {
+            let lv = table_rows[lr_i][l_key.to_u64()].clone_val()
+            let lk_s = if lv is .Empty { "" } else { fold_lower_tr(lv.display().trim()) }
+            let matched = false
+            if !lk_s.is_empty() {
                 if r_index.get_view(lk_s) is .Some(matches) {
+                    matched = true
                     let mi: u64 = 0u64
-                    while mi < matches.len() {
+                    while mi < matches.len() && next_rows.len() < 25_000u64 {
                         let mr_r = matches[mi]
                         let comb: Vec<CellValue> = []
-                        let lc: u32 = 0u32
-                        while lc < max_c { comb.push(wb.get_value(src_sh, CellCoord.new(lr, lc))); lc += 1u32 }
+                        for cv in table_rows[lr_i] { comb.push(cv.clone_val()) }
                         let rc: u32 = 0u32
                         while rc < r_mc { comb.push(wb.get_value(js.right_sheet, CellCoord.new(mr_r, rc))); rc += 1u32 }
-                        table_rows.push(move comb)
-                        table_is_sum.push(false)
+                        next_rows.push(move comb)
+                        next_sums.push(false)
                         mi += 1u64
                     }
-                } else if js.is_left {
-                    let comb: Vec<CellValue> = []
-                    let lc: u32 = 0u32
-                    while lc < max_c { comb.push(wb.get_value(src_sh, CellCoord.new(lr, lc))); lc += 1u32 }
-                    let rc: u32 = 0u32
-                    while rc < r_mc { comb.push(.Empty); rc += 1u32 }
-                    table_rows.push(move comb)
-                    table_is_sum.push(false)
                 }
             }
-            lr += 1u32
+            if !matched && js.is_left {
+                let comb: Vec<CellValue> = []
+                for cv in table_rows[lr_i] { comb.push(cv.clone_val()) }
+                let rc: u32 = 0u32
+                while rc < r_mc { comb.push(.Empty); rc += 1u32 }
+                next_rows.push(move comb)
+                next_sums.push(false)
+            }
+            lr_i += 1u64
         }
-    } else {
-        let r: u32 = 1u32
-        while r < max_r {
-            if row_has_data(wb, src_sh, r, max_c) {
-                let row_v: Vec<CellValue> = []
-                let c0: u32 = 0u32
-                while c0 < max_c {
-                    row_v.push(wb.get_value(src_sh, CellCoord.new(r, c0)))
-                    c0 += 1u32
-                }
-                table_rows.push(move row_v)
-                table_is_sum.push(is_summary_row(wb, src_sh, r, max_c))
-            }
-            r += 1u32
+        table_rows = move next_rows
+        table_is_sum = move next_sums
+        let rhi: u64 = 0u64
+        while rhi < right_headers.len() {
+            headers.push(right_headers[rhi].clone())
+            let qa: Vec<str> = []
+            for a in right_qual[rhi] { qa.push(a.clone()) }
+            qual_aliases.push(move qa)
+            rhi += 1u64
         }
     }
 
@@ -953,7 +1003,8 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
             if !(sel.agg is .None) {
                 has_agg = true
             }
-            exp_selects.push(SqlSelectItem { star: false, agg: sel.agg, col_name: sel.col_name.clone(), alias: sel.alias.clone() })
+            let cd_opt: Option<str> = match sel.coalesce_default { .Some(ds) => .Some(ds.clone()), .None => .None }
+            exp_selects.push(SqlSelectItem { star: false, agg: sel.agg, col_name: sel.col_name.clone(), alias: sel.alias.clone(), coalesce_default: move cd_opt })
         }
     }
 
@@ -1080,7 +1131,7 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
                     if h_idx is .Some(hix) {
                         eval_sql_cond(row_vals[hix], SqlCond { col_name: hv.expr_name.clone(), op: hv.op, rhs_str: "", rhs_num: .Some(hv.rhs_num) })
                     } else {
-                        true
+                        fail .UnknownColumn
                     }
                 } else {
                     true
@@ -1098,7 +1149,12 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
             let si: u64 = 0u64
             while si < exp_selects.len() {
                 if sel_col_idxs[si] is .Some(col_i) {
-                    row_vals.push(table_rows[mr][col_i.to_u64()].clone_val())
+                    let v = table_rows[mr][col_i.to_u64()].clone_val()
+                    if exp_selects[si].coalesce_default is .Some(def_s) && (v is .Empty || v.display().trim().is_empty()) {
+                        row_vals.push(parse_literal(def_s))
+                    } else {
+                        row_vals.push(move v)
+                    }
                 } else {
                     row_vals.push(.Empty)
                 }
@@ -1198,22 +1254,22 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
         wb.add_sheet(target_name)
     }
 
-    let items: Vec<(CellCoord, str)> = []
+    let typed_items: Vec<(CellCoord, CellValue)> = []
     let c: u64 = 0u64
     while c < out_headers.len() {
-        items.push((CellCoord.new(0u32, c.to_u32()), out_headers[c].clone()))
+        typed_items.push((CellCoord.new(0u32, c.to_u32()), .Text { s: out_headers[c].clone() }))
         c += 1u64
     }
     let ri: u64 = 0u64
     while ri < final_count {
         let ci: u64 = 0u64
         while ci < out_rows[ri].len() {
-            items.push((CellCoord.new((ri + 1u64).to_u32(), ci.to_u32()), out_rows[ri][ci].display()))
+            typed_items.push((CellCoord.new((ri + 1u64).to_u32(), ci.to_u32()), out_rows[ri][ci].clone_val()))
             ci += 1u64
         }
         ri += 1u64
     }
-    wb.set_cells_batch(target_idx, items.view_of())
+    wb.set_cells_typed_batch(target_idx, typed_items.view_of())
 
     if out_headers.len() > 0u64 {
         let last_c = (out_headers.len() - 1u64).to_u32()
