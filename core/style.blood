@@ -53,6 +53,7 @@ pub struct CellStyle {
     pub border_mask: u8 = 0u8
     pub border_rgb: u32 = COLOR_UNSET
     pub wrap: bool = false
+    pub unlocked: bool = false
     pub num_fmt: NumFormat = .General
 }
 

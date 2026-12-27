@@ -5,6 +5,9 @@ pub enum ChartKind {
     Bar,
     Line,
     Area,
+    Combo,
+    Waterfall,
+    BoxPlot,
     Pie,
     Scatter,
     Histogram,
@@ -15,6 +18,9 @@ pub fn ChartKind.label(k: ChartKind) -> str {
         .Bar => "Sütun",
         .Line => "Çizgi",
         .Area => "Alan",
+        .Combo => "Birleşik",
+        .Waterfall => "Şelale",
+        .BoxPlot => "Kutu (Box)",
         .Pie => "Pasta",
         .Scatter => "Dağılım",
         .Histogram => "Histogram",
@@ -25,14 +31,19 @@ priv struct ChartPoint {
     label: str
     x_val: f64
     y_val: f64
+    y2_val: f64
 }
 
 priv struct ChartSeries {
     title: str
+    y2_title: str
+    has_y2: bool
     points: Vec<ChartPoint>
     min_y: f64
     max_y: f64
     sum_y: f64
+    min_y2: f64
+    max_y2: f64
 }
 
 priv fn chart_palette_color(idx: u64) -> ui.Color {
@@ -117,11 +128,20 @@ priv fn extract_chart_series(s: AppModel) -> ChartSeries {
     let hdr_lbl = s.wb.get_display(sh, core.CellCoord.new(0u32, val_col)).trim()
     let sh_name = s.wb.active_sheet_name()
     let title = if hdr_lbl.is_empty() { "${sh_name} · Grafik" } else { "${sh_name} · ${hdr_lbl}" }
+    let has_y2 = x_col is .Some(_)
+    let y2_title = if x_col is .Some(xc) {
+        let xl = s.wb.get_display(sh, core.CellCoord.new(0u32, xc)).trim()
+        if xl.is_empty() { core.col_to_letters(xc) } else { xl }
+    } else {
+        ""
+    }
 
     let points: Vec<ChartPoint> = []
     let min_y: f64 = 0.0
     let max_y: f64 = 0.0
     let sum_y: f64 = 0.0
+    let min_y2: f64 = 0.0
+    let max_y2: f64 = 0.0
     let idx: u64 = 0u64
 
     if r1 >= r0 {
@@ -143,12 +163,16 @@ priv fn extract_chart_series(s: AppModel) -> ChartSeries {
                     if points.len() == 0u64 {
                         min_y = y
                         max_y = y
+                        min_y2 = xv
+                        max_y2 = xv
                     } else {
                         if y < min_y { min_y = y }
                         if y > max_y { max_y = y }
+                        if xv < min_y2 { min_y2 = xv }
+                        if xv > max_y2 { max_y2 = xv }
                     }
                     sum_y += if y > 0.0 { y } else { 0.0 }
-                    points.push(ChartPoint { label: lbl, x_val: xv, y_val: y })
+                    points.push(ChartPoint { label: lbl, x_val: xv, y_val: y, y2_val: xv })
                     idx += 1u64
                 }
             }
@@ -156,7 +180,7 @@ priv fn extract_chart_series(s: AppModel) -> ChartSeries {
         }
     }
 
-    ChartSeries { title, points: move points, min_y, max_y, sum_y }
+    ChartSeries { title, y2_title, has_y2, points: move points, min_y, max_y, sum_y, min_y2, max_y2 }
 }
 
 priv fn chart_hex_color(idx: u64) -> str {
@@ -244,7 +268,7 @@ priv fn paint_chart_canvas(
     dark: bool,
     show_trend: bool,
 ) {
-    let w: f32 = 380.0
+    let w: f32 = 424.0
     let h: f32 = 210.0
     let pad_l: f32 = 20.0
     let pad_r: f32 = 16.0
@@ -304,6 +328,123 @@ priv fn paint_chart_canvas(
     let y_lo: f64 = if series.min_y < 0.0 { series.min_y } else { 0.0 }
     let y_hi: f64 = if series.max_y > y_lo { series.max_y * 1.08 } else { y_lo + 1.0 }
     let y_span = y_hi - y_lo
+
+    if kind is .Combo {
+        let slot = plot_w / n.to_f32()
+        let bar_w = if slot * 0.56 > 38.0 { 38.0 } else if slot * 0.56 < 8.0 { 8.0 } else { slot * 0.56 }
+        let bar_st = ui.canvas.StrokeStyle { width: bar_w, ink: ui.Color.from_rgb(0x3b82f6u32, 0.85), caps: 0u32 }
+        let i: u64 = 0u64
+        while i < n {
+            let cx = pad_l + slot * (i.to_f32() + 0.5)
+            let norm_h = ((series.points[i].y_val - y_lo) / y_span).to_f32()
+            let clamped = if norm_h < 0.02 { 0.02 } else if norm_h > 1.0 { 1.0 } else { norm_h }
+            c.line(ui.canvas.Pt.new(cx, y_bot - 1.0), ui.canvas.Pt.new(cx, y_bot - plot_h * clamped), bar_st)
+            i += 1u64
+        }
+        let y2_lo = if series.min_y2 < 0.0 { series.min_y2 } else { 0.0 }
+        let y2_hi = if series.max_y2 > y2_lo { series.max_y2 * 1.1 } else { y2_lo + 1.0 }
+        let y2_span = y2_hi - y2_lo
+        let l2_st = ui.canvas.StrokeStyle { width: 2.5, ink: ui.Color.from_rgb(0xf59e0bu32, 0.98), caps: 1u32 }
+        let d2_st = ui.canvas.StrokeStyle { width: 7.5, ink: ui.Color.from_rgb(0xfbbf24u32, 1.0), caps: 1u32 }
+        let prev_x: f32 = 0.0
+        let prev_y: f32 = 0.0
+        let k: u64 = 0u64
+        while k < n {
+            let cx = pad_l + slot * (k.to_f32() + 0.5)
+            let py = y_bot - plot_h * ((series.points[k].y2_val - y2_lo) / y2_span).to_f32()
+            if k > 0u64 {
+                c.line(ui.canvas.Pt.new(prev_x, prev_y), ui.canvas.Pt.new(cx, py), l2_st)
+            }
+            c.line(ui.canvas.Pt.new(cx, py), ui.canvas.Pt.new(cx + 0.1, py), d2_st)
+            prev_x = cx
+            prev_y = py
+            k += 1u64
+        }
+        return
+    }
+
+    if kind is .Waterfall {
+        let running: f64 = 0.0
+        let w_lo: f64 = 0.0
+        let w_hi: f64 = 0.0
+        for p in series.points {
+            running += p.y_val
+            if running < w_lo { w_lo = running }
+            if running > w_hi { w_hi = running }
+        }
+        let w_span = if w_hi - w_lo > 1e-9 { (w_hi - w_lo) * 1.1 } else { 1.0 }
+        let total_slots = (n + 1u64).to_f32()
+        let slot = plot_w / total_slots
+        let bw = if slot * 0.62 > 38.0 { 38.0 } else if slot * 0.62 < 8.0 { 8.0 } else { slot * 0.62 }
+        let conn_st = ui.canvas.StrokeStyle { width: 1.0, ink: axis_col.with_alpha(0.55), caps: 0u32 }
+        let cur: f64 = 0.0
+        let i: u64 = 0u64
+        while i < n {
+            let nxt = cur + series.points[i].y_val
+            let y0_px = y_bot - plot_h * ((cur - w_lo) / w_span).to_f32()
+            let y1_px = y_bot - plot_h * ((nxt - w_lo) / w_span).to_f32()
+            let cx = pad_l + slot * (i.to_f32() + 0.5)
+            let col = if series.points[i].y_val >= 0.0 { ui.Color.from_rgb(0x10b981u32, 0.90) } else { ui.Color.from_rgb(0xe11d48u32, 0.90) }
+            let st = ui.canvas.StrokeStyle { width: bw, ink: col, caps: 0u32 }
+            c.line(ui.canvas.Pt.new(cx, y0_px), ui.canvas.Pt.new(cx, y1_px), st)
+            let next_cx = pad_l + slot * (i.to_f32() + 1.5)
+            c.line(ui.canvas.Pt.new(cx + bw * 0.5, y1_px), ui.canvas.Pt.new(next_cx - bw * 0.5, y1_px), conn_st)
+            cur = nxt
+            i += 1u64
+        }
+        let t_cx = pad_l + slot * (n.to_f32() + 0.5)
+        let y_zero = y_bot - plot_h * ((0.0 - w_lo) / w_span).to_f32()
+        let y_tot = y_bot - plot_h * ((cur - w_lo) / w_span).to_f32()
+        let tot_st = ui.canvas.StrokeStyle { width: bw, ink: ui.Color.from_rgb(0x6366f1u32, 0.92), caps: 0u32 }
+        c.line(ui.canvas.Pt.new(t_cx, y_zero), ui.canvas.Pt.new(t_cx, y_tot), tot_st)
+        return
+    }
+
+    if kind is .BoxPlot {
+        let vals: Vec<f64> = []
+        for p in series.points { vals.push(p.y_val) }
+        let a: u64 = 1u64
+        while a < vals.len() {
+            let kv = vals[a]
+            let j = a
+            while j > 0u64 && vals[j - 1u64] > kv { vals[j] = vals[j - 1u64]; j -= 1u64 }
+            vals[j] = kv
+            a += 1u64
+        }
+        let m = vals.len()
+        let vmin = vals[0u64]
+        let vmax = vals[m - 1u64]
+        let q1 = vals[m / 4u64]
+        let med = vals[m / 2u64]
+        let q3 = vals[(m * 3u64) / 4u64]
+        let bspan = if vmax > vmin { vmax - vmin } else { 1.0 }
+        let cy = pad_t + plot_h * 0.5
+        let x_min = pad_l + 24.0
+        let x_q1 = pad_l + 24.0 + (plot_w - 48.0) * ((q1 - vmin) / bspan).to_f32()
+        let x_med = pad_l + 24.0 + (plot_w - 48.0) * ((med - vmin) / bspan).to_f32()
+        let x_q3 = pad_l + 24.0 + (plot_w - 48.0) * ((q3 - vmin) / bspan).to_f32()
+        let x_max = pad_l + plot_w - 24.0
+        let wh_st = ui.canvas.StrokeStyle { width: 2.0, ink: axis_col, caps: 0u32 }
+        let box_st = ui.canvas.StrokeStyle { width: 52.0, ink: ui.Color.from_rgb(0x3b82f6u32, 0.42), caps: 0u32 }
+        let border_st = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.from_rgb(0x60a5fau32, 0.95), caps: 0u32 }
+        let med_st = ui.canvas.StrokeStyle { width: 3.0, ink: ui.Color.from_rgb(0xf59e0bu32, 1.0), caps: 0u32 }
+        let dot_st = ui.canvas.StrokeStyle { width: 6.5, ink: ui.Color.from_rgb(0xe11d48u32, 0.9), caps: 1u32 }
+        c.line(ui.canvas.Pt.new(x_min, cy), ui.canvas.Pt.new(x_q1, cy), wh_st)
+        c.line(ui.canvas.Pt.new(x_q3, cy), ui.canvas.Pt.new(x_max, cy), wh_st)
+        c.line(ui.canvas.Pt.new(x_min, cy - 16.0), ui.canvas.Pt.new(x_min, cy + 16.0), wh_st)
+        c.line(ui.canvas.Pt.new(x_max, cy - 16.0), ui.canvas.Pt.new(x_max, cy + 16.0), wh_st)
+        c.line(ui.canvas.Pt.new(x_q1, cy), ui.canvas.Pt.new(x_q3, cy), box_st)
+        c.line(ui.canvas.Pt.new(x_q1, cy - 26.0), ui.canvas.Pt.new(x_q3, cy - 26.0), border_st)
+        c.line(ui.canvas.Pt.new(x_q1, cy + 26.0), ui.canvas.Pt.new(x_q3, cy + 26.0), border_st)
+        c.line(ui.canvas.Pt.new(x_q1, cy - 26.0), ui.canvas.Pt.new(x_q1, cy + 26.0), border_st)
+        c.line(ui.canvas.Pt.new(x_q3, cy - 26.0), ui.canvas.Pt.new(x_q3, cy + 26.0), border_st)
+        c.line(ui.canvas.Pt.new(x_med, cy - 26.0), ui.canvas.Pt.new(x_med, cy + 26.0), med_st)
+        for v in vals {
+            let px = pad_l + 24.0 + (plot_w - 48.0) * ((v - vmin) / bspan).to_f32()
+            c.line(ui.canvas.Pt.new(px, cy + 38.0), ui.canvas.Pt.new(px + 0.1, cy + 38.0), dot_st)
+        }
+        return
+    }
 
     if kind is .Bar {
         let slot = plot_w / n.to_f32()
@@ -471,14 +612,19 @@ pub fn draw_chart_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                 tool_btn_w(mut v, "ch-svg", "SVG", estimate_btn_w("SVG", 11.0, 8.0), btn_st, .RequestSaveChartSvg)
                 tool_btn_w(mut v, "ch-close", "×", 28.0, btn_st, .ToggleChart)
             }
-            // Chart type switcher (6 vector chart types — codepoint-aware widths, zero clipping)
-            v.row("ch-types", ui.Box { w: .Fill, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
-                tool_btn_w(mut v, "ct-bar", "Sütun", estimate_btn_w("Sütun", 11.0, 8.0), if s.chart_kind is .Bar { active_btn_st } else { btn_st }, .SetChartKind { kind: .Bar })
-                tool_btn_w(mut v, "ct-line", "Çizgi", estimate_btn_w("Çizgi", 11.0, 8.0), if s.chart_kind is .Line { active_btn_st } else { btn_st }, .SetChartKind { kind: .Line })
-                tool_btn_w(mut v, "ct-area", "Alan", estimate_btn_w("Alan", 11.0, 8.0), if s.chart_kind is .Area { active_btn_st } else { btn_st }, .SetChartKind { kind: .Area })
-                tool_btn_w(mut v, "ct-pie", "Pasta", estimate_btn_w("Pasta", 11.0, 8.0), if s.chart_kind is .Pie { active_btn_st } else { btn_st }, .SetChartKind { kind: .Pie })
-                tool_btn_w(mut v, "ct-scat", "Dağılım", estimate_btn_w("Dağılım", 11.0, 8.0), if s.chart_kind is .Scatter { active_btn_st } else { btn_st }, .SetChartKind { kind: .Scatter })
-                tool_btn_w(mut v, "ct-hist", "Hist", estimate_btn_w("Hist", 11.0, 8.0), if s.chart_kind is .Histogram { active_btn_st } else { btn_st }, .SetChartKind { kind: .Histogram })
+            // Chart type switcher (9 vector chart types across 2 clean equal-width rows — zero clipping!)
+            v.row("ch-types-1", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                v.button_box("ct-bar", "Sütun", .Fill, .Hug, if s.chart_kind is .Bar { active_btn_st } else { btn_st }, .SetChartKind { kind: .Bar })
+                v.button_box("ct-line", "Çizgi", .Fill, .Hug, if s.chart_kind is .Line { active_btn_st } else { btn_st }, .SetChartKind { kind: .Line })
+                v.button_box("ct-area", "Alan", .Fill, .Hug, if s.chart_kind is .Area { active_btn_st } else { btn_st }, .SetChartKind { kind: .Area })
+                v.button_box("ct-cmb", "Birleşik", .Fill, .Hug, if s.chart_kind is .Combo { active_btn_st } else { btn_st }, .SetChartKind { kind: .Combo })
+                v.button_box("ct-wf", "Şelale", .Fill, .Hug, if s.chart_kind is .Waterfall { active_btn_st } else { btn_st }, .SetChartKind { kind: .Waterfall })
+            }
+            v.row("ch-types-2", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                v.button_box("ct-box", "Kutu (Box)", .Fill, .Hug, if s.chart_kind is .BoxPlot { active_btn_st } else { btn_st }, .SetChartKind { kind: .BoxPlot })
+                v.button_box("ct-pie", "Pasta", .Fill, .Hug, if s.chart_kind is .Pie { active_btn_st } else { btn_st }, .SetChartKind { kind: .Pie })
+                v.button_box("ct-scat", "Dağılım", .Fill, .Hug, if s.chart_kind is .Scatter { active_btn_st } else { btn_st }, .SetChartKind { kind: .Scatter })
+                v.button_box("ct-hist", "Histogram", .Fill, .Hug, if s.chart_kind is .Histogram { active_btn_st } else { btn_st }, .SetChartKind { kind: .Histogram })
             }
 
             // Pure Blood vector Canvas plot
@@ -487,16 +633,20 @@ pub fn draw_chart_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
             let show_tr = s.chart_trendline
             let paint_pts: Vec<ChartPoint> = []
             for p in series.points {
-                paint_pts.push(ChartPoint { label: p.label.clone(), x_val: p.x_val, y_val: p.y_val })
+                paint_pts.push(ChartPoint { label: p.label.clone(), x_val: p.x_val, y_val: p.y_val, y2_val: p.y2_val })
             }
             let paint_series = ChartSeries {
                 title: series.title.clone(),
+                y2_title: series.y2_title.clone(),
+                has_y2: series.has_y2,
                 points: move paint_pts,
                 min_y: series.min_y,
                 max_y: series.max_y,
                 sum_y: series.sum_y,
+                min_y2: series.min_y2,
+                max_y2: series.max_y2,
             }
-            v.canvas("ch-plot", ui.Size { w: 380.0, h: 210.0 }, |mut c, _t| {
+            v.canvas("ch-plot", ui.Size { w: 424.0, h: 210.0 }, |mut c, _t| {
                 paint_chart_canvas(mut c, plot_kind, paint_series, is_dark, show_tr)
             })
 
@@ -675,6 +825,95 @@ pub fn export_chart_svg_bytes(s: AppModel) -> std.bytes.Bytes {
                 out.push_str("  <text x=\"${x + bw.to_u32() / 2u32}\" y=\"${y_bot.to_u32() + 18u32}\" fill=\"${muted}\" font-family=\"system-ui,sans-serif\" font-size=\"10\" text-anchor=\"middle\">${bins[bi]}</text>\n")
                 bi += 1u64
             }
+        } else if s.chart_kind is .Combo {
+            let slot = plot_w / n.to_f64()
+            let bw = if slot * 0.56 > 52.0 { 52.0 } else if slot * 0.56 < 6.0 { 6.0 } else { slot * 0.56 }
+            let y2_lo = if series.min_y2 < 0.0 { series.min_y2 } else { 0.0 }
+            let y2_hi = if series.max_y2 > y2_lo { series.max_y2 * 1.1 } else { y2_lo + 1.0 }
+            let y2_span = y2_hi - y2_lo
+            let lpts = std.bytes.Bytes.new()
+            let i: u64 = 0u64
+            while i < n {
+                let cx = pad_l + slot * (i.to_f64() + 0.5)
+                let x = (cx - bw * 0.5).to_u32()
+                let bh = (plot_h * ((series.points[i].y_val - y_lo) / y_span)).to_u32()
+                let bh_c = if bh < 4u32 { 4u32 } else { bh }
+                let y = y_bot.to_u32() - bh_c
+                out.push_str("  <rect x=\"${x}\" y=\"${y}\" width=\"${bw.to_u32()}\" height=\"${bh_c}\" rx=\"4\" fill=\"#3b82f6\" fill-opacity=\"0.85\"/>\n")
+                let ly = (y_bot - plot_h * ((series.points[i].y2_val - y2_lo) / y2_span)).to_u32()
+                if i > 0u64 { lpts.push_str(" ") }
+                lpts.push_str("${cx.to_u32()},${ly}")
+                out.push_str("  <text x=\"${cx.to_u32()}\" y=\"${y_bot.to_u32() + 18u32}\" fill=\"${fg}\" font-family=\"system-ui,sans-serif\" font-size=\"10\" text-anchor=\"middle\">${xml_esc_svg(series.points[i].label)}</text>\n")
+                i += 1u64
+            }
+            let lstr = lpts.to_str() ?? ""
+            out.push_str("  <polyline points=\"${lstr}\" fill=\"none\" stroke=\"#f59e0b\" stroke-width=\"3\" stroke-linecap=\"round\"/>\n")
+            if !series.y2_title.is_empty() {
+                out.push_str("  <text x=\"608\" y=\"36\" fill=\"#f59e0b\" font-family=\"system-ui,sans-serif\" font-size=\"11\" text-anchor=\"end\">Çizgi: ${xml_esc_svg(series.y2_title)}</text>\n")
+            }
+        } else if s.chart_kind is .Waterfall {
+            let running: f64 = 0.0
+            let w_lo: f64 = 0.0
+            let w_hi: f64 = 0.0
+            for p in series.points {
+                running += p.y_val
+                if running < w_lo { w_lo = running }
+                if running > w_hi { w_hi = running }
+            }
+            let w_span = if w_hi - w_lo > 1e-9 { (w_hi - w_lo) * 1.1 } else { 1.0 }
+            let slot = plot_w / (n + 1u64).to_f64()
+            let bw = if slot * 0.6 > 52.0 { 52.0 } else if slot * 0.6 < 6.0 { 6.0 } else { slot * 0.6 }
+            let cur: f64 = 0.0
+            let i: u64 = 0u64
+            while i < n {
+                let nxt = cur + series.points[i].y_val
+                let y0 = (y_bot - plot_h * ((cur - w_lo) / w_span)).to_u32()
+                let y1 = (y_bot - plot_h * ((nxt - w_lo) / w_span)).to_u32()
+                let top = if y0 < y1 { y0 } else { y1 }
+                let bh = if y0 > y1 { y0 - y1 } else { y1 - y0 }
+                let bh_c = if bh < 3u32 { 3u32 } else { bh }
+                let x = (pad_l + slot * (i.to_f64() + 0.5) - bw * 0.5).to_u32()
+                let col = if series.points[i].y_val >= 0.0 { "#10b981" } else { "#e11d48" }
+                out.push_str("  <rect x=\"${x}\" y=\"${top}\" width=\"${bw.to_u32()}\" height=\"${bh_c}\" rx=\"3\" fill=\"${col}\"/>\n")
+                out.push_str("  <text x=\"${x + bw.to_u32() / 2u32}\" y=\"${y_bot.to_u32() + 18u32}\" fill=\"${fg}\" font-family=\"system-ui,sans-serif\" font-size=\"9\" text-anchor=\"middle\">${xml_esc_svg(series.points[i].label)}</text>\n")
+                cur = nxt
+                i += 1u64
+            }
+            let tx = (pad_l + slot * (n.to_f64() + 0.5) - bw * 0.5).to_u32()
+            let yz = (y_bot - plot_h * ((0.0 - w_lo) / w_span)).to_u32()
+            let yt = (y_bot - plot_h * ((cur - w_lo) / w_span)).to_u32()
+            let ttop = if yz < yt { yz } else { yt }
+            let tbh = if yz > yt { yz - yt } else { yt - yz }
+            out.push_str("  <rect x=\"${tx}\" y=\"${ttop}\" width=\"${bw.to_u32()}\" height=\"${if tbh < 3u32 { 3u32 } else { tbh }}\" rx=\"3\" fill=\"#6366f1\"/>\n")
+            out.push_str("  <text x=\"${tx + bw.to_u32() / 2u32}\" y=\"${y_bot.to_u32() + 18u32}\" fill=\"${fg}\" font-family=\"system-ui,sans-serif\" font-size=\"10\" font-weight=\"700\" text-anchor=\"middle\">Toplam</text>\n")
+        } else if s.chart_kind is .BoxPlot {
+            let vals: Vec<f64> = []
+            for p in series.points { vals.push(p.y_val) }
+            let a: u64 = 1u64
+            while a < vals.len() {
+                let kv = vals[a]
+                let j = a
+                while j > 0u64 && vals[j - 1u64] > kv { vals[j] = vals[j - 1u64]; j -= 1u64 }
+                vals[j] = kv
+                a += 1u64
+            }
+            let m = vals.len()
+            let vmin = vals[0u64]
+            let vmax = vals[m - 1u64]
+            let q1 = vals[m / 4u64]
+            let med = vals[m / 2u64]
+            let q3 = vals[(m * 3u64) / 4u64]
+            let bspan = if vmax > vmin { vmax - vmin } else { 1.0 }
+            let x_min = (pad_l + 24.0).to_u32()
+            let x_q1 = (pad_l + 24.0 + (plot_w - 48.0) * ((q1 - vmin) / bspan)).to_u32()
+            let x_med = (pad_l + 24.0 + (plot_w - 48.0) * ((med - vmin) / bspan)).to_u32()
+            let x_q3 = (pad_l + 24.0 + (plot_w - 48.0) * ((q3 - vmin) / bspan)).to_u32()
+            let x_max = (pad_l + plot_w - 24.0).to_u32()
+            let cy: u32 = 185u32
+            out.push_str("  <line x1=\"${x_min}\" y1=\"${cy}\" x2=\"${x_max}\" y2=\"${cy}\" stroke=\"${muted}\" stroke-width=\"2\"/>\n")
+            out.push_str("  <rect x=\"${x_q1}\" y=\"${cy - 34u32}\" width=\"${if x_q3 > x_q1 { x_q3 - x_q1 } else { 4u32 }}\" height=\"68\" rx=\"4\" fill=\"#3b82f6\" fill-opacity=\"0.35\" stroke=\"#60a5fa\" stroke-width=\"2\"/>\n")
+            out.push_str("  <line x1=\"${x_med}\" y1=\"${cy - 34u32}\" x2=\"${x_med}\" y2=\"${cy + 34u32}\" stroke=\"#f59e0b\" stroke-width=\"3\"/>\n")
+            out.push_str("  <text x=\"340\" y=\"${y_bot.to_u32() + 18u32}\" fill=\"${fg}\" font-family=\"system-ui,sans-serif\" font-size=\"11\" text-anchor=\"middle\">Min=${core.format_number(vmin)} · Q1=${core.format_number(q1)} · Med=${core.format_number(med)} · Q3=${core.format_number(q3)} · Maks=${core.format_number(vmax)}</text>\n")
         } else {
             let slot = plot_w / n.to_f64()
             let bw = if slot * 0.6 > 56.0 { 56.0 } else if slot * 0.6 < 6.0 { 6.0 } else { slot * 0.6 }

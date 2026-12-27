@@ -1165,6 +1165,7 @@ priv fn draw_export_menu(pal: Palette, mut v: ui.View<Msg>) {
                 ctx_menu_row(mut v, "ex-json", "JSON Dizisi", ".json", item_st, lbl_st, kbd_st, .RequestSaveJson)
                 ctx_menu_row(mut v, "ex-bsh", "Şifreli Dosya", ".bsheet", item_st, lbl_st, kbd_st, .RequestSaveBsheet)
                 ctx_menu_row(mut v, "ex-md", "Markdown Kopyala", ".md", item_st, lbl_st, kbd_st, .RequestCopyMarkdown)
+                ctx_menu_row(mut v, "ex-prt", "Yazdır / Baskı Önizleme", "Ctrl+P", item_st, lbl_st, kbd_st, .RequestPrintSheet)
             }
         }
     }
@@ -1601,6 +1602,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                         v.rect("isp1", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: rib_div_st })
                         tool_btn(mut v, "f-chart", "Grafik", if s.chart_open { fmt_on_st } else { fmt_btn_st }, .ToggleChart)
                         tool_btn(mut v, "f-piv", "Pivot Tablo", if s.pivot_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenPivotBar)
+                        tool_btn_w(mut v, "f-piv-ref", "Pivot Yenile", estimate_btn_w("Pivot Yenile", 11.5, 9.0), fmt_btn_st, .RefreshPivot)
                         tool_btn(mut v, "f-spark", "Sparkline Ekle", fmt_btn_st, .InsertSparkline)
                         v.rect("isp2", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: rib_div_st })
                         tool_btn(mut v, "f-note", "Hücre Notu", if s.note_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenNoteBar)
@@ -1648,20 +1650,24 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                         v.spacer("vsp2", .Fixed(6.0), .Fixed(1.0))
                         tool_btn(mut v, "v-snap", "Anlık Görüntü", btn_st, .TakeSnapshot)
                         tool_btn(mut v, "v-diff", "Farklar (Diff)", if s.diff_active { fmt_on_st } else { fmt_btn_st }, .ToggleDiff)
-                        v.spacer("vsp3", .Fixed(6.0), .Fixed(1.0))
-                        tool_btn_w(mut v, "z-75", "%75", 52.0, if s.zoom_pct == 75u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 75u32 })
-                        tool_btn_w(mut v, "z-100", "%100", 58.0, if s.zoom_pct == 100u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 100u32 })
-                        tool_btn_w(mut v, "z-125", "%125", 58.0, if s.zoom_pct == 125u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 125u32 })
+                        v.rect("vsp-p", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: rib_div_st })
+                        let sh_prot = s.wb.is_sheet_protected(sh_idx)
+                        tool_btn_w(mut v, "v-prot", if sh_prot { "Korumalı" } else { "Sayfa Koru" }, estimate_btn_w("Sayfa Koru", 11.5, 9.0), if sh_prot { fmt_on_st } else { fmt_btn_st }, .ToggleSheetProtection)
+                        tool_btn_w(mut v, "v-unl", "Kilidi Aç", estimate_btn_w("Kilidi Aç", 11.5, 9.0), if act_st.unlocked { fmt_on_st } else { fmt_btn_st }, .ToggleCellUnlock)
+                        tool_btn_w(mut v, "v-grp", "Grupla", estimate_btn_w("Grupla", 11.5, 9.0), fmt_btn_st, .GroupSelectedRows)
+                        tool_btn_w(mut v, "v-grpt", "Aç/Kapa", estimate_btn_w("Aç/Kapa", 11.5, 9.0), fmt_btn_st, .ToggleRowGroup)
+                        tool_btn_w(mut v, "v-prt", "Yazdır", estimate_btn_w("Yazdır", 11.5, 9.0), fmt_btn_st, .RequestPrintSheet)
+                        v.spacer("vsp3", .Fixed(4.0), .Fixed(1.0))
+                        tool_btn_w(mut v, "z-75", "%75", 48.0, if s.zoom_pct == 75u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 75u32 })
+                        tool_btn_w(mut v, "z-100", "%100", 54.0, if s.zoom_pct == 100u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 100u32 })
+                        tool_btn_w(mut v, "z-125", "%125", 54.0, if s.zoom_pct == 125u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 125u32 })
                     }
                 }
             }
 
             // 2. Formula Bar
-            let active_val_rule = s.wb.validation_for(sh_idx, s.active)
-            let has_list_dropdown = match active_val_rule {
-                .Some(r) => r.kind is .List { .. },
-                .None => false,
-            }
+            let active_val_items = s.wb.validation_list_items(sh_idx, s.active)
+            let has_list_dropdown = active_val_items.len() > 0u64
             v.row("formula-bar", ui.Box { w: .Fill, h: .Fixed(FORMULA_H), gap: 8.0, align: .Center, style: formula_bar_st }) { mut v =>
                 let sel_label = find_selection_named_label(s, sel_range) ?? core.format_range(sel_range)
                 v.text_box("cell-ref", sel_label, .Fixed(92.0), .Fixed(26.0), ref_box_st)
@@ -1734,9 +1740,9 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     v.text("vl-lbl", "Doğrulama (${rng_lbl}):", muted_st)
                     v.text_field(
                         "val-input",
-                        "Liste (A, B, C) veya aralık (0..100000)",
+                        "Liste (A, B), aralık (=A2:A10) veya sayı (0..100)",
                         s.val_field,
-                        ui.FieldSpec { w: .Fixed(260.0), h: .Fixed(26.0), style: find_field_st },
+                        ui.FieldSpec { w: .Fixed(290.0), h: .Fixed(26.0), style: find_field_st },
                         |move ch| .ValidationChange { change: move ch },
                     )
                     tool_btn(mut v, "vl-ok", "Kaydet", accent_btn_st, .CommitValidation)
@@ -2305,10 +2311,9 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
             draw_math_panel(s, pal, mut v)
         }
         if s.val_dropdown_open && s.context_menu is .None && s.sheet_menu is .None {
-            if s.wb.validation_for(sh_idx, s.active) is .Some(vr) {
-                if vr.kind is .List { items } {
-                    draw_validation_dropdown(items.view_of(), pal, mut v)
-                }
+            let vitems = s.wb.validation_list_items(sh_idx, s.active)
+            if vitems.len() > 0u64 {
+                draw_validation_dropdown(vitems.view_of(), pal, mut v)
             }
         }
         if s.formula_dirty && s.context_menu is .None && s.sheet_menu is .None {

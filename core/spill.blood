@@ -14,6 +14,8 @@ pub fn is_dynamic_array_ast(ast: FormulaAst) -> bool {
             let fn_name = normalize_fn_name(name)
             fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SEQUENCE"
                 || fn_name == "TRANSPOSE" || fn_name == "MINVERSE" || fn_name == "MMULT"
+                || fn_name == "VSTACK" || fn_name == "HSTACK" || fn_name == "TOCOL" || fn_name == "TOROW"
+                || fn_name == "TAKE" || fn_name == "DROP" || fn_name == "CHOOSECOLS" || fn_name == "CHOOSEROWS"
         }
         _ => false,
     }
@@ -403,7 +405,192 @@ priv fn eval_mmult_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, a
     out
 }
 
-/// Evaluates a dynamic array root AST (`FILTER`, `UNIQUE`, `SORT`, `SEQUENCE`, `TRANSPOSE`, `MINVERSE`, `MMULT`) into a 2D value matrix.
+priv fn eval_vstack_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32]) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() == 0u64 { fail .Value }
+    let mats: Vec<Vec<Vec<CellValue>>> = []
+    let max_cols: u64 = 0u64
+    for aid in args {
+        if resolve_range_arg(wb, sheet_idx, ast, aid) is .Some((sh, rng)) {
+            let m = read_2d_range(wb, sh, rng)?
+            if m.len() > 0u64 && m[0u64].len() > max_cols { max_cols = m[0u64].len() }
+            mats.push(move m)
+        } else {
+            let v = eval_node(wb, sheet_idx, eval_coord, ast, aid, 1u32)
+            if max_cols < 1u64 { max_cols = 1u64 }
+            let row: Vec<CellValue> = [move v]
+            let m: Vec<Vec<CellValue>> = [move row]
+            mats.push(move m)
+        }
+    }
+    let out: Vec<Vec<CellValue>> = []
+    for m in move mats {
+        for row in move m {
+            let r = move row
+            if r.len() < max_cols {
+                r.reserve(max_cols - r.len())
+                while r.len() < max_cols { r.push(.Error { e: .Na }) }
+            }
+            out.push(move r)
+        }
+    }
+    if out.len() == 0u64 { fail .Value }
+    out
+}
+
+priv fn eval_hstack_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32]) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() == 0u64 { fail .Value }
+    let mats: Vec<Vec<Vec<CellValue>>> = []
+    let max_rows: u64 = 0u64
+    for aid in args {
+        if resolve_range_arg(wb, sheet_idx, ast, aid) is .Some((sh, rng)) {
+            let m = read_2d_range(wb, sh, rng)?
+            if m.len() > max_rows { max_rows = m.len() }
+            mats.push(move m)
+        } else {
+            let v = eval_node(wb, sheet_idx, eval_coord, ast, aid, 1u32)
+            if max_rows < 1u64 { max_rows = 1u64 }
+            let row: Vec<CellValue> = [move v]
+            let m: Vec<Vec<CellValue>> = [move row]
+            mats.push(move m)
+        }
+    }
+    if max_rows == 0u64 { fail .Value }
+    let out: Vec<Vec<CellValue>> = []
+    let r: u64 = 0u64
+    while r < max_rows {
+        let combined: Vec<CellValue> = []
+        let mi: u64 = 0u64
+        while mi < mats.len() {
+            let w = if mats[mi].len() > 0u64 { mats[mi][0u64].len() } else { 1u64 }
+            if r < mats[mi].len() {
+                for cell in mats[mi][r] { combined.push(cell.clone_val()) }
+            } else {
+                let pad: u64 = 0u64
+                while pad < w { combined.push(.Error { e: .Na }); pad += 1u64 }
+            }
+            mi += 1u64
+        }
+        out.push(move combined)
+        r += 1u64
+    }
+    out
+}
+
+priv fn eval_tocol_torow(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], as_row: bool) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() < 1u64 || args.len() > 2u64 { fail .Value }
+    let .Some((sh, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { fail .Value }
+    let mat = read_2d_range(wb, sh, rng)?
+    let ign: i64 = if args.len() == 2u64 {
+        std.f64.trunc(eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], 1u32).to_number()?).to_i64()
+    } else {
+        0i64
+    }
+    let flat: Vec<CellValue> = []
+    for row in move mat {
+        for cell in move row {
+            let skip_blank = (ign == 1i64 || ign == 3i64) && (cell is .Empty)
+            let skip_err = (ign == 2i64 || ign == 3i64) && (cell is .Error { .. })
+            if !skip_blank && !skip_err {
+                flat.push(move cell)
+            }
+        }
+    }
+    if flat.len() == 0u64 { fail .Na }
+    if as_row {
+        let out: Vec<Vec<CellValue>> = [move flat]
+        return out
+    }
+    let out: Vec<Vec<CellValue>> = []
+    for cell in move flat {
+        out.push([move cell])
+    }
+    out
+}
+
+priv fn eval_take_drop(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], is_drop: bool) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() < 2u64 || args.len() > 3u64 { fail .Value }
+    let .Some((sh, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { fail .Value }
+    let mat = read_2d_range(wb, sh, rng)?
+    let nr = mat.len().to_i64()
+    if nr == 0i64 { fail .Value }
+    let nc = mat[0u64].len().to_i64()
+    let rn = std.f64.trunc(eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], 1u32).to_number()?).to_i64()
+    let cn = if args.len() == 3u64 {
+        std.f64.trunc(eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], 1u32).to_number()?).to_i64()
+    } else {
+        if is_drop { 0i64 } else { nc }
+    }
+    let r_start: i64 = 0i64
+    let r_end: i64 = nr
+    if is_drop {
+        if rn > 0i64 { r_start = rn } else if rn < 0i64 { r_end = nr + rn }
+    } else {
+        if rn > 0i64 { r_end = if rn < nr { rn } else { nr } }
+        else if rn < 0i64 { r_start = if nr + rn > 0i64 { nr + rn } else { 0i64 } }
+        else { fail .Value }
+    }
+    let c_start: i64 = 0i64
+    let c_end: i64 = nc
+    if is_drop {
+        if cn > 0i64 { c_start = cn } else if cn < 0i64 { c_end = nc + cn }
+    } else {
+        if cn > 0i64 { c_end = if cn < nc { cn } else { nc } }
+        else if cn < 0i64 { c_start = if nc + cn > 0i64 { nc + cn } else { 0i64 } }
+        else { fail .Value }
+    }
+    if r_start >= r_end || c_start >= c_end { fail .Value }
+    let out: Vec<Vec<CellValue>> = []
+    let r = r_start
+    while r < r_end {
+        let row_v: Vec<CellValue> = []
+        let c = c_start
+        while c < c_end {
+            row_v.push(mat[r.to_u64()][c.to_u64()].clone_val())
+            c += 1i64
+        }
+        out.push(move row_v)
+        r += 1i64
+    }
+    out
+}
+
+priv fn eval_choose_rc(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], by_col: bool) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() < 2u64 { fail .Value }
+    let .Some((sh, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { fail .Value }
+    let mat = read_2d_range(wb, sh, rng)?
+    let nr = mat.len().to_i64()
+    if nr == 0i64 { fail .Value }
+    let nc = mat[0u64].len().to_i64()
+    let picks: Vec<u64> = []
+    let ai: u64 = 1u64
+    while ai < args.len() {
+        let idx_i = std.f64.trunc(eval_node(wb, sheet_idx, eval_coord, ast, args[ai], 1u32).to_number()?).to_i64()
+        let lim = if by_col { nc } else { nr }
+        let resolved = if idx_i > 0i64 { idx_i - 1i64 } else if idx_i < 0i64 { lim + idx_i } else { fail .Value }
+        if resolved < 0i64 || resolved >= lim { fail .Value }
+        picks.push(resolved.to_u64())
+        ai += 1u64
+    }
+    let out: Vec<Vec<CellValue>> = []
+    if by_col {
+        let r: u64 = 0u64
+        while r < mat.len() {
+            let row_v: Vec<CellValue> = []
+            for ci in picks { row_v.push(mat[r][ci].clone_val()) }
+            out.push(move row_v)
+            r += 1u64
+        }
+    } else {
+        for ri in picks {
+            let row_v: Vec<CellValue> = []
+            for cell in mat[ri] { row_v.push(cell.clone_val()) }
+            out.push(move row_v)
+        }
+    }
+    out
+}
+
+/// Evaluates a dynamic array root AST (`FILTER`, `UNIQUE`, `SORT`, `SEQUENCE`, `TRANSPOSE`, `MINVERSE`, `MMULT`, `VSTACK`, `HSTACK`, `TOCOL`, `TOROW`, `TAKE`, `DROP`, `CHOOSECOLS`, `CHOOSEROWS`) into a 2D value matrix.
 pub fn eval_dynamic_array(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst) -> Vec<Vec<CellValue>> fails { CellError } {
     let idx = ast.root.to_u64()
     if idx >= ast.nodes.len() {
@@ -432,6 +619,30 @@ pub fn eval_dynamic_array(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, a
             }
             if fn_name == "MMULT" {
                 return eval_mmult_matrix(wb, sheet_idx, eval_coord, ast, args.view_of())?
+            }
+            if fn_name == "VSTACK" {
+                return eval_vstack_matrix(wb, sheet_idx, eval_coord, ast, args.view_of())?
+            }
+            if fn_name == "HSTACK" {
+                return eval_hstack_matrix(wb, sheet_idx, eval_coord, ast, args.view_of())?
+            }
+            if fn_name == "TOCOL" {
+                return eval_tocol_torow(wb, sheet_idx, eval_coord, ast, args.view_of(), false)?
+            }
+            if fn_name == "TOROW" {
+                return eval_tocol_torow(wb, sheet_idx, eval_coord, ast, args.view_of(), true)?
+            }
+            if fn_name == "TAKE" {
+                return eval_take_drop(wb, sheet_idx, eval_coord, ast, args.view_of(), false)?
+            }
+            if fn_name == "DROP" {
+                return eval_take_drop(wb, sheet_idx, eval_coord, ast, args.view_of(), true)?
+            }
+            if fn_name == "CHOOSECOLS" {
+                return eval_choose_rc(wb, sheet_idx, eval_coord, ast, args.view_of(), true)?
+            }
+            if fn_name == "CHOOSEROWS" {
+                return eval_choose_rc(wb, sheet_idx, eval_coord, ast, args.view_of(), false)?
             }
             fail .Name
         }

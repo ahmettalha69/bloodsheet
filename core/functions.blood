@@ -120,6 +120,27 @@ pub fn normalize_fn_name(name: str) -> str {
     if name == "DÇARP" || name == "DCARP" { return "MMULT" }
     if name == "DEVRİK_DÖNÜŞÜM" || name == "DEVRIK_DONUSUM" { return "TRANSPOSE" }
 
+    // Excel 365 Dynamic Arrays, References, Distributions, Irregular Finance & Complex
+    if name == "BÜYÜK" || name == "BUYUK" { return "LARGE" }
+    if name == "KÜÇÜK" || name == "KUCUK" { return "SMALL" }
+    if name == "QUARTILE.INC" || name == "DÖRTTEBİR" || name == "DORTTEBIR" { return "QUARTILE" }
+    if name == "DOLAYLI" { return "INDIRECT" }
+    if name == "KAYDIR" { return "OFFSET" }
+    if name == "DÜŞEYYIĞ" || name == "DUSEYYIG" { return "VSTACK" }
+    if name == "YATAYYIĞ" || name == "YATAYYIG" { return "HSTACK" }
+    if name == "SÜTUNA" || name == "SUTUNA" { return "TOCOL" }
+    if name == "SATIRA" { return "TOROW" }
+    if name == "AL" { return "TAKE" }
+    if name == "BIRAK" { return "DROP" }
+    if name == "SÜTUNSEÇ" || name == "SUTUNSEC" { return "CHOOSECOLS" }
+    if name == "SATIRSEÇ" || name == "SATIRSEC" { return "CHOOSEROWS" }
+    if name == "TDIST" { return "T.DIST.2T" }
+    if name == "TINV" { return "T.INV.2T" }
+    if name == "BINOMDIST" { return "BINOM.DIST" }
+    if name == "POISSON" { return "POISSON.DIST" }
+    if name == "CHIDIST" { return "CHISQ.DIST.RT" }
+    if name == "KARMAŞIK" || name == "KARMASIK" { return "COMPLEX" }
+
     name.clone()
 }
 
@@ -145,6 +166,7 @@ pub fn resolve_range_arg(wb: Workbook, sheet_idx: u64, ast: FormulaAst, arg_id: 
                 .None
             }
         }
+        .Call { .. } => resolve_dynamic_ref_call(wb, sheet_idx, CellCoord.new(0u32, 0u32), ast, arg_id, 2u32),
         _ => .None,
     }
 }
@@ -1764,12 +1786,188 @@ pub fn eval_call_ext(
         return .Error { e: .Num }
     }
 
+    if fn_name == "LET" {
+        return eval_let_call(wb, sheet_idx, eval_coord, ast, args, depth)
+    }
+
+    if fn_name == "INDIRECT" {
+        if args.len() < 1u64 || args.len() > 2u64 { return .Error { e: .Value } }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if sv is .Error { e } { return .Error { e } }
+        let .Some((sh, rng)) = parse_indirect_target(wb, sheet_idx, sv.to_text()) else { return .Error { e: .Ref } }
+        return wb.get_value(sh, rng.start)
+    }
+
+    if fn_name == "OFFSET" {
+        let .Some((sh, rng)) = resolve_offset_target(wb, sheet_idx, eval_coord, ast, args, depth) else { return .Error { e: .Ref } }
+        return wb.get_value(sh, rng.start)
+    }
+
+    if fn_name == "LARGE" || fn_name == "SMALL" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let rng_args: Vec<u32> = [args[0u64]]
+        let nums = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, rng_args.view_of(), depth)? } catch { e => return .Error { e } }
+        let kv = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let k = std.f64.trunc(kv).to_i64()
+        if k < 1i64 || k.to_u64() > nums.len() { return .Error { e: .Num } }
+        sort_f64_vec(mut nums)
+        let idx = if fn_name == "SMALL" { (k - 1i64).to_u64() } else { nums.len() - k.to_u64() }
+        return .Number { v: nums[idx] }
+    }
+
+    if fn_name == "QUARTILE" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let rng_args: Vec<u32> = [args[0u64]]
+        let nums = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, rng_args.view_of(), depth)? } catch { e => return .Error { e } }
+        let qv = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let q = std.f64.trunc(qv).to_i64()
+        if nums.len() == 0u64 || q < 0i64 || q > 4i64 { return .Error { e: .Num } }
+        sort_f64_vec(mut nums)
+        let p = q.to_f64() * 0.25
+        let pos = p * (nums.len() - 1u64).to_f64()
+        let lo = std.f64.floor(pos).to_u64()
+        let hi = std.f64.ceil(pos).to_u64()
+        let frac = pos - lo.to_f64()
+        return .Number { v: nums[lo] + frac * (nums[hi] - nums[lo]) }
+    }
+
+    if fn_name == "T.DIST" {
+        if args.len() != 3u64 { return .Error { e: .Value } }
+        let x = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let df = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let cum_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        if df < 1.0 { return .Error { e: .Num } }
+        let is_cum = match cum_v { .Bool { b } => b, .Number { v } => v != 0.0, .Error { e } => return .Error { e }, _ => return .Error { e: .Value } }
+        return .Number { v: if is_cum { t_dist_cdf(x, df) } else { t_dist_pdf(x, df) } }
+    }
+
+    if fn_name == "T.DIST.2T" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let x = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let df = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        if t_dist_2t(x, df) is .Some(v) { return .Number { v } }
+        return .Error { e: .Num }
+    }
+
+    if fn_name == "T.INV" || fn_name == "T.INV.2T" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let p = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let df = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let res = if fn_name == "T.INV" { t_inv(p, df) } else { t_inv_2t(p, df) }
+        if res is .Some(v) { return .Number { v } }
+        return .Error { e: .Num }
+    }
+
+    if fn_name == "BINOM.DIST" {
+        if args.len() != 4u64 { return .Error { e: .Value } }
+        let kf = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let nf = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let p = try { eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let cum_v = eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32)
+        if kf < 0.0 || nf < 0.0 || kf > nf || p < 0.0 || p > 1.0 { return .Error { e: .Num } }
+        let is_cum = match cum_v { .Bool { b } => b, .Number { v } => v != 0.0, .Error { e } => return .Error { e }, _ => return .Error { e: .Value } }
+        let k = std.f64.trunc(kf).to_u64()
+        let n = std.f64.trunc(nf).to_u64()
+        return .Number { v: if is_cum { binom_cdf(k, n, p) } else { binom_pmf(k, n, p) } }
+    }
+
+    if fn_name == "POISSON.DIST" {
+        if args.len() != 3u64 { return .Error { e: .Value } }
+        let kf = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let lam = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let cum_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        if kf < 0.0 || lam < 0.0 { return .Error { e: .Num } }
+        let is_cum = match cum_v { .Bool { b } => b, .Number { v } => v != 0.0, .Error { e } => return .Error { e }, _ => return .Error { e: .Value } }
+        let k = std.f64.trunc(kf).to_u64()
+        return .Number { v: if is_cum { poisson_cdf(k, lam) } else { poisson_pmf(k, lam) } }
+    }
+
+    if fn_name == "CHISQ.DIST" || fn_name == "CHISQ.DIST.RT" {
+        let is_rt = fn_name == "CHISQ.DIST.RT"
+        if is_rt && args.len() != 2u64 { return .Error { e: .Value } }
+        if !is_rt && args.len() != 3u64 { return .Error { e: .Value } }
+        let x = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let df = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        if x < 0.0 || df < 1.0 { return .Error { e: .Num } }
+        if is_rt { return .Number { v: 1.0 - chisq_dist_cdf(x, df) } }
+        let cum_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        let is_cum = match cum_v { .Bool { b } => b, .Number { v } => v != 0.0, .Error { e } => return .Error { e }, _ => return .Error { e: .Value } }
+        return .Number { v: if is_cum { chisq_dist_cdf(x, df) } else { chisq_dist_pdf(x, df) } }
+    }
+
+    if fn_name == "XNPV" {
+        if args.len() != 3u64 { return .Error { e: .Value } }
+        let rate = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let v_args: Vec<u32> = [args[1u64]]
+        let d_args: Vec<u32> = [args[2u64]]
+        let cfs = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, v_args.view_of(), depth)? } catch { e => return .Error { e } }
+        let dates = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, d_args.view_of(), depth)? } catch { e => return .Error { e } }
+        if compute_xnpv(rate, cfs.view_of(), dates.view_of()) is .Some(v) { return .Number { v } }
+        return .Error { e: .Num }
+    }
+
+    if fn_name == "XIRR" {
+        if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
+        let v_args: Vec<u32> = [args[0u64]]
+        let d_args: Vec<u32> = [args[1u64]]
+        let cfs = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, v_args.view_of(), depth)? } catch { e => return .Error { e } }
+        let dates = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, d_args.view_of(), depth)? } catch { e => return .Error { e } }
+        let guess = if args.len() == 3u64 {
+            try { eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        } else {
+            0.1
+        }
+        if compute_xirr(cfs.view_of(), dates.view_of(), guess) is .Some(v) { return .Number { v } }
+        return .Error { e: .Num }
+    }
+
+    if fn_name == "COMPLEX" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let re = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let im = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        return .Text { s: format_complex(re, im) }
+    }
+
+    if fn_name == "IMREAL" || fn_name == "IMAGINARY" || fn_name == "IMABS" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if cv is .Error { e } { return .Error { e } }
+        let .Some((re, im)) = parse_complex_val(cv) else { return .Error { e: .Num } }
+        if fn_name == "IMREAL" { return .Number { v: re } }
+        if fn_name == "IMAGINARY" { return .Number { v: im } }
+        return .Number { v: std.f64.sqrt(re * re + im * im) }
+    }
+
+    if fn_name == "IMSUM" || fn_name == "IMPRODUCT" {
+        if args.len() == 0u64 { return .Error { e: .Value } }
+        let vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, args, depth)? } catch { e => return .Error { e } }
+        let acc_r: f64 = if fn_name == "IMSUM" { 0.0 } else { 1.0 }
+        let acc_i: f64 = 0.0
+        for v in vals {
+            if v is .Error { e } { return .Error { e } }
+            if v is .Empty { continue }
+            let .Some((re, im)) = parse_complex_val(v) else { return .Error { e: .Num } }
+            if fn_name == "IMSUM" {
+                acc_r += re
+                acc_i += im
+            } else {
+                let nr = acc_r * re - acc_i * im
+                let ni = acc_r * im + acc_i * re
+                acc_r = nr
+                acc_i = ni
+            }
+        }
+        return .Text { s: format_complex(acc_r, acc_i) }
+    }
+
     if fn_name == "SPARKLINE" {
         return eval_sparkline(wb, sheet_idx, eval_coord, ast, args, depth)
     }
 
     if fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SEQUENCE"
         || fn_name == "TRANSPOSE" || fn_name == "MINVERSE" || fn_name == "MMULT"
+        || fn_name == "VSTACK" || fn_name == "HSTACK" || fn_name == "TOCOL" || fn_name == "TOROW"
+        || fn_name == "TAKE" || fn_name == "DROP" || fn_name == "CHOOSECOLS" || fn_name == "CHOOSEROWS"
     {
         // Dynamic array formulas are materialized across cells by `recalc_all_spills`
         match try eval_dynamic_array(wb, sheet_idx, eval_coord, ast) {
@@ -1931,6 +2129,36 @@ priv fn func_catalog() -> Vec<FuncHint> {
         FuncHint { name: "FORECAST", sig: "FORECAST(x, bilinen_y, bilinen_x)", desc: "Doğrusal tahmin (y = m·x + b)" },
         FuncHint { name: "NORM.DIST", sig: "NORM.DIST(x, ort, ss, birikimli)", desc: "Normal dağılım PDF / CDF" },
         FuncHint { name: "NORM.INV", sig: "NORM.INV(olasılık, ort, ss)", desc: "Ters normal dağılım (kantil)" },
+        FuncHint { name: "LET", sig: "LET(ad1, değer1, ..., hesaplama)", desc: "Formül içi yerel değişken tanımı" },
+        FuncHint { name: "INDIRECT", sig: "INDIRECT(metin_ref)", desc: "Metinden dinamik hücre/aralık referansı (DOLAYLI)" },
+        FuncHint { name: "OFFSET", sig: "OFFSET(ref, satır, sütun, [y], [g])", desc: "Kaydırılmış dinamik aralık (KAYDIR)" },
+        FuncHint { name: "VSTACK", sig: "VSTACK(aralık1, aralık2, ...)", desc: "Aralıkları dikey birleştir (DÜŞEYYIĞ)" },
+        FuncHint { name: "HSTACK", sig: "HSTACK(aralık1, aralık2, ...)", desc: "Aralıkları yatay birleştir (YATAYYIĞ)" },
+        FuncHint { name: "TOCOL", sig: "TOCOL(aralık, [atla])", desc: "2B aralığı tek sütuna düzleştir" },
+        FuncHint { name: "TOROW", sig: "TOROW(aralık, [atla])", desc: "2B aralığı tek satıra düzleştir" },
+        FuncHint { name: "TAKE", sig: "TAKE(aralık, satır, [sütun])", desc: "Baştan/sondan satır-sütun al" },
+        FuncHint { name: "DROP", sig: "DROP(aralık, satır, [sütun])", desc: "Baştan/sondan satır-sütun bırak" },
+        FuncHint { name: "CHOOSECOLS", sig: "CHOOSECOLS(aralık, s1, ...)", desc: "Belirli sütunları seç" },
+        FuncHint { name: "CHOOSEROWS", sig: "CHOOSEROWS(aralık, r1, ...)", desc: "Belirli satırları seç" },
+        FuncHint { name: "LARGE", sig: "LARGE(aralık, k)", desc: "k'ıncı en büyük değer (BÜYÜK)" },
+        FuncHint { name: "SMALL", sig: "SMALL(aralık, k)", desc: "k'ıncı en küçük değer (KÜÇÜK)" },
+        FuncHint { name: "QUARTILE", sig: "QUARTILE(aralık, çeyrek)", desc: "Çeyreklik değer (0..4)" },
+        FuncHint { name: "T.DIST", sig: "T.DIST(x, df, birikimli)", desc: "Student t dağılımı (PDF/CDF)" },
+        FuncHint { name: "T.DIST.2T", sig: "T.DIST.2T(x, df)", desc: "Çift kuyruklu Student t olasılığı" },
+        FuncHint { name: "T.INV", sig: "T.INV(p, df)", desc: "Ters Student t değeri" },
+        FuncHint { name: "T.INV.2T", sig: "T.INV.2T(p, df)", desc: "Çift kuyruklu kritik t değeri" },
+        FuncHint { name: "BINOM.DIST", sig: "BINOM.DIST(k, n, p, birikimli)", desc: "Binom dağılımı" },
+        FuncHint { name: "POISSON.DIST", sig: "POISSON.DIST(k, ort, birikimli)", desc: "Poisson dağılımı" },
+        FuncHint { name: "CHISQ.DIST", sig: "CHISQ.DIST(x, df, birikimli)", desc: "Ki-Kare (χ²) dağılımı" },
+        FuncHint { name: "CHISQ.DIST.RT", sig: "CHISQ.DIST.RT(x, df)", desc: "Sağ kuyruk Ki-Kare p-değeri" },
+        FuncHint { name: "XNPV", sig: "XNPV(oran, nakitler, tarihler)", desc: "Düzensiz tarihli Net Bugünkü Değer" },
+        FuncHint { name: "XIRR", sig: "XIRR(nakitler, tarihler, [tahmin])", desc: "Düzensiz tarihli İç Verim Oranı" },
+        FuncHint { name: "COMPLEX", sig: "COMPLEX(gerçel, sanal)", desc: "Karmaşık sayı oluştur (a+bi)" },
+        FuncHint { name: "IMREAL", sig: "IMREAL(karmaşık)", desc: "Karmaşık sayının gerçel kısmı" },
+        FuncHint { name: "IMAGINARY", sig: "IMAGINARY(karmaşık)", desc: "Karmaşık sayının sanal kısmı" },
+        FuncHint { name: "IMABS", sig: "IMABS(karmaşık)", desc: "Karmaşık sayı modülü |z|" },
+        FuncHint { name: "IMSUM", sig: "IMSUM(z1, z2, ...)", desc: "Karmaşık sayı toplamı" },
+        FuncHint { name: "IMPRODUCT", sig: "IMPRODUCT(z1, z2, ...)", desc: "Karmaşık sayı çarpımı" },
     ]
 }
 

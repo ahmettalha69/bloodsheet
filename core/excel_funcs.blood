@@ -1,0 +1,540 @@
+namespace core
+
+// --- Excel 365 & Scientific/Finance Parity Functions (`caps: []`, Pure Blood) ---
+// LET lexical scoping, INDIRECT & OFFSET dynamic range resolution,
+// Student-t / Chi-Square / Binomial / Poisson distributions,
+// Irregular cash-flow XNPV & XIRR, and Complex number arithmetic.
+
+// --- 1. Special Functions (Lanczos lnGamma, Incomplete Beta, Incomplete Gamma) ---
+
+pub fn math_ln_gamma(z_in: f64) -> f64 {
+    if z_in <= 0.0 || !std.f64.is_finite(z_in) { return 0.0 }
+    // Lanczos approximation (g = 7, n = 9)
+    let p: [f64; 9] = [
+        0.99999999999980993,
+        676.5203681218851,
+        -1259.1392167224028,
+        771.32342877765313,
+        -176.61502916214059,
+        12.507343278686905,
+        -0.13857109526572012,
+        9.9843695780195716e-6,
+        1.5056327351493116e-7,
+    ]
+    let z = z_in
+    if z < 0.5 {
+        return std.f64.ln(std.f64.PI / std.f64.sin(std.f64.PI * z)) - math_ln_gamma(1.0 - z)
+    }
+    let zm = z - 1.0
+    let x = p[0u64]
+    let i: u64 = 1u64
+    while i < 9u64 {
+        x += p[i] / (zm + i.to_f64())
+        i += 1u64
+    }
+    let t = zm + 7.5
+    0.5 * std.f64.ln(2.0 * std.f64.PI) + (zm + 0.5) * std.f64.ln(t) - t + std.f64.ln(x)
+}
+
+priv fn betacf(a: f64, b: f64, x: f64) -> f64 {
+    let fpmin = 1e-30
+    let qab = a + b
+    let qap = a + 1.0
+    let qam = a - 1.0
+    let c: f64 = 1.0
+    let d: f64 = 1.0 - qab * x / qap
+    if std.f64.abs(d) < fpmin { d = fpmin }
+    d = 1.0 / d
+    let h = d
+    let m: u32 = 1u32
+    while m <= 200u32 {
+        let mf = m.to_f64()
+        let m2 = 2.0 * mf
+        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if std.f64.abs(d) < fpmin { d = fpmin }
+        c = 1.0 + aa / c
+        if std.f64.abs(c) < fpmin { c = fpmin }
+        d = 1.0 / d
+        h = h * d * c
+        let aa2 = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa2 * d
+        if std.f64.abs(d) < fpmin { d = fpmin }
+        c = 1.0 + aa2 / c
+        if std.f64.abs(c) < fpmin { c = fpmin }
+        d = 1.0 / d
+        let del = d * c
+        h = h * del
+        if std.f64.abs(del - 1.0) < 3e-10 {
+            break
+        }
+        m += 1u32
+    }
+    h
+}
+
+/// Regularized incomplete beta function `I_x(a, b)`.
+pub fn reg_inc_beta(a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    if x >= 1.0 { return 1.0 }
+    let bt = std.f64.exp(math_ln_gamma(a + b) - math_ln_gamma(a) - math_ln_gamma(b) + a * std.f64.ln(x) + b * std.f64.ln(1.0 - x))
+    if x < (a + 1.0) / (a + b + 2.0) {
+        bt * betacf(a, b, x) / a
+    } else {
+        1.0 - bt * betacf(b, a, 1.0 - x) / b
+    }
+}
+
+/// Regularized lower incomplete gamma function `P(a, x)`.
+pub fn reg_inc_gamma_p(a: f64, x: f64) -> f64 {
+    if x <= 0.0 || a <= 0.0 { return 0.0 }
+    let gln = math_ln_gamma(a)
+    if x < a + 1.0 {
+        let ap = a
+        let sum = 1.0 / a
+        let del = sum
+        let n: u32 = 1u32
+        while n <= 200u32 {
+            ap += 1.0
+            del = del * x / ap
+            sum += del
+            if std.f64.abs(del) < std.f64.abs(sum) * 3e-10 { break }
+            n += 1u32
+        }
+        let r = sum * std.f64.exp(-x + a * std.f64.ln(x) - gln)
+        if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+    } else {
+        let fpmin = 1e-30
+        let b = x + 1.0 - a
+        let c = 1.0 / fpmin
+        let d = 1.0 / b
+        let h = d
+        let i: u32 = 1u32
+        while i <= 200u32 {
+            let fi = i.to_f64()
+            let an = -fi * (fi - a)
+            b += 2.0
+            d = an * d + b
+            if std.f64.abs(d) < fpmin { d = fpmin }
+            c = b + an / c
+            if std.f64.abs(c) < fpmin { c = fpmin }
+            d = 1.0 / d
+            let del = d * c
+            h = h * del
+            if std.f64.abs(del - 1.0) < 3e-10 { break }
+            i += 1u32
+        }
+        let q = std.f64.exp(-x + a * std.f64.ln(x) - gln) * h
+        let p = 1.0 - q
+        if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
+    }
+}
+
+pub fn t_dist_pdf(x: f64, df: f64) -> f64 {
+    if df < 1.0 { return 0.0 }
+    let log_c = math_ln_gamma(0.5 * (df + 1.0)) - math_ln_gamma(0.5 * df) - 0.5 * std.f64.ln(df * std.f64.PI)
+    std.f64.exp(log_c - 0.5 * (df + 1.0) * std.f64.ln(1.0 + (x * x) / df))
+}
+
+pub fn t_dist_cdf(x: f64, df: f64) -> f64 {
+    if df < 1.0 { return 0.0 }
+    if x == 0.0 { return 0.5 }
+    let ib = reg_inc_beta(0.5 * df, 0.5, df / (df + x * x))
+    if x > 0.0 { 1.0 - 0.5 * ib } else { 0.5 * ib }
+}
+
+pub fn t_dist_2t(x: f64, df: f64) -> Option<f64> {
+    if x < 0.0 || df < 1.0 { return .None }
+    .Some(reg_inc_beta(0.5 * df, 0.5, df / (df + x * x)))
+}
+
+pub fn t_inv(p: f64, df: f64) -> Option<f64> {
+    if p <= 0.0 || p >= 1.0 || df < 1.0 || !std.f64.is_finite(p) { return .None }
+    if std.f64.abs(p - 0.5) < 1e-12 { return .Some(0.0) }
+    // Bracket and bisect on monotone CDF
+    let lo: f64 = -1.0
+    let hi: f64 = 1.0
+    while t_dist_cdf(lo, df) > p && lo > -1e6 { lo *= 2.0 }
+    while t_dist_cdf(hi, df) < p && hi < 1e6 { hi *= 2.0 }
+    let it: u32 = 0u32
+    while it < 90u32 {
+        let mid = 0.5 * (lo + hi)
+        if t_dist_cdf(mid, df) < p { lo = mid } else { hi = mid }
+        if hi - lo < 1e-11 { break }
+        it += 1u32
+    }
+    .Some(0.5 * (lo + hi))
+}
+
+pub fn t_inv_2t(p: f64, df: f64) -> Option<f64> {
+    if p <= 0.0 || p > 1.0 || df < 1.0 { return .None }
+    if std.f64.abs(p - 1.0) < 1e-12 { return .Some(0.0) }
+    t_inv(1.0 - 0.5 * p, df)
+}
+
+pub fn chisq_dist_pdf(x: f64, df: f64) -> f64 {
+    if x < 0.0 || df < 1.0 { return 0.0 }
+    if x == 0.0 { return if std.f64.abs(df - 2.0) < 1e-12 { 0.5 } else { 0.0 } }
+    let k = 0.5 * df
+    std.f64.exp((k - 1.0) * std.f64.ln(x) - 0.5 * x - k * std.f64.ln(2.0) - math_ln_gamma(k))
+}
+
+pub fn chisq_dist_cdf(x: f64, df: f64) -> f64 {
+    if x <= 0.0 || df < 1.0 { return 0.0 }
+    reg_inc_gamma_p(0.5 * df, 0.5 * x)
+}
+
+pub fn binom_pmf(k: u64, n: u64, p: f64) -> f64 {
+    if k > n || p < 0.0 || p > 1.0 { return 0.0 }
+    if p == 0.0 { return if k == 0u64 { 1.0 } else { 0.0 } }
+    if p == 1.0 { return if k == n { 1.0 } else { 0.0 } }
+    let nf = n.to_f64()
+    let kf = k.to_f64()
+    let log_c = math_ln_gamma(nf + 1.0) - math_ln_gamma(kf + 1.0) - math_ln_gamma(nf - kf + 1.0)
+    std.f64.exp(log_c + kf * std.f64.ln(p) + (nf - kf) * std.f64.ln(1.0 - p))
+}
+
+pub fn binom_cdf(k: u64, n: u64, p: f64) -> f64 {
+    let lim = if k > n { n } else { k }
+    let sum: f64 = 0.0
+    let i: u64 = 0u64
+    while i <= lim {
+        sum += binom_pmf(i, n, p)
+        i += 1u64
+    }
+    if sum > 1.0 { 1.0 } else { sum }
+}
+
+pub fn poisson_pmf(k: u64, lam: f64) -> f64 {
+    if lam < 0.0 { return 0.0 }
+    if lam == 0.0 { return if k == 0u64 { 1.0 } else { 0.0 } }
+    let kf = k.to_f64()
+    std.f64.exp(kf * std.f64.ln(lam) - lam - math_ln_gamma(kf + 1.0))
+}
+
+pub fn poisson_cdf(k: u64, lam: f64) -> f64 {
+    let sum: f64 = 0.0
+    let i: u64 = 0u64
+    while i <= k && i <= 10000u64 {
+        sum += poisson_pmf(i, lam)
+        i += 1u64
+    }
+    if sum > 1.0 { 1.0 } else { sum }
+}
+
+// --- 2. Irregular Cash-Flow Finance (XNPV & XIRR) ---
+
+pub fn compute_xnpv(rate: f64, cfs: [f64], dates: [f64]) -> Option<f64> {
+    if rate <= -1.0 || cfs.len() == 0u64 || cfs.len() != dates.len() { return .None }
+    let d0 = dates[0u64]
+    let acc: f64 = 0.0
+    let i: u64 = 0u64
+    while i < cfs.len() {
+        let exp = (dates[i] - d0) / 365.0
+        let denom = std.f64.pow(1.0 + rate, exp)
+        if !std.f64.is_finite(denom) || denom == 0.0 { return .None }
+        acc += cfs[i] / denom
+        i += 1u64
+    }
+    if std.f64.is_finite(acc) { .Some(acc) } else { .None }
+}
+
+pub fn compute_xirr(cfs: [f64], dates: [f64], guess: f64) -> Option<f64> {
+    if cfs.len() < 2u64 || cfs.len() != dates.len() { return .None }
+    let has_pos = false
+    let has_neg = false
+    for c in cfs {
+        if c > 0.0 { has_pos = true }
+        if c < 0.0 { has_neg = true }
+    }
+    if !has_pos || !has_neg { return .None }
+    let d0 = dates[0u64]
+    let r = if guess <= -0.99 { 0.1 } else { guess }
+    let it: u32 = 0u32
+    while it < 100u32 {
+        let f: f64 = 0.0
+        let df: f64 = 0.0
+        let i: u64 = 0u64
+        while i < cfs.len() {
+            let t = (dates[i] - d0) / 365.0
+            let denom = std.f64.pow(1.0 + r, t)
+            if !std.f64.is_finite(denom) || denom == 0.0 { return .None }
+            f += cfs[i] / denom
+            df -= t * cfs[i] / (denom * (1.0 + r))
+            i += 1u64
+        }
+        if std.f64.abs(f) < 1e-8 { return .Some(r) }
+        if std.f64.abs(df) < 1e-14 { break }
+        let nr = r - f / df
+        if !std.f64.is_finite(nr) || nr <= -0.999999 { break }
+        if std.f64.abs(nr - r) < 1e-9 { return .Some(nr) }
+        r = nr
+        it += 1u32
+    }
+    // Fallback bisection on [-0.95, 5.0]
+    let lo = -0.95
+    let hi = 5.0
+    let .Some(flo) = compute_xnpv(lo, cfs, dates) else { return .None }
+    let .Some(fhi) = compute_xnpv(hi, cfs, dates) else { return .None }
+    if (flo > 0.0 && fhi > 0.0) || (flo < 0.0 && fhi < 0.0) { return .None }
+    let bi: u32 = 0u32
+    while bi < 90u32 {
+        let mid = 0.5 * (lo + hi)
+        let .Some(fm) = compute_xnpv(mid, cfs, dates) else { return .None }
+        if std.f64.abs(fm) < 1e-8 { return .Some(mid) }
+        if (flo > 0.0 && fm > 0.0) || (flo < 0.0 && fm < 0.0) {
+            lo = mid; flo = fm
+        } else {
+            hi = mid
+        }
+        bi += 1u32
+    }
+    .Some(0.5 * (lo + hi))
+}
+
+// --- 3. Complex Numbers (`COMPLEX`, `IMREAL`, `IMAGINARY`, `IMABS`, `IMSUM`, `IMPRODUCT`) ---
+
+pub fn parse_complex_val(v: CellValue) -> Option<(f64, f64)> {
+    match v {
+        .Number { v: x } => return .Some((x, 0.0)),
+        .Empty => return .Some((0.0, 0.0)),
+        .Text { s } => {
+            let t = s.trim()
+            if t.is_empty() { return .Some((0.0, 0.0)) }
+            let n = t.len()
+            let last = t.byte(n - 1u64)
+            let has_i = last == 105u8 || last == 106u8 // 'i' or 'j'
+            if !has_i {
+                let .Some(re) = parse_f64_strict(t) else { return .None }
+                return .Some((re, 0.0))
+            }
+            let body = t[0u64..n - 1u64].clone()
+            if body.is_empty() || body == "+" { return .Some((0.0, 1.0)) }
+            if body == "-" { return .Some((0.0, -1.0)) }
+            // Find split sign ('+' or '-') not at index 0 and not preceded by 'e'/'E'
+            let split_idx: Option<u64> = .None
+            let i = body.len()
+            while i > 1u64 {
+                i -= 1u64
+                let b = body.byte(i)
+                let prev = body.byte(i - 1u64)
+                if (b == 43u8 || b == 45u8) && prev != 101u8 && prev != 69u8 {
+                    split_idx = .Some(i)
+                    break
+                }
+            }
+            if split_idx is .Some(sp) {
+                let re_s = body[0u64..sp].trim()
+                let im_s = body[sp..body.len()].trim()
+                let .Some(re) = parse_f64_strict(re_s) else { return .None }
+                let im: f64 = if im_s == "+" { 1.0 } else if im_s == "-" { -1.0 } else {
+                    let .Some(iv) = parse_f64_strict(im_s) else { return .None }
+                    iv
+                }
+                return .Some((re, im))
+            } else {
+                let .Some(im) = parse_f64_strict(body) else { return .None }
+                return .Some((0.0, im))
+            }
+        }
+        _ => .None,
+    }
+}
+
+pub fn format_complex(re: f64, im: f64) -> str {
+    let r = if std.f64.abs(re) < 1e-12 { 0.0 } else { re }
+    let m = if std.f64.abs(im) < 1e-12 { 0.0 } else { im }
+    if m == 0.0 { return format_number(r) }
+    let im_part = if std.f64.abs(m - 1.0) < 1e-12 {
+        "i"
+    } else if std.f64.abs(m + 1.0) < 1e-12 {
+        "-i"
+    } else {
+        "${format_number(m)}i"
+    }
+    if r == 0.0 { return im_part }
+    if m > 0.0 {
+        "${format_number(r)}+${im_part}"
+    } else {
+        "${format_number(r)}${im_part}"
+    }
+}
+
+// --- 4. `LET` Lexical Scoping Evaluator ---
+
+priv fn clone_expr_node(n: ExprNode) -> ExprNode {
+    match n {
+        .Number { v } => .Number { v },
+        .Text { s } => .Text { s: s.clone() },
+        .Bool { b } => .Bool { b },
+        .Error { e } => .Error { e },
+        .Cell { target } => .Cell {
+            target: CellRef {
+                sheet: match target.sheet { .Some(sh) => .Some(sh.clone()), .None => .None },
+                coord: target.coord,
+            },
+        },
+        .Range { target } => .Range {
+            target: RangeRef {
+                sheet: match target.sheet { .Some(sh) => .Some(sh.clone()), .None => .None },
+                range: target.range,
+            },
+        },
+        .Named { name } => .Named { name: name.clone() },
+        .Unary { op, rhs } => .Unary { op, rhs },
+        .Binary { op, lhs, rhs } => .Binary { op, lhs, rhs },
+        .Call { name, args } => {
+            let ac: Vec<u32> = []
+            for a in args { ac.push(a) }
+            .Call { name: name.clone(), args: move ac }
+        }
+    }
+}
+
+priv fn cell_val_to_literal_node(v: CellValue) -> ExprNode {
+    match v {
+        .Number { v: x } => .Number { v: x },
+        .Text { s } => .Text { s: s.clone() },
+        .Bool { b } => .Bool { b },
+        .Error { e } => .Error { e },
+        .Empty => .Number { v: 0.0 },
+    }
+}
+
+priv fn subst_named_in_ast(ast: FormulaAst, target_upper: str, val: CellValue) -> FormulaAst {
+    let nodes: Vec<ExprNode> = []
+    for n in ast.nodes {
+        match n {
+            .Named { name } => {
+                if ascii_upper(name) == target_upper {
+                    nodes.push(cell_val_to_literal_node(val))
+                } else {
+                    nodes.push(.Named { name: name.clone() })
+                }
+            }
+            _ => nodes.push(clone_expr_node(n)),
+        }
+    }
+    FormulaAst { nodes: move nodes, root: ast.root }
+}
+
+/// Evaluates Excel 365 `=LET(name1, val1, [name2, val2, ...], calculation)`.
+pub fn eval_let_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> CellValue {
+    let n = args.len()
+    if n < 3u64 || (n & 1u64) == 0u64 {
+        return .Error { e: .Value }
+    }
+    // Clone base AST once
+    let init_nodes: Vec<ExprNode> = []
+    for nd in ast.nodes { init_nodes.push(clone_expr_node(nd)) }
+    let cur = FormulaAst { nodes: move init_nodes, root: ast.root }
+
+    let i: u64 = 0u64
+    while i + 1u64 < n {
+        let name_id = args[i].to_u64()
+        if name_id >= ast.nodes.len() { return .Error { e: .Value } }
+        // Read variable name from original AST so shadowed outer names stay clean
+        let var_name = match ast.nodes[name_id] {
+            .Named { name } => ascii_upper(name),
+            _ => return .Error { e: .Value },
+        }
+        let val = eval_node(wb, sheet_idx, eval_coord, cur, args[i + 1u64], depth + 1u32)
+        cur = subst_named_in_ast(cur, var_name, val)
+        i += 2u64
+    }
+    eval_node(wb, sheet_idx, eval_coord, cur, args[n - 1u64], depth + 1u32)
+}
+
+// --- 5. `INDIRECT` & `OFFSET` Dynamic Reference Resolvers ---
+
+/// Parses a string reference like `"E2"`, `"E2:E6"`, `"Satışlar!E2:E6"`, `"'Sayfa 2'!A1:B4"`, or a Named Range.
+pub fn parse_indirect_target(wb: Workbook, sheet_idx: u64, raw_ref: str) -> Option<(u64, CellRange)> {
+    let t = raw_ref.trim()
+    if t.is_empty() { return .None }
+    // Check named range first
+    if wb.resolve_name(t) is .Some(nt) {
+        return .Some((nt.sheet_idx, nt.range.normalized()))
+    }
+    let sh_opt: Option<str> = .None
+    let addr = t.clone()
+    let bang_r = try t.find("!")
+    if bang_r is .Ok(bi) {
+        let sh_part = t[0u64..bi].trim()
+        let unq = if sh_part.len() >= 2u64 && sh_part.starts_with("'") && sh_part.ends_with("'") {
+            sh_part[1u64..sh_part.len() - 1u64].clone()
+        } else {
+            sh_part.clone()
+        }
+        sh_opt = .Some(unq)
+        addr = t[bi + 1u64..t.len()].trim()
+    }
+    let .Some(sh) = resolve_sheet_idx(wb, sheet_idx, sh_opt) else { return .None }
+    let colon_r = try addr.find(":")
+    if colon_r is .Ok(ci) {
+        let a_s = addr[0u64..ci].trim()
+        let b_s = addr[ci + 1u64..addr.len()].trim()
+        let .Some(c1) = parse_a1(a_s) else { return .None }
+        let .Some(c2) = parse_a1(b_s) else { return .None }
+        return .Some((sh, CellRange { start: c1, end: c2 }.normalized()))
+    }
+    let .Some(c0) = parse_a1(addr) else { return .None }
+    .Some((sh, CellRange { start: c0, end: c0 }))
+}
+
+/// Resolves `OFFSET(ref, rows, cols, [height], [width])` into `(sheet_idx, CellRange)`.
+pub fn resolve_offset_target(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> Option<(u64, CellRange)> {
+    if args.len() < 3u64 || args.len() > 5u64 { return .None }
+    let .Some((sh, base_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .None }
+    let dr_res = try eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()
+    let dc_res = try eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()
+    let .Ok(dr_f) = dr_res else { return .None }
+    let .Ok(dc_f) = dc_res else { return .None }
+    let dr = std.f64.trunc(dr_f).to_i64()
+    let dc = std.f64.trunc(dc_f).to_i64()
+
+    let base_h = (base_rng.end.row - base_rng.start.row + 1u32).to_i64()
+    let base_w = (base_rng.end.col - base_rng.start.col + 1u32).to_i64()
+    let h = if args.len() >= 4u64 {
+        let hr = try eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32).to_number()
+        let .Ok(hf) = hr else { return .None }
+        std.f64.trunc(hf).to_i64()
+    } else {
+        base_h
+    }
+    let w = if args.len() == 5u64 {
+        let wr = try eval_node(wb, sheet_idx, eval_coord, ast, args[4u64], depth + 1u32).to_number()
+        let .Ok(wf) = wr else { return .None }
+        std.f64.trunc(wf).to_i64()
+    } else {
+        base_w
+    }
+    if h <= 0i64 || w <= 0i64 { return .None }
+    let r0 = base_rng.start.row.to_i64() + dr
+    let c0 = base_rng.start.col.to_i64() + dc
+    let r1 = r0 + h - 1i64
+    let c1 = c0 + w - 1i64
+    if r0 < 0i64 || c0 < 0i64 || r1 >= MAX_ROWS.to_i64() || c1 >= MAX_COLS.to_i64() { return .None }
+    .Some((sh, CellRange { start: CellCoord.new(r0.to_u32(), c0.to_u32()), end: CellCoord.new(r1.to_u32(), c1.to_u32()) }))
+}
+
+/// If `arg_id` is an `INDIRECT(...)` or `OFFSET(...)` call, resolves its target `(sheet_idx, CellRange)`.
+pub fn resolve_dynamic_ref_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, arg_id: u32, depth: u32) -> Option<(u64, CellRange)> {
+    let idx = arg_id.to_u64()
+    if idx >= ast.nodes.len() || depth > 32u32 { return .None }
+    match ast.nodes[idx] {
+        .Call { name, args } => {
+            let fn_name = normalize_fn_name(name)
+            if fn_name == "INDIRECT" {
+                if args.len() < 1u64 || args.len() > 2u64 { return .None }
+                let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+                if sv is .Error { .. } { return .None }
+                return parse_indirect_target(wb, sheet_idx, sv.to_text())
+            }
+            if fn_name == "OFFSET" {
+                return resolve_offset_target(wb, sheet_idx, eval_coord, ast, args.view_of(), depth)
+            }
+            .None
+        }
+        _ => .None,
+    }
+}

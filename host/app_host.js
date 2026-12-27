@@ -1526,6 +1526,47 @@ export async function start(opts = {}) {
     }
   }
 
+  function printActiveSheet() {
+    if (tornDown || ui.dead) return
+    try {
+      const csvBytes = ui.exportCsv()
+      if (!csvBytes) return
+      const text = decoder.decode(csvBytes).replace(/^\uFEFF/, '')
+      const rows = []
+      let cur = [], field = '', inQ = false
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i]
+        if (inQ) {
+          if (ch === '"' && text[i + 1] === '"') { field += '"'; i++ }
+          else if (ch === '"') inQ = false
+          else field += ch
+        } else if (ch === '"') { inQ = true }
+        else if (ch === ',') { cur.push(field); field = '' }
+        else if (ch === '\r') { /* skip */ }
+        else if (ch === '\n') { cur.push(field); rows.push(cur); cur = []; field = '' }
+        else field += ch
+      }
+      if (field.length > 0 || cur.length > 0) { cur.push(field); rows.push(cur) }
+      const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      const sheetTitle = ui.exportFilename ? ui.exportFilename() : 'BloodSheet'
+      const head = rows.length > 0 ? `<thead><tr>${rows[0].map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>` : ''
+      const body = rows.slice(1).map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')
+      const html = `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>${esc(sheetTitle)}</title><style>@page{size:landscape;margin:12mm}body{font-family:system-ui,-apple-system,sans-serif;color:#0f172a;margin:0}h2{font-size:15px;margin:0 0 8px}table{border-collapse:collapse;width:100%;font-size:11px}th,td{border:1px solid #cbd5e1;padding:4px 7px;text-align:left}thead th{background:#f1f5f9;font-weight:700}thead{display:table-header-group}tr{page-break-inside:avoid}.ft{margin-top:8px;font-size:10px;color:#64748b}</style></head><body><h2>${esc(sheetTitle)}</h2><table>${head}<tbody>${body}</tbody></table><div class="ft">BloodSheet · Yerel Baskı · ${new Date().toLocaleDateString('tr-TR')}</div></body></html>`
+      const iframe = document.createElement('iframe')
+      iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'
+      document.body.appendChild(iframe)
+      iframe.contentDocument.open()
+      iframe.contentDocument.write(html)
+      iframe.contentDocument.close()
+      setTimeout(() => {
+        try { iframe.contentWindow.focus(); iframe.contentWindow.print() } catch (_) {}
+        setTimeout(() => iframe.remove(), 2000)
+      }, 150)
+    } catch (err) {
+      handleOpError(err)
+    }
+  }
+
   async function copyMarkdownToClipboard() {
     if (tornDown || ui.dead) return
     try {
@@ -1959,6 +2000,7 @@ export async function start(opts = {}) {
         else if (action === 11) void copyMarkdownToClipboard()
         else if (action === 12) openBooksModal()
         else if (action === 13) saveChartSvg()
+        else if (action === 14) printActiveSheet()
       }
     } finally {
       draining = false

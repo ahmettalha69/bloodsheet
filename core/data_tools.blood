@@ -133,7 +133,87 @@ pub fn Workbook.is_row_hidden(wb: Workbook, sheet_idx: u64, row: u32) -> bool {
     if sheet_idx >= wb.sheets.len() {
         return false
     }
-    wb.sheets[sheet_idx].hidden_rows.contains(row) || wb.sheets[sheet_idx].manual_hidden_rows.contains(row)
+    if wb.sheets[sheet_idx].hidden_rows.contains(row) || wb.sheets[sheet_idx].manual_hidden_rows.contains(row) {
+        return true
+    }
+    for g in wb.sheets[sheet_idx].row_groups {
+        if g.collapsed && row >= g.start_row && row <= g.end_row {
+            return true
+        }
+    }
+    false
+}
+
+/// Groups rows `[start_row..=end_row]` into a collapsible outline band.
+pub fn Workbook.group_rows(mut wb: Workbook, sheet_idx: u64, start_row: u32, end_row: u32) {
+    if sheet_idx >= wb.sheets.len() { return }
+    let lo = if start_row <= end_row { start_row } else { end_row }
+    let hi = if start_row <= end_row { end_row } else { start_row }
+    // Replace any identical group
+    let next: Vec<RowGroup> = []
+    for g in move std.mem.take(mut wb.sheets[sheet_idx].row_groups) {
+        if g.start_row != lo || g.end_row != hi {
+            next.push(g)
+        }
+    }
+    next.push(RowGroup { start_row: lo, end_row: hi, collapsed: false })
+    wb.sheets[sheet_idx].row_groups = move next
+    wb.edit_rev += 1u64
+}
+
+/// Toggles collapsed state of all row groups touching `row`, or the first group if none touches `row`.
+/// Returns `Some(collapsed)` if a group was toggled.
+pub fn Workbook.toggle_row_group_at(mut wb: Workbook, sheet_idx: u64, row: u32) -> Option<bool> {
+    if sheet_idx >= wb.sheets.len() || wb.sheets[sheet_idx].row_groups.len() == 0u64 {
+        return .None
+    }
+    let idx: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < wb.sheets[sheet_idx].row_groups.len() {
+        let g = wb.sheets[sheet_idx].row_groups[i]
+        if (row >= g.start_row && row <= g.end_row) || (g.start_row > 0u32 && row == g.start_row - 1u32) {
+            idx = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+    let target = idx ?? 0u64
+    let next_c = !wb.sheets[sheet_idx].row_groups[target].collapsed
+    wb.sheets[sheet_idx].row_groups[target].collapsed = next_c
+    wb.edit_rev += 1u64
+    .Some(next_c)
+}
+
+pub fn Workbook.clear_row_groups(mut wb: Workbook, sheet_idx: u64) {
+    if sheet_idx >= wb.sheets.len() { return }
+    wb.sheets[sheet_idx].row_groups.clear()
+    wb.edit_rev += 1u64
+}
+
+/// Sheet protection & cell unlock helpers (Excel model: cells locked by default when sheet is protected).
+pub fn Workbook.is_sheet_protected(wb: Workbook, sheet_idx: u64) -> bool {
+    sheet_idx < wb.sheets.len() && wb.sheets[sheet_idx].protected
+}
+
+pub fn Workbook.is_cell_protected(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> bool {
+    if !wb.is_sheet_protected(sheet_idx) { return false }
+    !wb.get_cell_style(sheet_idx, coord).unlocked
+}
+
+pub fn Workbook.toggle_sheet_protection(mut wb: Workbook, sheet_idx: u64) -> bool {
+    if sheet_idx >= wb.sheets.len() { return false }
+    let next = !wb.sheets[sheet_idx].protected
+    wb.sheets[sheet_idx].protected = next
+    wb.edit_rev += 1u64
+    next
+}
+
+pub fn Workbook.toggle_range_unlocked(mut wb: Workbook, sheet_idx: u64, range: CellRange) -> bool {
+    if sheet_idx >= wb.sheets.len() { return false }
+    let norm = range.normalized()
+    let target = !wb.get_cell_style(sheet_idx, norm.start).unlocked
+    wb.map_range_style(sheet_idx, norm, |st| CellStyle { unlocked: target, ..st })
+    target
 }
 
 pub fn Workbook.has_col_filter(wb: Workbook, sheet_idx: u64, col: u32) -> bool {
@@ -234,6 +314,7 @@ pub fn Workbook.distinct_col_values(wb: Workbook, sheet_idx: u64, col: u32, max_
 @derive(Eq, Show)
 pub enum ValidationKind {
     List { items: Vec<str> },
+    ListRef { ref_str: str },
     NumberRange { min: f64, max: f64 },
     NonEmpty,
 }
@@ -250,9 +331,45 @@ priv fn clone_val_kind(k: ValidationKind) -> ValidationKind {
             for s in items { cp.push(s.clone()) }
             .List { items: move cp }
         }
+        .ListRef { ref_str } => .ListRef { ref_str: ref_str.clone() },
         .NumberRange { min, max } => .NumberRange { min, max },
         .NonEmpty => .NonEmpty,
     }
+}
+
+/// Resolves dropdown list items for a cell (supports both static `List` and live range `ListRef` like `=A2:A10` or `=Sayfa!A2:A10`).
+pub fn Workbook.validation_list_items(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(rule) = wb.validation_for(sheet_idx, coord) else { return out }
+    match rule.kind {
+        .List { items } => {
+            for s in items { out.push(s.clone()) }
+        }
+        .ListRef { ref_str } => {
+            if parse_indirect_target(wb, sheet_idx, ref_str) is .Some((sh, rng)) {
+                let norm = rng.normalized()
+                let seen: std.SecureMap<str, bool> = std.SecureMap.with_key<str, bool>(make_sip_key(0x7a12u64))
+                let r = norm.start.row
+                while r <= norm.end.row && out.len() < 40u64 {
+                    let c = norm.start.col
+                    while c <= norm.end.col && out.len() < 40u64 {
+                        let d = wb.get_display(sh, CellCoord.new(r, c)).trim()
+                        if !d.is_empty() {
+                            let fk = fold_lower_tr(d)
+                            if !seen.contains(fk) {
+                                seen.insert(fk, true)
+                                out.push(d)
+                            }
+                        }
+                        c += 1u32
+                    }
+                    r += 1u32
+                }
+            }
+        }
+        _ => (),
+    }
+    out
 }
 
 pub fn Workbook.add_validation(mut wb: Workbook, sheet_idx: u64, move rule: ValidationRule) {
@@ -329,6 +446,19 @@ pub fn Workbook.validate_input(wb: Workbook, sheet_idx: u64, coord: CellCoord, r
             }
             .Some("Geçersiz değer: izin verilen listeden seçin")
         }
+        .ListRef { .. } => {
+            if trimmed.is_empty() {
+                return .None
+            }
+            let items = wb.validation_list_items(sheet_idx, coord)
+            let lt = fold_lower_tr(trimmed)
+            for it in items {
+                if fold_lower_tr(it.trim()) == lt {
+                    return .None
+                }
+            }
+            .Some("Geçersiz değer: kaynak aralıktaki listeden seçin")
+        }
         .NumberRange { min, max } => {
             if trimmed.is_empty() {
                 return .None
@@ -344,11 +474,17 @@ pub fn Workbook.validate_input(wb: Workbook, sheet_idx: u64, coord: CellCoord, r
     }
 }
 
-/// Parses a validation spec string: `"0..100000"` -> NumberRange, `"!boş"` -> NonEmpty, `"A, B, C"` -> List.
+/// Parses a validation spec string: `"=A2:A10"` -> live ListRef, `"0..100000"` -> NumberRange, `"!boş"` -> NonEmpty, `"A, B, C"` -> List.
 pub fn parse_validation_spec(raw: str) -> Option<ValidationKind> {
     let t = raw.trim()
     if t.is_empty() {
         return .None
+    }
+    if t.starts_with("=") && t.len() > 1u64 {
+        let ref_s = t[1u64..t.len()].trim()
+        if !ref_s.is_empty() {
+            return .Some(.ListRef { ref_str: ref_s })
+        }
     }
     if t == "!boş" || t == "!bos" {
         return .Some(.NonEmpty)
@@ -763,6 +899,30 @@ pub fn Workbook.create_pivot_sheet(mut wb: Workbook, spec: PivotSpec) -> u64 {
     })
     wb.edit_rev += 1u64
     target_idx
+}
+
+/// Refreshes the most recently generated Pivot Table directly from its live source sheet (picking up newly added rows).
+pub fn Workbook.refresh_last_pivot(mut wb: Workbook) -> Option<u64> {
+    let .Some(spec) = wb.last_pivot else { return .None }
+    if spec.src_sheet >= wb.sheets.len() { return .None }
+    let (mr, mc) = wb.sheet_bounds(spec.src_sheet)
+    let end_r = if mr > 1u32 { mr - 1u32 } else { spec.src_range.end.row }
+    let end_c = if mc > 0u32 { mc - 1u32 } else { spec.src_range.end.col }
+    // Stop before trailing summary rows if present
+    let eff_end_r = end_r
+    while eff_end_r > spec.src_range.start.row && is_summary_row(wb, spec.src_sheet, eff_end_r, mc) {
+        eff_end_r -= 1u32
+    }
+    let refreshed = PivotSpec {
+        src_sheet: spec.src_sheet,
+        src_range: CellRange { start: spec.src_range.start, end: CellCoord.new(eff_end_r, end_c) },
+        row_col: spec.row_col,
+        col_col: spec.col_col,
+        val_col: spec.val_col,
+        agg: spec.agg,
+        target_name: spec.target_name.clone(),
+    }
+    .Some(wb.create_pivot_sheet(refreshed))
 }
 
 @derive(Copy, Eq, Show)

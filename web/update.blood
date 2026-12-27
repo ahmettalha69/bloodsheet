@@ -914,6 +914,50 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             sync_formula_from_active(mut s)
             s.status_msg = "Özet Tablo oluşturuldu (${s.pivot_agg.label()})"
         }
+        .RefreshPivot => {
+            if s.wb.refresh_last_pivot() is .Some(psh) {
+                s.wb.select_sheet(psh)
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                sync_formula_from_active(mut s)
+                s.status_msg = "Pivot Tablo kaynak veriden canlı yenilendi"
+            } else {
+                s.status_msg = "Önce 'Pivot Tablo' ile bir özet tablo oluşturun"
+            }
+        }
+        .ToggleSheetProtection => {
+            let prot = s.wb.toggle_sheet_protection(s.wb.active_sheet)
+            s.status_msg = if prot {
+                "Sayfa koruması etkin (kilitli hücreler düzenlenemez · kilidi açmak için 'Kilidi Aç')"
+            } else {
+                "Sayfa koruması kaldırıldı"
+            }
+        }
+        .ToggleCellUnlock => {
+            let unl = s.wb.toggle_range_unlocked(s.wb.active_sheet, s.selection_range())
+            s.status_msg = if unl {
+                "Seçili hücrelerin kilidi açıldı (korumalı sayfada düzenlenebilir)"
+            } else {
+                "Seçili hücreler kilitlendi"
+            }
+        }
+        .GroupSelectedRows => {
+            let rng = s.selection_range()
+            s.wb.group_rows(s.wb.active_sheet, rng.start.row, rng.end.row)
+            s.status_msg = "Satırlar gruplandı (${rng.start.row + 1u32}–${rng.end.row + 1u32} · daraltmak için 'Aç/Kapa')"
+        }
+        .ToggleRowGroup => {
+            if s.wb.toggle_row_group_at(s.wb.active_sheet, s.active.row) is .Some(collapsed) {
+                s.status_msg = if collapsed { "Satır grubu daraltıldı" } else { "Satır grubu genişletildi" }
+            } else {
+                s.status_msg = "Daraltılacak satır grubu yok (önce satır seçip 'Grupla'ya basın)"
+            }
+        }
+        .RequestPrintSheet => {
+            s.export_menu_open = false
+            s.pending_action = ACTION_PRINT_SHEET
+            s.status_msg = "Baskı önizleme açılıyor..."
+        }
         .CommitFormula => {
             if !(s.color_picker is .None) {
                 if parse_hex_color(s.hex_field.value) is .Some(rgb) {
@@ -989,25 +1033,32 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 }
                 cmds.focus(ui.Id.none())
             } else {
-                let text = s.formula_field.value.clone()
-                if s.wb.validate_input(s.wb.active_sheet, s.active, text) is .Some(err_msg) {
-                    s.status_msg = "Doğrulama: ${err_msg}"
+                if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
+                    s.status_msg = "Sayfa korumalı! Bu hücre kilitli (Görünüm → Sayfa Koru / Kilidi Aç)"
                     sync_formula_from_active(mut s)
+                    s.in_cell_edit = false
                     cmds.focus(ui.Id.none())
                 } else {
-                    s.wb.set_cell(s.wb.active_sheet, s.active, text)
-                    s.formula_dirty = false
-                    s.in_cell_edit = false
-                    let nr = clamp_u32_delta(s.active.row, 1i32, core.MAX_ROWS)
-                    s.active = core.CellCoord.new(nr, s.active.col)
-                    s.anchor = s.active
-                    ensure_active_visible(mut s)
-                    sync_formula_from_active(mut s)
-                    if s.find_open {
-                        refresh_find_matches(mut s)
+                    let text = s.formula_field.value.clone()
+                    if s.wb.validate_input(s.wb.active_sheet, s.active, text) is .Some(err_msg) {
+                        s.status_msg = "Doğrulama: ${err_msg}"
+                        sync_formula_from_active(mut s)
+                        cmds.focus(ui.Id.none())
+                    } else {
+                        s.wb.set_cell(s.wb.active_sheet, s.active, text)
+                        s.formula_dirty = false
+                        s.in_cell_edit = false
+                        let nr = clamp_u32_delta(s.active.row, 1i32, core.MAX_ROWS)
+                        s.active = core.CellCoord.new(nr, s.active.col)
+                        s.anchor = s.active
+                        ensure_active_visible(mut s)
+                        sync_formula_from_active(mut s)
+                        if s.find_open {
+                            refresh_find_matches(mut s)
+                        }
+                        s.status_msg = "Hücre kaydedildi"
+                        cmds.focus(ui.Id.none())
                     }
-                    s.status_msg = "Hücre kaydedildi"
-                    cmds.focus(ui.Id.none())
                 }
             }
         }
@@ -1055,10 +1106,14 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .ClearSelection => {
             s.context_menu = .None
             s.formula_dirty = false
-            let range = s.selection_range()
-            s.wb.clear_range(s.wb.active_sheet, range)
-            sync_formula_from_active(mut s)
-            s.status_msg = "Seçim temizlendi"
+            if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücre temizlenemez"
+            } else {
+                let range = s.selection_range()
+                s.wb.clear_range(s.wb.active_sheet, range)
+                sync_formula_from_active(mut s)
+                s.status_msg = "Seçim temizlendi"
+            }
         }
         .CutSelection => {
             s.context_menu = .None

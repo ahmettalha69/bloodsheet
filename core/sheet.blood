@@ -16,6 +16,13 @@ pub const DEFAULT_ROW_HEIGHT: f32 = 26.0
 pub const MIN_ROW_HEIGHT: f32 = 20.0
 pub const MAX_ROW_HEIGHT: f32 = 180.0
 
+@derive(Copy, Eq, Show)
+pub struct RowGroup {
+    pub start_row: u32
+    pub end_row: u32
+    pub collapsed: bool = false
+}
+
 pub struct Sheet {
     pub name: str
     pub cells: std.SecureMap<u64, Cell>
@@ -28,6 +35,8 @@ pub struct Sheet {
     pub hidden_rows: std.SecureMap<u32, bool>
     pub manual_hidden_rows: std.SecureMap<u32, bool>
     pub hidden_cols: std.SecureMap<u32, bool>
+    pub row_groups: Vec<RowGroup>
+    pub protected: bool = false
     pub validations: Vec<ValidationRule>
     pub spill_cells: std.SecureMap<u64, CellValue>
     pub spill_owners: std.SecureMap<u64, u64>
@@ -111,6 +120,8 @@ pub fn Sheet.new(name: str, salt: u64) -> Sheet {
         hidden_rows: std.SecureMap.with_key<u32, bool>(make_sip_key(salt ^ 0x77ee_5511u64)),
         manual_hidden_rows: std.SecureMap.with_key<u32, bool>(make_sip_key(salt ^ 0x88ff_6622u64)),
         hidden_cols: std.SecureMap.with_key<u32, bool>(make_sip_key(salt ^ 0x99aa_7733u64)),
+        row_groups: [],
+        protected: false,
         validations: [],
         spill_cells: std.SecureMap.with_key<u64, CellValue>(make_sip_key(salt ^ 0xaabb_8844u64)),
         spill_owners: std.SecureMap.with_key<u64, u64>(make_sip_key(salt ^ 0xbbcc_9955u64)),
@@ -1036,8 +1047,24 @@ pub fn collect_arg_values(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, a
                 }
             }
             _ => {
-                let v = eval_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32)
-                out.push(move v)
+                if resolve_dynamic_ref_call(wb, sheet_idx, eval_coord, ast, arg_id, depth) is .Some((sh_d, rng_d)) {
+                    let norm_d = rng_d.normalized()
+                    if norm_d.cell_count() > MAX_RANGE_CELLS {
+                        fail .Ref
+                    }
+                    let rd = norm_d.start.row
+                    while rd <= norm_d.end.row {
+                        let cd = norm_d.start.col
+                        while cd <= norm_d.end.col {
+                            out.push(wb.get_value(sh_d, CellCoord { row: rd, col: cd }))
+                            cd += 1u32
+                        }
+                        rd += 1u32
+                    }
+                } else {
+                    let v = eval_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32)
+                    out.push(move v)
+                }
             }
         }
     }

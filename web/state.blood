@@ -14,6 +14,7 @@ pub const ACTION_SAVE_BSHEET: u32 = 10u32
 pub const ACTION_COPY_MD: u32 = 11u32
 pub const ACTION_MANAGE_BOOKS: u32 = 12u32
 pub const ACTION_SAVE_CHART_SVG: u32 = 13u32
+pub const ACTION_PRINT_SHEET: u32 = 14u32
 
 pub const DEFAULT_VIS_ROWS: u32 = 24u32
 pub const DEFAULT_VIS_COLS: u32 = 12u32
@@ -35,8 +36,8 @@ pub const SHEET_MENU_W: f32 = 196.0
 pub const SHEET_MENU_H: f32 = 124.0
 pub const EXPORT_MENU_W: f32 = 248.0
 pub const NAME_BAR_H: f32 = 36.0
-pub const CHART_CARD_W: f32 = 412.0
-pub const CHART_CARD_H: f32 = 440.0
+pub const CHART_CARD_W: f32 = 456.0
+pub const CHART_CARD_H: f32 = 486.0
 
 @derive(Copy, Eq, Show)
 pub enum ColorPickerTarget {
@@ -127,6 +128,12 @@ pub enum Msg {
     CyclePivotValCol,
     CyclePivotAgg,
     RunPivot,
+    RefreshPivot,
+    ToggleSheetProtection,
+    ToggleCellUnlock,
+    GroupSelectedRows,
+    ToggleRowGroup,
+    RequestPrintSheet,
     ClearSelection,
     CutSelection,
     CloseContextMenu,

@@ -90,7 +90,7 @@ priv enum SqlTok {
 }
 
 priv fn sql_is_word_char(b: u8) -> bool {
-    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b >= 128u8
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 46u8 || b >= 128u8
 }
 
 priv fn tokenize_sql(q: str) -> Vec<SqlTok> fails { SqlError } {
@@ -315,7 +315,64 @@ priv fn SqlAggAcc.finish(acc: SqlAggAcc, kind: SqlAggKind) -> CellValue {
     }
 }
 
-/// Runs a local pure-Blood SQL query (`SELECT ... FROM <Sheet> [WHERE ...] [GROUP BY ...] [ORDER BY ...] [LIMIT N]`)
+priv struct SqlJoinSpec {
+    pub is_left: bool = false
+    pub right_sheet: u64 = 0u64
+    pub right_name: str = ""
+    pub right_alias: str = ""
+    pub left_col: str = ""
+    pub right_col: str = ""
+}
+
+priv fn find_sql_col(headers: [str], qual_aliases: [Vec<str>], name: str) -> Option<u32> {
+    let target = fold_lower_tr(name.trim())
+    // Exact qualified alias match first (e.g. a.Sehir or Hedefler.Hedef)
+    let i: u64 = 0u64
+    while i < qual_aliases.len() {
+        for al in qual_aliases[i] {
+            if fold_lower_tr(al) == target {
+                return .Some(i.to_u32())
+            }
+        }
+        i += 1u64
+    }
+    find_header_col(headers, name)
+}
+
+priv fn strip_qual_prefix(name: str) -> str {
+    let dr = try name.find(".")
+    if dr is .Ok(di) {
+        if di + 1u64 < name.len() {
+            return name[di + 1u64..name.len()].clone()
+        }
+    }
+    name.clone()
+}
+
+priv fn read_sheet_headers(wb: Workbook, sh: u64) -> Vec<str> {
+    let (_mr, mc) = wb.sheet_bounds(sh)
+    let out: Vec<str> = []
+    let c: u32 = 0u32
+    while c < mc {
+        let h = wb.get_display(sh, CellCoord.new(0u32, c)).trim()
+        out.push(if h.is_empty() { col_to_letters(c) } else { h })
+        c += 1u32
+    }
+    out
+}
+
+priv fn row_has_data(wb: Workbook, sh: u64, r: u32, mc: u32) -> bool {
+    let c: u32 = 0u32
+    while c < mc {
+        if !(wb.get_value(sh, CellCoord.new(r, c)) is .Empty) {
+            return true
+        }
+        c += 1u32
+    }
+    false
+}
+
+/// Runs a local pure-Blood SQL query (`SELECT ... FROM <Sheet> [INNER|LEFT JOIN <Sheet2> ON ...] [WHERE ...] [GROUP BY ...] [HAVING ...] [ORDER BY ...] [LIMIT N]`)
 /// directly over workbook sheets and writes the styled result into the `SQL Sonuç` sheet.
 pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlError } {
     let trimmed = query.trim()
@@ -426,6 +483,86 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
     }
     pos += 1u64
     let .Some(src_sh) = wb.find_sheet(sheet_name) else { fail .UnknownSheet }
+
+    // Optional left table alias (FROM Satislar [AS] a)
+    let left_alias = sheet_name.clone()
+    if pos < toks.len() && tok_is_kw(toks[pos], "AS") {
+        pos += 1u64
+        if pos < toks.len() && toks[pos] is .Ident { s: al } {
+            left_alias = al.clone()
+            pos += 1u64
+        } else {
+            fail .Syntax
+        }
+    } else if pos < toks.len()
+        && !tok_is_kw(toks[pos], "INNER")
+        && !tok_is_kw(toks[pos], "LEFT")
+        && !tok_is_kw(toks[pos], "JOIN")
+        && !tok_is_kw(toks[pos], "WHERE")
+        && !tok_is_kw(toks[pos], "GROUP")
+        && !tok_is_kw(toks[pos], "HAVING")
+        && !tok_is_kw(toks[pos], "ORDER")
+        && !tok_is_kw(toks[pos], "LIMIT")
+    {
+        if toks[pos] is .Ident { s: al } {
+            left_alias = al.clone()
+            pos += 1u64
+        }
+    }
+
+    // Optional INNER JOIN / LEFT [OUTER] JOIN <Sheet2> [AS b] ON <col1> = <col2>
+    let join_opt: Option<SqlJoinSpec> = .None
+    if pos < toks.len() && (tok_is_kw(toks[pos], "JOIN") || tok_is_kw(toks[pos], "INNER") || tok_is_kw(toks[pos], "LEFT")) {
+        let is_left = false
+        if tok_is_kw(toks[pos], "LEFT") {
+            is_left = true
+            pos += 1u64
+            if pos < toks.len() && tok_is_kw(toks[pos], "OUTER") { pos += 1u64 }
+        } else if tok_is_kw(toks[pos], "INNER") {
+            pos += 1u64
+        }
+        if pos >= toks.len() || !tok_is_kw(toks[pos], "JOIN") { fail .Syntax }
+        pos += 1u64
+        if pos >= toks.len() { fail .Syntax }
+        let right_name = match toks[pos] {
+            .Ident { s } => s.clone(),
+            .Str { s } => s.clone(),
+            _ => fail .Syntax,
+        }
+        pos += 1u64
+        let .Some(right_sh) = wb.find_sheet(right_name) else { fail .UnknownSheet }
+        let right_alias = right_name.clone()
+        if pos < toks.len() && tok_is_kw(toks[pos], "AS") {
+            pos += 1u64
+            if pos < toks.len() && toks[pos] is .Ident { s: ral } {
+                right_alias = ral.clone()
+                pos += 1u64
+            } else {
+                fail .Syntax
+            }
+        } else if pos < toks.len() && !tok_is_kw(toks[pos], "ON") {
+            if toks[pos] is .Ident { s: ral } {
+                right_alias = ral.clone()
+                pos += 1u64
+            }
+        }
+        if pos + 3u64 >= toks.len() || !tok_is_kw(toks[pos], "ON") { fail .Syntax }
+        pos += 1u64
+        let lhs_j = match toks[pos] { .Ident { s } => s.clone(), _ => fail .Syntax }
+        pos += 1u64
+        if !(toks[pos] is .Op { s: "=" }) { fail .Syntax }
+        pos += 1u64
+        let rhs_j = match toks[pos] { .Ident { s } => s.clone(), _ => fail .Syntax }
+        pos += 1u64
+        join_opt = .Some(SqlJoinSpec {
+            is_left,
+            right_sheet: right_sh,
+            right_name,
+            right_alias,
+            left_col: lhs_j,
+            right_col: rhs_j,
+        })
+    }
 
     // Optional WHERE clause
     let conds: Vec<SqlCond> = []
@@ -652,71 +789,154 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
         }
     }
 
-    // Read headers from row 0 of source sheet
+    // Build unified virtual source table (single sheet OR hash-joined two sheets)
     let (max_r, max_c) = wb.sheet_bounds(src_sh)
     if max_r == 0u32 || max_c == 0u32 {
         fail .UnknownColumn
     }
+    let left_headers = read_sheet_headers(wb, src_sh)
     let headers: Vec<str> = []
-    let hc: u32 = 0u32
-    while hc < max_c {
-        let h = wb.get_display(src_sh, CellCoord.new(0u32, hc)).trim()
-        headers.push(if h.is_empty() { col_to_letters(hc) } else { h })
-        hc += 1u32
+    let qual_aliases: Vec<Vec<str>> = []
+    let li_h: u64 = 0u64
+    while li_h < left_headers.len() {
+        let h = left_headers[li_h].clone()
+        headers.push(h.clone())
+        qual_aliases.push(["${left_alias}.${h}", "${sheet_name}.${h}", h])
+        li_h += 1u64
+    }
+
+    let table_rows: Vec<Vec<CellValue>> = []
+    let table_is_sum: Vec<bool> = []
+
+    if join_opt is .Some(js) {
+        let (r_mr, r_mc) = wb.sheet_bounds(js.right_sheet)
+        if r_mr == 0u32 || r_mc == 0u32 { fail .UnknownColumn }
+        let right_headers = read_sheet_headers(wb, js.right_sheet)
+        let ri_h: u64 = 0u64
+        while ri_h < right_headers.len() {
+            let rh = right_headers[ri_h].clone()
+            headers.push(rh.clone())
+            qual_aliases.push(["${js.right_alias}.${rh}", "${js.right_name}.${rh}", rh])
+            ri_h += 1u64
+        }
+
+        // Resolve join key columns (support a.Col = b.Col or b.Col = a.Col)
+        let l_key_opt = find_header_col(left_headers.view_of(), strip_qual_prefix(js.left_col))
+        let r_key_opt = find_header_col(right_headers.view_of(), strip_qual_prefix(js.right_col))
+        let (l_key, r_key): (u32, u32) = if l_key_opt is .Some(lk) && r_key_opt is .Some(rk) {
+            (lk, rk)
+        } else {
+            let lk2 = find_header_col(left_headers.view_of(), strip_qual_prefix(js.right_col))
+            let rk2 = find_header_col(right_headers.view_of(), strip_qual_prefix(js.left_col))
+            if lk2 is .Some(a) && rk2 is .Some(b) { (a, b) } else { fail .UnknownColumn }
+        }
+
+        // Build hash index on right table
+        let r_index: std.SecureMap<str, Vec<u32>> = std.SecureMap.with_key<str, Vec<u32>>(make_sip_key(0x7014u64))
+        let rr: u32 = 1u32
+        while rr < r_mr {
+            if !is_summary_row(wb, js.right_sheet, rr, r_mc) && row_has_data(wb, js.right_sheet, rr, r_mc) {
+                let k = fold_lower_tr(wb.get_display(js.right_sheet, CellCoord.new(rr, r_key)).trim())
+                if r_index.get_view(k) is .Some(existing_v) {
+                    let next_v: Vec<u32> = []
+                    let ei: u64 = 0u64
+                    while ei < existing_v.len() { next_v.push(existing_v[ei]); ei += 1u64 }
+                    next_v.push(rr)
+                    r_index.insert(k, move next_v)
+                } else {
+                    r_index.insert(k, [rr])
+                }
+            }
+            rr += 1u32
+        }
+
+        let lr: u32 = 1u32
+        while lr < max_r && table_rows.len() < 4000u64 {
+            if !is_summary_row(wb, src_sh, lr, max_c) && row_has_data(wb, src_sh, lr, max_c) {
+                let lk_s = fold_lower_tr(wb.get_display(src_sh, CellCoord.new(lr, l_key)).trim())
+                if r_index.get_view(lk_s) is .Some(matches) {
+                    let mi: u64 = 0u64
+                    while mi < matches.len() {
+                        let mr_r = matches[mi]
+                        let comb: Vec<CellValue> = []
+                        let lc: u32 = 0u32
+                        while lc < max_c { comb.push(wb.get_value(src_sh, CellCoord.new(lr, lc))); lc += 1u32 }
+                        let rc: u32 = 0u32
+                        while rc < r_mc { comb.push(wb.get_value(js.right_sheet, CellCoord.new(mr_r, rc))); rc += 1u32 }
+                        table_rows.push(move comb)
+                        table_is_sum.push(false)
+                        mi += 1u64
+                    }
+                } else if js.is_left {
+                    let comb: Vec<CellValue> = []
+                    let lc: u32 = 0u32
+                    while lc < max_c { comb.push(wb.get_value(src_sh, CellCoord.new(lr, lc))); lc += 1u32 }
+                    let rc: u32 = 0u32
+                    while rc < r_mc { comb.push(.Empty); rc += 1u32 }
+                    table_rows.push(move comb)
+                    table_is_sum.push(false)
+                }
+            }
+            lr += 1u32
+        }
+    } else {
+        let r: u32 = 1u32
+        while r < max_r {
+            if row_has_data(wb, src_sh, r, max_c) {
+                let row_v: Vec<CellValue> = []
+                let c0: u32 = 0u32
+                while c0 < max_c {
+                    row_v.push(wb.get_value(src_sh, CellCoord.new(r, c0)))
+                    c0 += 1u32
+                }
+                table_rows.push(move row_v)
+                table_is_sum.push(is_summary_row(wb, src_sh, r, max_c))
+            }
+            r += 1u32
+        }
     }
 
     // Resolve WHERE columns
     let cond_cols: Vec<u32> = []
     for cnd in conds {
-        let .Some(ci) = find_header_col(headers.view_of(), cnd.col_name) else { fail .UnknownColumn }
+        let .Some(ci) = find_sql_col(headers.view_of(), qual_aliases.view_of(), cnd.col_name) else { fail .UnknownColumn }
         cond_cols.push(ci)
     }
 
-    // Filter source data rows (1..max_r, skipping empty rows and excluding summary rows on filtered queries)
-    let matched_rows: Vec<u32> = []
-    let r: u32 = 1u32
-    while r < max_r {
-        if conds.len() > 0u64 && is_summary_row(wb, src_sh, r, max_c) {
-            r += 1u32
+    // Filter source data rows (excluding summary rows on filtered queries)
+    let matched_rows: Vec<u64> = []
+    let ri_t: u64 = 0u64
+    while ri_t < table_rows.len() {
+        if conds.len() > 0u64 && table_is_sum[ri_t] {
+            ri_t += 1u64
             continue
         }
-        let has_any = false
-        let c0: u32 = 0u32
-        while c0 < max_c {
-            if !(wb.get_value(src_sh, CellCoord.new(r, c0)) is .Empty) {
-                has_any = true
-                break
-            }
-            c0 += 1u32
-        }
-        if has_any {
-            // Standard SQL operator precedence: AND binds tighter than OR (disjunction of conjunctions)
-            let pass = if conds.len() == 0u64 {
-                true
-            } else {
-                let any_or = false
-                let cur_and = true
-                let ci: u64 = 0u64
-                while ci < conds.len() {
-                    let cv = wb.get_value(src_sh, CellCoord.new(r, cond_cols[ci]))
-                    let ok = eval_sql_cond(cv, conds[ci])
-                    if ci == 0u64 {
-                        cur_and = ok
-                    } else if conds[ci].join_or {
-                        if cur_and { any_or = true }
-                        cur_and = ok
-                    } else {
-                        cur_and = cur_and && ok
-                    }
-                    ci += 1u64
+        // Standard SQL operator precedence: AND binds tighter than OR (disjunction of conjunctions)
+        let pass = if conds.len() == 0u64 {
+            true
+        } else {
+            let any_or = false
+            let cur_and = true
+            let ci: u64 = 0u64
+            while ci < conds.len() {
+                let cv = table_rows[ri_t][cond_cols[ci].to_u64()].clone_val()
+                let ok = eval_sql_cond(cv, conds[ci])
+                if ci == 0u64 {
+                    cur_and = ok
+                } else if conds[ci].join_or {
+                    if cur_and { any_or = true }
+                    cur_and = ok
+                } else {
+                    cur_and = cur_and && ok
                 }
-                any_or || cur_and
+                ci += 1u64
             }
-            if pass {
-                matched_rows.push(r)
-            }
+            any_or || cur_and
         }
-        r += 1u32
+        if pass {
+            matched_rows.push(ri_t)
+        }
+        ri_t += 1u64
     }
 
     // Expand SELECT * and check whether query is aggregated
@@ -744,34 +964,33 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
         if sel.agg is .CountAll {
             sel_col_idxs.push(.None)
         } else {
-            let .Some(ci) = find_header_col(headers.view_of(), sel.col_name) else { fail .UnknownColumn }
+            let .Some(ci) = find_sql_col(headers.view_of(), qual_aliases.view_of(), sel.col_name) else { fail .UnknownColumn }
             sel_col_idxs.push(.Some(ci))
         }
     }
 
     let out_rows: Vec<Vec<CellValue>> = []
-    let out_src_rows: Vec<u32> = []
+    let out_src_rows: Vec<u64> = []
     if has_agg {
         let g_idxs: Vec<u32> = []
         for gc in group_cols {
-            let .Some(ci) = find_header_col(headers.view_of(), gc) else { fail .UnknownColumn }
+            let .Some(ci) = find_sql_col(headers.view_of(), qual_aliases.view_of(), gc) else { fail .UnknownColumn }
             g_idxs.push(ci)
         }
 
         let group_order: Vec<str> = []
         let group_idx_map: std.SecureMap<str, u64> = std.SecureMap.with_key<str, u64>(make_sip_key(0x5110u64))
-        let group_first_row: Vec<u32> = []
+        let group_first_row: Vec<u64> = []
         let group_accs: Vec<Vec<SqlAggAcc>> = []
 
         for mr in matched_rows {
-            // Avoid double-counting trailing table summary rows (`TOPLAM/ORT`, `ÖZET`, etc.) in aggregates
-            if is_summary_row(wb, src_sh, mr, max_c) {
+            if table_is_sum[mr] {
                 continue
             }
             let kbuf = std.bytes.Bytes.new()
             for gi in g_idxs {
                 if kbuf.len() > 0u64 { kbuf.push_byte(31u8) }
-                kbuf.push_str(fold_lower_tr(wb.get_display(src_sh, CellCoord.new(mr, gi)).trim()))
+                kbuf.push_str(fold_lower_tr(table_rows[mr][gi.to_u64()].display().trim()))
             }
             let gk = kbuf.to_str() ?? "__all__"
             let gix: u64 = if group_idx_map.get_cloned(gk) is .Some(ix) {
@@ -799,7 +1018,7 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
                     _ => {
                         if sel_col_idxs[si] is .Some(col_i) {
                             let a = group_accs[gix][si]
-                            a.feed(wb.get_value(src_sh, CellCoord.new(mr, col_i)))
+                            a.feed(table_rows[mr][col_i.to_u64()].clone_val())
                             group_accs[gix][si] = a
                         }
                     }
@@ -808,14 +1027,13 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
             }
         }
 
-        // If aggregate without GROUP BY and 0 rows matched, emit 1 summary row (COUNT=0, SUM=0)
         if group_order.len() == 0u64 && group_cols.len() == 0u64 {
             let row_vals: Vec<CellValue> = []
             for sel in exp_selects {
                 row_vals.push(SqlAggAcc {}.finish(sel.agg))
             }
             out_rows.push(move row_vals)
-            out_src_rows.push(0u32)
+            out_src_rows.push(0u64)
         } else {
             let gi: u64 = 0u64
             while gi < group_order.len() {
@@ -825,7 +1043,7 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
                 while si < exp_selects.len() {
                     if exp_selects[si].agg is .None {
                         if sel_col_idxs[si] is .Some(col_i) {
-                            row_vals.push(wb.get_value(src_sh, CellCoord.new(fr, col_i)))
+                            row_vals.push(table_rows[fr][col_i.to_u64()].clone_val())
                         } else {
                             row_vals.push(.Empty)
                         }
@@ -834,7 +1052,6 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
                     }
                     si += 1u64
                 }
-                // Apply optional HAVING filter on aggregated row (matches alias OR canonical agg expr like COUNT(*))
                 let pass_having = if having_opt is .Some(hv) {
                     let h_idx: Option<u64> = if find_header_col(out_headers.view_of(), hv.expr_name) is .Some(hc_i) {
                         .Some(hc_i.to_u64())
@@ -881,7 +1098,7 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
             let si: u64 = 0u64
             while si < exp_selects.len() {
                 if sel_col_idxs[si] is .Some(col_i) {
-                    row_vals.push(wb.get_value(src_sh, CellCoord.new(mr, col_i)))
+                    row_vals.push(table_rows[mr][col_i.to_u64()].clone_val())
                 } else {
                     row_vals.push(.Empty)
                 }
@@ -896,7 +1113,7 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
     if is_distinct && out_rows.len() > 1u64 {
         let seen_d: std.SecureMap<str, bool> = std.SecureMap.with_key<str, bool>(make_sip_key(0x5119u64))
         let dedup_rows: Vec<Vec<CellValue>> = []
-        let dedup_src: Vec<u32> = []
+        let dedup_src: Vec<u64> = []
         let ri: u64 = 0u64
         while ri < out_rows.len() {
             let kbuf = std.bytes.Bytes.new()
@@ -918,10 +1135,10 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
         out_src_rows = move dedup_src
     }
 
-    // Apply ORDER BY (supports both SELECT output columns/aliases AND unselected source columns!)
+    // Apply ORDER BY (supports both SELECT output columns/aliases AND unselected source/joined columns!)
     if order_opt is .Some(ord) {
         let ord_out_opt = find_header_col(out_headers.view_of(), ord.expr_name)
-        let ord_src_opt: Option<u32> = if ord_out_opt is .None { find_header_col(headers.view_of(), ord.expr_name) } else { .None }
+        let ord_src_opt: Option<u32> = if ord_out_opt is .None { find_sql_col(headers.view_of(), qual_aliases.view_of(), ord.expr_name) } else { .None }
         if ord_out_opt is .Some(_) || ord_src_opt is .Some(_) {
             let sort_keys: Vec<CellValue> = []
             let ri: u64 = 0u64
@@ -929,7 +1146,12 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
                 if ord_out_opt is .Some(oc) {
                     sort_keys.push(out_rows[ri][oc.to_u64()].clone_val())
                 } else if ord_src_opt is .Some(sc) {
-                    sort_keys.push(wb.get_value(src_sh, CellCoord.new(out_src_rows[ri], sc)))
+                    let srow = out_src_rows[ri]
+                    if srow < table_rows.len() {
+                        sort_keys.push(table_rows[srow][sc.to_u64()].clone_val())
+                    } else {
+                        sort_keys.push(.Empty)
+                    }
                 }
                 ri += 1u64
             }

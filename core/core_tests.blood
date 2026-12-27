@@ -1071,3 +1071,129 @@ test "higher math lab matrix calculus regression fft ode and 11 matrix-stat form
         assert false
     }
 }
+
+test "excel complete parity let dynamic arrays indirect offset distributions xirr complex sql join range validation protection grouping and pivot refresh" {
+    let wb = Workbook.with_sample_data()
+    let sh = wb.add_sheet("Parity")
+
+    // 1. LET lexical scoping (chained bindings)
+    wb.set_cell(sh, CellCoord.new(0u32, 0u32), "=LET(x, 10, y, x*2 + 5, x + y)")
+    assert wb.get_display(sh, CellCoord.new(0u32, 0u32)) == "35"
+
+    // 2. INDIRECT & OFFSET inside aggregates and standalone
+    wb.set_cell(sh, CellCoord.new(0u32, 1u32), "=INDIRECT(\"Satışlar!E8\")")
+    assert wb.get_display(sh, CellCoord.new(0u32, 1u32)) == "189030"
+    wb.set_cell(sh, CellCoord.new(0u32, 2u32), "=SUM(OFFSET(Satışlar!E1, 1, 0, 5, 1))")
+    assert wb.get_display(sh, CellCoord.new(0u32, 2u32)) == "189030"
+
+    // 3. VSTACK, HSTACK, TOCOL, TOROW, TAKE, DROP, CHOOSECOLS, CHOOSEROWS
+    wb.set_cell(sh, CellCoord.new(2u32, 0u32), "10")
+    wb.set_cell(sh, CellCoord.new(2u32, 1u32), "20")
+    wb.set_cell(sh, CellCoord.new(3u32, 0u32), "30")
+    wb.set_cell(sh, CellCoord.new(3u32, 1u32), "40")
+    wb.set_cell(sh, CellCoord.new(5u32, 0u32), "=VSTACK(A3:B3, A4:B4)")
+    assert wb.get_display(sh, CellCoord.new(5u32, 0u32)) == "10"
+    assert wb.get_display(sh, CellCoord.new(6u32, 1u32)) == "40"
+    wb.set_cell(sh, CellCoord.new(5u32, 3u32), "=HSTACK(A3:A4, B3:B4)")
+    assert wb.get_display(sh, CellCoord.new(6u32, 4u32)) == "40"
+    wb.set_cell(sh, CellCoord.new(8u32, 0u32), "=TOCOL(A3:B4)")
+    assert wb.get_display(sh, CellCoord.new(11u32, 0u32)) == "40"
+    wb.set_cell(sh, CellCoord.new(8u32, 2u32), "=TAKE(A3:B4, -1, 1)")
+    assert wb.get_display(sh, CellCoord.new(8u32, 2u32)) == "30"
+    wb.set_cell(sh, CellCoord.new(8u32, 3u32), "=DROP(A3:B4, 1, 1)")
+    assert wb.get_display(sh, CellCoord.new(8u32, 3u32)) == "40"
+    wb.set_cell(sh, CellCoord.new(8u32, 4u32), "=CHOOSECOLS(A3:B4, 2)")
+    assert wb.get_display(sh, CellCoord.new(9u32, 4u32)) == "40"
+
+    // 4. LARGE, SMALL, QUARTILE, Student-t, Binomial, Poisson, Chi-Square
+    wb.set_cell(sh, CellCoord.new(13u32, 0u32), "=LARGE(A3:B4, 2)")
+    wb.set_cell(sh, CellCoord.new(13u32, 1u32), "=SMALL(A3:B4, 2)")
+    wb.set_cell(sh, CellCoord.new(13u32, 2u32), "=QUARTILE(A3:B4, 2)")
+    assert wb.get_display(sh, CellCoord.new(13u32, 0u32)) == "30"
+    assert wb.get_display(sh, CellCoord.new(13u32, 1u32)) == "20"
+    assert wb.get_display(sh, CellCoord.new(13u32, 2u32)) == "25"
+    wb.set_cell(sh, CellCoord.new(14u32, 0u32), "=T.INV.2T(0.05, 10)")
+    wb.set_cell(sh, CellCoord.new(14u32, 1u32), "=BINOM.DIST(3, 10, 0.5, FALSE)")
+    wb.set_cell(sh, CellCoord.new(14u32, 2u32), "=POISSON.DIST(2, 3, FALSE)")
+    wb.set_cell(sh, CellCoord.new(14u32, 3u32), "=CHISQ.DIST.RT(3.841459, 1)")
+    if wb.get_value(sh, CellCoord.new(14u32, 0u32)) is .Number { v: tinv } {
+        assert std.f64.abs(tinv - 2.228139) < 1e-3
+    } else { assert false }
+    if wb.get_value(sh, CellCoord.new(14u32, 1u32)) is .Number { v: bp } {
+        assert std.f64.abs(bp - 0.1171875) < 1e-4
+    } else { assert false }
+    if wb.get_value(sh, CellCoord.new(14u32, 2u32)) is .Number { v: pp } {
+        assert std.f64.abs(pp - 0.2240418) < 1e-4
+    } else { assert false }
+    if wb.get_value(sh, CellCoord.new(14u32, 3u32)) is .Number { v: cp } {
+        assert std.f64.abs(cp - 0.05) < 1e-3
+    } else { assert false }
+
+    // 5. XNPV & XIRR + Complex numbers
+    let f2 = wb.add_sheet("Finans")
+    wb.set_cell(f2, CellCoord.new(0u32, 0u32), "-1000")
+    wb.set_cell(f2, CellCoord.new(1u32, 0u32), "1100")
+    wb.set_cell(f2, CellCoord.new(0u32, 1u32), "45000")
+    wb.set_cell(f2, CellCoord.new(1u32, 1u32), "45365") // exactly 365 days later => 10% return!
+    wb.set_cell(f2, CellCoord.new(0u32, 2u32), "=XNPV(0.1, A1:A2, B1:B2)")
+    wb.set_cell(f2, CellCoord.new(1u32, 2u32), "=XIRR(A1:A2, B1:B2)")
+    wb.set_cell(f2, CellCoord.new(2u32, 2u32), "=COMPLEX(3, 4)")
+    wb.set_cell(f2, CellCoord.new(3u32, 2u32), "=IMABS(C3)")
+    wb.set_cell(f2, CellCoord.new(4u32, 2u32), "=IMSUM(\"3+4i\", \"1-2i\")")
+    wb.set_cell(f2, CellCoord.new(5u32, 2u32), "=IMPRODUCT(\"1+2i\", \"3+4i\")")
+    if wb.get_value(f2, CellCoord.new(0u32, 2u32)) is .Number { v: xnpv } { assert std.f64.abs(xnpv) < 1e-4 } else { assert false }
+    if wb.get_value(f2, CellCoord.new(1u32, 2u32)) is .Number { v: xirr } { assert std.f64.abs(xirr - 0.1) < 1e-4 } else { assert false }
+    assert wb.get_display(f2, CellCoord.new(2u32, 2u32)) == "3+4i"
+    assert wb.get_display(f2, CellCoord.new(3u32, 2u32)) == "5"
+    assert wb.get_display(f2, CellCoord.new(4u32, 2u32)) == "4+2i"
+    assert wb.get_display(f2, CellCoord.new(5u32, 2u32)) == "-5+10i"
+
+    // 6. Relational SQL INNER JOIN & LEFT JOIN across sheets
+    let hed = wb.add_sheet("Hedefler")
+    wb.set_cell(hed, CellCoord.new(0u32, 0u32), "Şehir")
+    wb.set_cell(hed, CellCoord.new(0u32, 1u32), "Hedef")
+    wb.set_cell(hed, CellCoord.new(1u32, 0u32), "İstanbul")
+    wb.set_cell(hed, CellCoord.new(1u32, 1u32), "50000")
+    wb.set_cell(hed, CellCoord.new(2u32, 0u32), "Ankara")
+    wb.set_cell(hed, CellCoord.new(2u32, 1u32), "80000")
+    let jr = wb.run_sql("SELECT a.Ürün, a.Şehir, b.Hedef FROM Satışlar a INNER JOIN Hedefler b ON a.Şehir = b.Şehir ORDER BY b.Hedef DESC")?
+    assert jr.rows == 2u32
+    assert wb.get_display(jr.sheet_idx, CellCoord.new(1u32, 1u32)) == "Ankara"
+    assert wb.get_display(jr.sheet_idx, CellCoord.new(1u32, 2u32)) == "80000"
+    let ljr = wb.run_sql("SELECT a.Ürün, b.Hedef FROM Satışlar a LEFT JOIN Hedefler b ON a.Şehir = b.Şehir")?
+    assert ljr.rows == 5u32
+
+    // 7. Range-based Data Validation (=Satışlar!B2:B6) + Sheet Protection + Row Grouping + Pivot Refresh
+    let vk = parse_validation_spec("=Satışlar!B2:B6")
+    assert vk is .Some(.ListRef { .. })
+    if vk is .Some(kind) {
+        wb.add_validation(sh, ValidationRule { range: CellRange { start: CellCoord.new(20u32, 0u32), end: CellCoord.new(20u32, 0u32) }, kind: move kind })
+    }
+    let vlist = wb.validation_list_items(sh, CellCoord.new(20u32, 0u32))
+    assert vlist.len() == 5u64
+    assert wb.validate_input(sh, CellCoord.new(20u32, 0u32), "Ankara") is .None
+    assert wb.validate_input(sh, CellCoord.new(20u32, 0u32), "Mars") is .Some(_)
+
+    assert wb.toggle_sheet_protection(sh)
+    assert wb.is_cell_protected(sh, CellCoord.new(0u32, 0u32))
+    assert wb.toggle_range_unlocked(sh, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(0u32, 0u32) })
+    assert !wb.is_cell_protected(sh, CellCoord.new(0u32, 0u32))
+
+    wb.group_rows(0u64, 2u32, 4u32)
+    assert !wb.is_row_hidden(0u64, 3u32)
+    assert wb.toggle_row_group_at(0u64, 3u32) == .Some(true)
+    assert wb.is_row_hidden(0u64, 3u32)
+    assert wb.toggle_row_group_at(0u64, 3u32) == .Some(false)
+    assert !wb.is_row_hidden(0u64, 3u32)
+
+    let piv_sh = wb.create_pivot_sheet(PivotSpec {
+        src_sheet: 0u64,
+        src_range: CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(5u32, 5u32) },
+        row_col: 5u32,
+        col_col: .None,
+        val_col: 4u32,
+        agg: .Sum,
+        target_name: "Özet Tablo",
+    })
+    assert wb.refresh_last_pivot() == .Some(piv_sh)
+}
