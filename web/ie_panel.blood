@@ -285,6 +285,7 @@ pub fn draw_ie_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                             lcl: spc.lcl,
                             lsl: spc.lsl,
                             usl: spc.usl,
+                            has_spec: spc.has_spec,
                             cp: spc.cp,
                             cpk: spc.cpk,
                             oob_count: spc.oob_count,

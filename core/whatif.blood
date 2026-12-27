@@ -389,9 +389,9 @@ pub fn Workbook.run_monte_carlo(
     rep.trials = n.to_u32()
     rep.min_v = samples[0u64]
     rep.max_v = samples[n - 1u64]
-    rep.p10 = samples[(n * 10u64) / 100u64]
-    rep.p50 = samples[n / 2u64]
-    rep.p90 = samples[(n * 90u64) / 100u64]
+    rep.p10 = quantile_inc(samples.view_of(), 0.10)
+    rep.p50 = quantile_inc(samples.view_of(), 0.50)
+    rep.p90 = quantile_inc(samples.view_of(), 0.90)
     rep.mean_v = sum_v / n.to_f64()
     rep.prob_above_base = (above_cnt.to_f64() * 100.0) / n.to_f64()
 

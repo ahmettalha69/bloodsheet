@@ -85,7 +85,21 @@ pub fn reg_inc_beta(a: f64, b: f64, x: f64) -> f64 {
     }
 }
 
-/// Regularized lower incomplete gamma function `P(a, x)`.
+/// Shared R-7 linear interpolation quantile (`p` in `[0, 1]`) over a pre-sorted non-empty slice.
+/// Matches Excel `PERCENTILE.INC` / `QUARTILE.INC` identically across formulas, Column Profile, BoxPlot & Monte Carlo.
+pub fn quantile_inc(sorted: [f64], p: f64) -> f64 {
+    let n = sorted.len()
+    if n == 0u64 { return 0.0 }
+    if n == 1u64 { return sorted[0u64] }
+    let pc = if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
+    let pos = pc * (n - 1u64).to_f64()
+    let lo = std.f64.floor(pos).to_u64()
+    let hi = std.f64.ceil(pos).to_u64()
+    let frac = pos - lo.to_f64()
+    sorted[lo] + frac * (sorted[hi] - sorted[lo])
+}
+
+/// Regularized lower incomplete gamma function `P(a, x)` (1000-iter safe for large `df`).
 pub fn reg_inc_gamma_p(a: f64, x: f64) -> f64 {
     if x <= 0.0 || a <= 0.0 { return 0.0 }
     let gln = math_ln_gamma(a)
@@ -94,23 +108,40 @@ pub fn reg_inc_gamma_p(a: f64, x: f64) -> f64 {
         let sum = 1.0 / a
         let del = sum
         let n: u32 = 1u32
-        while n <= 200u32 {
+        while n <= 1000u32 {
             ap += 1.0
             del = del * x / ap
             sum += del
-            if std.f64.abs(del) < std.f64.abs(sum) * 3e-10 { break }
+            if std.f64.abs(del) < std.f64.abs(sum) * 3e-12 { break }
             n += 1u32
         }
         let r = sum * std.f64.exp(-x + a * std.f64.ln(x) - gln)
         if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
     } else {
-        let fpmin = 1e-30
+        let q = reg_inc_gamma_q(a, x)
+        let p = 1.0 - q
+        if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
+    }
+}
+
+/// Regularized upper incomplete gamma function `Q(a, x) = 1 - P(a, x)` computed directly via continued fraction
+/// for `x >= a + 1` to eliminate catastrophic `1 - p` cancellation in right-tail Chi-Square and Poisson CDFs.
+pub fn reg_inc_gamma_q(a: f64, x: f64) -> f64 {
+    if a <= 0.0 { return 0.0 }
+    if x <= 0.0 { return 1.0 }
+    if x < a + 1.0 {
+        let p = reg_inc_gamma_p(a, x)
+        let q = 1.0 - p
+        if q < 0.0 { 0.0 } else if q > 1.0 { 1.0 } else { q }
+    } else {
+        let gln = math_ln_gamma(a)
+        let fpmin = 1e-300
         let b = x + 1.0 - a
         let c = 1.0 / fpmin
         let d = 1.0 / b
         let h = d
         let i: u32 = 1u32
-        while i <= 200u32 {
+        while i <= 1000u32 {
             let fi = i.to_f64()
             let an = -fi * (fi - a)
             b += 2.0
@@ -121,12 +152,11 @@ pub fn reg_inc_gamma_p(a: f64, x: f64) -> f64 {
             d = 1.0 / d
             let del = d * c
             h = h * del
-            if std.f64.abs(del - 1.0) < 3e-10 { break }
+            if std.f64.abs(del - 1.0) < 3e-12 { break }
             i += 1u32
         }
         let q = std.f64.exp(-x + a * std.f64.ln(x) - gln) * h
-        let p = 1.0 - q
-        if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
+        if q < 0.0 { 0.0 } else if q > 1.0 { 1.0 } else { q }
     }
 }
 
@@ -151,16 +181,20 @@ pub fn t_dist_2t(x: f64, df: f64) -> Option<f64> {
 pub fn t_inv(p: f64, df: f64) -> Option<f64> {
     if p <= 0.0 || p >= 1.0 || df < 1.0 || !std.f64.is_finite(p) { return .None }
     if std.f64.abs(p - 0.5) < 1e-12 { return .Some(0.0) }
-    // Bracket and bisect on monotone CDF
+    // Closed-form exact Cauchy quantile for df == 1
+    if std.f64.abs(df - 1.0) < 1e-12 {
+        return .Some(std.f64.tan(std.f64.PI * (p - 0.5)))
+    }
+    // Dynamic exponential bracketing + bisection on monotone CDF
     let lo: f64 = -1.0
     let hi: f64 = 1.0
-    while t_dist_cdf(lo, df) > p && lo > -1e6 { lo *= 2.0 }
-    while t_dist_cdf(hi, df) < p && hi < 1e6 { hi *= 2.0 }
+    while t_dist_cdf(lo, df) > p && lo > -1e15 { lo *= 2.0 }
+    while t_dist_cdf(hi, df) < p && hi < 1e15 { hi *= 2.0 }
     let it: u32 = 0u32
-    while it < 90u32 {
+    while it < 110u32 {
         let mid = 0.5 * (lo + hi)
         if t_dist_cdf(mid, df) < p { lo = mid } else { hi = mid }
-        if hi - lo < 1e-11 { break }
+        if hi - lo < 1e-11 * (1.0 + std.f64.abs(mid)) { break }
         it += 1u32
     }
     .Some(0.5 * (lo + hi))
@@ -212,14 +246,17 @@ pub fn poisson_pmf(k: u64, lam: f64) -> f64 {
     std.f64.exp(kf * std.f64.ln(lam) - lam - math_ln_gamma(kf + 1.0))
 }
 
+pub fn chisq_dist_rt(x: f64, df: f64) -> f64 {
+    if df < 1.0 { return 0.0 }
+    if x <= 0.0 { return 1.0 }
+    reg_inc_gamma_q(0.5 * df, 0.5 * x)
+}
+
 pub fn poisson_cdf(k: u64, lam: f64) -> f64 {
-    let sum: f64 = 0.0
-    let i: u64 = 0u64
-    while i <= k && i <= 10000u64 {
-        sum += poisson_pmf(i, lam)
-        i += 1u64
-    }
-    if sum > 1.0 { 1.0 } else { sum }
+    if lam < 0.0 { return 0.0 }
+    if lam == 0.0 { return 1.0 }
+    // Exact O(1) identity: P(X <= k) = Q(k + 1, lambda) — zero 10,000 truncation error!
+    reg_inc_gamma_q(k.to_f64() + 1.0, lam)
 }
 
 // --- 2. Irregular Cash-Flow Finance (XNPV & XIRR) ---
@@ -271,11 +308,16 @@ pub fn compute_xirr(cfs: [f64], dates: [f64], guess: f64) -> Option<f64> {
         r = nr
         it += 1u32
     }
-    // Fallback bisection on [-0.95, 5.0]
+    // Fallback bisection with dynamic upper bracket expansion (handles >500% IRR too!)
     let lo = -0.95
     let hi = 5.0
     let .Some(flo) = compute_xnpv(lo, cfs, dates) else { return .None }
     let .Some(fhi) = compute_xnpv(hi, cfs, dates) else { return .None }
+    while ((flo > 0.0 && fhi > 0.0) || (flo < 0.0 && fhi < 0.0)) && hi < 1000.0 {
+        hi *= 2.0
+        let .Some(nfh) = compute_xnpv(hi, cfs, dates) else { break }
+        fhi = nfh
+    }
     if (flo > 0.0 && fhi > 0.0) || (flo < 0.0 && fhi < 0.0) { return .None }
     let bi: u32 = 0u32
     while bi < 90u32 {
@@ -299,11 +341,19 @@ pub fn parse_complex_val(v: CellValue) -> Option<(f64, f64)> {
         .Number { v: x } => return .Some((x, 0.0)),
         .Empty => return .Some((0.0, 0.0)),
         .Text { s } => {
-            let t = s.trim()
+            // Strip internal spaces so "3 + 4i" and "3 + 4I" parse cleanly
+            let sb = std.bytes.Bytes.with_capacity(s.len())
+            let si: u64 = 0u64
+            while si < s.len() {
+                let b = s.byte(si)
+                if b != 32u8 && b != 9u8 { sb.push_byte(b) }
+                si += 1u64
+            }
+            let t = sb.to_str() ?? ""
             if t.is_empty() { return .Some((0.0, 0.0)) }
             let n = t.len()
             let last = t.byte(n - 1u64)
-            let has_i = last == 105u8 || last == 106u8 // 'i' or 'j'
+            let has_i = last == 105u8 || last == 106u8 || last == 73u8 || last == 74u8 // 'i'/'j'/'I'/'J'
             if !has_i {
                 let .Some(re) = parse_f64_strict(t) else { return .None }
                 return .Some((re, 0.0))
@@ -401,45 +451,101 @@ priv fn cell_val_to_literal_node(v: CellValue) -> ExprNode {
     }
 }
 
-priv fn subst_named_in_ast(ast: FormulaAst, target_upper: str, val: CellValue) -> FormulaAst {
-    let nodes: Vec<ExprNode> = []
-    for n in ast.nodes {
-        match n {
-            .Named { name } => {
-                if ascii_upper(name) == target_upper {
-                    nodes.push(cell_val_to_literal_node(val))
-                } else {
-                    nodes.push(.Named { name: name.clone() })
+priv fn mark_subtree_protected(ast: FormulaAst, node_id: u32, mut protected: Vec<bool>, depth: u32) {
+    let idx = node_id.to_u64()
+    if idx >= ast.nodes.len() || idx >= protected.len() || depth > 64u32 { return }
+    protected[idx] = true
+    match ast.nodes[idx] {
+        .Unary { rhs, .. } => mark_subtree_protected(ast, rhs, mut protected, depth + 1u32),
+        .Binary { lhs, rhs, .. } => {
+            mark_subtree_protected(ast, lhs, mut protected, depth + 1u32)
+            mark_subtree_protected(ast, rhs, mut protected, depth + 1u32)
+        }
+        .Call { args, .. } => {
+            for a in args { mark_subtree_protected(ast, a, mut protected, depth + 1u32) }
+        }
+        _ => (),
+    }
+}
+
+priv fn subst_named_in_ast(ast: FormulaAst, outer_first_arg: u32, target_upper: str, val: CellValue) -> FormulaAst {
+    // Protect nested LET parameter-name slots AND lexically shadowed subtrees (skipping the currently-evaluating outer LET)!
+    let protected: Vec<bool> = []
+    let pi: u64 = 0u64
+    while pi < ast.nodes.len() { protected.push(false); pi += 1u64 }
+    let ni: u64 = 0u64
+    while ni < ast.nodes.len() {
+        if ast.nodes[ni] is .Call { name, args } {
+            if normalize_fn_name(name) == "LET" && args.len() >= 3u64 && args[0u64] != outer_first_arg {
+                let shadowed_from: Option<u64> = .None
+                let ai: u64 = 0u64
+                while ai + 1u64 < args.len() {
+                    let slot = args[ai].to_u64()
+                    if slot < protected.len() { protected[slot] = true }
+                    if slot < ast.nodes.len() {
+                        if ast.nodes[slot] is .Named { name: bname } {
+                            if ascii_upper(bname) == target_upper && shadowed_from is .None {
+                                shadowed_from = .Some(ai)
+                            }
+                        }
+                    }
+                    ai += 2u64
+                }
+                if shadowed_from is .Some(s_idx) {
+                    let bi = s_idx + 2u64
+                    while bi < args.len() {
+                        mark_subtree_protected(ast, args[bi], mut protected, 0u32)
+                        bi += 1u64
+                    }
                 }
             }
-            _ => nodes.push(clone_expr_node(n)),
         }
+        ni += 1u64
+    }
+    let nodes: Vec<ExprNode> = []
+    let idx: u64 = 0u64
+    while idx < ast.nodes.len() {
+        let n = ast.nodes[idx]
+        if !protected[idx] {
+            match n {
+                .Named { name } => {
+                    if ascii_upper(name) == target_upper {
+                        nodes.push(cell_val_to_literal_node(val))
+                    } else {
+                        nodes.push(.Named { name: name.clone() })
+                    }
+                }
+                _ => nodes.push(clone_expr_node(n)),
+            }
+        } else {
+            nodes.push(clone_expr_node(n))
+        }
+        idx += 1u64
     }
     FormulaAst { nodes: move nodes, root: ast.root }
 }
 
-/// Evaluates Excel 365 `=LET(name1, val1, [name2, val2, ...], calculation)`.
+/// Evaluates Excel 365 `=LET(name1, val1, [name2, val2, ...], calculation)` with proper nested shadowing.
 pub fn eval_let_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> CellValue {
     let n = args.len()
     if n < 3u64 || (n & 1u64) == 0u64 {
         return .Error { e: .Value }
     }
-    // Clone base AST once
     let init_nodes: Vec<ExprNode> = []
     for nd in ast.nodes { init_nodes.push(clone_expr_node(nd)) }
     let cur = FormulaAst { nodes: move init_nodes, root: ast.root }
+    let outer_tag = args[0u64]
 
     let i: u64 = 0u64
     while i + 1u64 < n {
         let name_id = args[i].to_u64()
         if name_id >= ast.nodes.len() { return .Error { e: .Value } }
-        // Read variable name from original AST so shadowed outer names stay clean
         let var_name = match ast.nodes[name_id] {
             .Named { name } => ascii_upper(name),
             _ => return .Error { e: .Value },
         }
         let val = eval_node(wb, sheet_idx, eval_coord, cur, args[i + 1u64], depth + 1u32)
-        cur = subst_named_in_ast(cur, var_name, val)
+        cur = subst_named_in_ast(cur, outer_tag, var_name, val)
         i += 2u64
     }
     eval_node(wb, sheet_idx, eval_coord, cur, args[n - 1u64], depth + 1u32)

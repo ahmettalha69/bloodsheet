@@ -86,21 +86,141 @@ pub struct MatrixReport {
     pub det: f64 = 0.0
     pub trace: f64 = 0.0
     pub rank: u64 = 0u64
+    pub cond_est: f64 = 0.0
     pub a_mat: Vec<Vec<f64>> = []
     pub inv_mat: Vec<Vec<f64>> = []
     pub transpose_mat: Vec<Vec<f64>> = []
     pub eigenvalues: Vec<f64> = []
+    pub eigen_re: Vec<f64> = []
+    pub eigen_im: Vec<f64> = []
     pub solved_x: Vec<f64> = []
     pub residual: f64 = 0.0
     pub source_desc: str = ""
 }
 
-/// Solves a square `n×n` linear system `A·x = b` via Gaussian elimination with partial pivoting.
+/// Computes infinity-norm `max_i sum_j |a_ij|` for scale-invariant pivot & rank thresholds.
+pub fn matrix_inf_norm(a: [Vec<f64>]) -> f64 {
+    let best: f64 = 0.0
+    for row in a {
+        let s: f64 = 0.0
+        for v in row { s += std.f64.abs(v) }
+        if s > best { best = s }
+    }
+    best
+}
+
+/// Solves an overdetermined or square linear least-squares problem `min ||A*x - b||_2`
+/// via Householder QR factorization (numerically stable even when `A^T A` is ill-conditioned).
+pub fn solve_qr_least_squares(a_in: [Vec<f64>], b_in: [f64]) -> Option<Vec<f64>> {
+    let m = a_in.len()
+    if m == 0u64 || b_in.len() != m { return .None }
+    let n = a_in[0u64].len()
+    if n == 0u64 || n > m { return .None }
+
+    let r_mat: Vec<Vec<f64>> = []
+    let qty: Vec<f64> = []
+    let i: u64 = 0u64
+    while i < m {
+        if a_in[i].len() != n { return .None }
+        let row: Vec<f64> = []
+        let j: u64 = 0u64
+        while j < n { row.push(a_in[i][j]); j += 1u64 }
+        r_mat.push(move row)
+        qty.push(b_in[i])
+        i += 1u64
+    }
+
+    let norm_a = matrix_inf_norm(r_mat.view_of())
+    if norm_a == 0.0 { return .None }
+
+    let k: u64 = 0u64
+    while k < n {
+        let norm_sq: f64 = 0.0
+        let ri = k
+        while ri < m {
+            let v = r_mat[ri][k]
+            norm_sq += v * v
+            ri += 1u64
+        }
+        let col_norm = std.f64.sqrt(norm_sq)
+        if col_norm <= norm_a * 1e-14 { return .None }
+        let sign: f64 = if r_mat[k][k] >= 0.0 { 1.0 } else { -1.0 }
+        let u0 = r_mat[k][k] + sign * col_norm
+        let v_vec: Vec<f64> = []
+        v_vec.push(1.0)
+        let v_sq: f64 = 1.0
+        let ri2 = k + 1u64
+        while ri2 < m {
+            let vi = r_mat[ri2][k] / u0
+            v_vec.push(vi)
+            v_sq += vi * vi
+            ri2 += 1u64
+        }
+        let beta = 2.0 / v_sq
+
+        // Apply Householder reflection to R[k..m, k..n]
+        let cj = k
+        while cj < n {
+            let dot: f64 = 0.0
+            let ri3 = k
+            while ri3 < m {
+                dot += v_vec[ri3 - k] * r_mat[ri3][cj]
+                ri3 += 1u64
+            }
+            let scale = beta * dot
+            let ri4 = k
+            while ri4 < m {
+                r_mat[ri4][cj] = r_mat[ri4][cj] - scale * v_vec[ri4 - k]
+                ri4 += 1u64
+            }
+            cj += 1u64
+        }
+
+        // Apply Householder reflection to rhs vector qty[k..m]
+        let dot_b: f64 = 0.0
+        let rib = k
+        while rib < m {
+            dot_b += v_vec[rib - k] * qty[rib]
+            rib += 1u64
+        }
+        let scale_b = beta * dot_b
+        let rib2 = k
+        while rib2 < m {
+            qty[rib2] = qty[rib2] - scale_b * v_vec[rib2 - k]
+            rib2 += 1u64
+        }
+        k += 1u64
+    }
+
+    // Back-substitution on upper-triangular R[0..n, 0..n]
+    let x: Vec<f64> = []
+    let xi: u64 = 0u64
+    while xi < n { x.push(0.0); xi += 1u64 }
+    let bi = n
+    while bi > 0u64 {
+        bi -= 1u64
+        let s = qty[bi]
+        let bj = bi + 1u64
+        while bj < n {
+            s -= r_mat[bi][bj] * x[bj]
+            bj += 1u64
+        }
+        let diag = r_mat[bi][bi]
+        if std.f64.abs(diag) <= norm_a * 1e-14 { return .None }
+        x[bi] = s / diag
+    }
+    .Some(move x)
+}
+
+/// Solves a square `n×n` linear system `A·x = b` via scale-invariant partial-pivoting elimination.
 pub fn solve_linear_system(a_in: [Vec<f64>], b_in: [f64]) -> Option<Vec<f64>> {
     let n = a_in.len()
     if n == 0u64 || b_in.len() != n {
         return .None
     }
+    let norm = matrix_inf_norm(a_in)
+    if norm == 0.0 { return .None }
+    let tol = norm * 1e-13
     let m: Vec<Vec<f64>> = []
     let r: u64 = 0u64
     while r < n {
@@ -115,7 +235,6 @@ pub fn solve_linear_system(a_in: [Vec<f64>], b_in: [f64]) -> Option<Vec<f64>> {
 
     let col: u64 = 0u64
     while col < n {
-        // Partial pivot
         let piv_r = col
         let best = std.f64.abs(m[col][col])
         let r2 = col + 1u64
@@ -124,7 +243,7 @@ pub fn solve_linear_system(a_in: [Vec<f64>], b_in: [f64]) -> Option<Vec<f64>> {
             if av > best { best = av; piv_r = r2 }
             r2 += 1u64
         }
-        if best < 1e-12 {
+        if best <= tol {
             return .None
         }
         if piv_r != col {
@@ -143,7 +262,7 @@ pub fn solve_linear_system(a_in: [Vec<f64>], b_in: [f64]) -> Option<Vec<f64>> {
         while r3 < n {
             if r3 != col {
                 let f = m[r3][col]
-                if std.f64.abs(f) > 1e-15 {
+                if f != 0.0 {
                     let c4 = col
                     while c4 <= n {
                         m[r3][c4] = m[r3][c4] - f * m[col][c4]
@@ -162,10 +281,13 @@ pub fn solve_linear_system(a_in: [Vec<f64>], b_in: [f64]) -> Option<Vec<f64>> {
     .Some(move x)
 }
 
-/// Computes determinant of a square `n×n` matrix via partial-pivoting LU elimination.
+/// Computes determinant of a square `n×n` matrix via scale-invariant partial-pivoting LU elimination.
 pub fn matrix_determinant(a_in: [Vec<f64>]) -> Option<f64> {
     let n = a_in.len()
     if n == 0u64 { return .None }
+    let norm = matrix_inf_norm(a_in)
+    if norm == 0.0 { return .Some(0.0) }
+    let tol = norm * 1e-13
     let m: Vec<Vec<f64>> = []
     let r: u64 = 0u64
     while r < n {
@@ -187,7 +309,7 @@ pub fn matrix_determinant(a_in: [Vec<f64>]) -> Option<f64> {
             if av > best { best = av; piv = r2 }
             r2 += 1u64
         }
-        if best < 1e-12 { return .Some(0.0) }
+        if best <= tol { return .Some(0.0) }
         if piv != col {
             det = -det
             let c2 = col
@@ -215,10 +337,13 @@ pub fn matrix_determinant(a_in: [Vec<f64>]) -> Option<f64> {
     .Some(det)
 }
 
-/// Computes inverse `A^-1` of a square `n×n` matrix via Gauss-Jordan elimination with partial pivoting.
+/// Computes inverse `A^-1` of a square `n×n` matrix via scale-invariant Gauss-Jordan elimination.
 pub fn matrix_inverse(a_in: [Vec<f64>]) -> Option<Vec<Vec<f64>>> {
     let n = a_in.len()
     if n == 0u64 { return .None }
+    let norm = matrix_inf_norm(a_in)
+    if norm == 0.0 { return .None }
+    let tol = norm * 1e-13
     let aug: Vec<Vec<f64>> = []
     let r: u64 = 0u64
     while r < n {
@@ -242,7 +367,7 @@ pub fn matrix_inverse(a_in: [Vec<f64>]) -> Option<Vec<Vec<f64>>> {
             if av > best { best = av; piv = r2 }
             r2 += 1u64
         }
-        if best < 1e-12 { return .None }
+        if best <= tol { return .None }
         if piv != col {
             let c3: u64 = 0u64
             while c3 < cols {
@@ -259,7 +384,7 @@ pub fn matrix_inverse(a_in: [Vec<f64>]) -> Option<Vec<Vec<f64>>> {
         while r3 < n {
             if r3 != col {
                 let f = aug[r3][col]
-                if std.f64.abs(f) > 1e-15 {
+                if f != 0.0 {
                     let c5: u64 = 0u64
                     while c5 < cols {
                         aug[r3][c5] = aug[r3][c5] - f * aug[col][c5]
@@ -278,7 +403,8 @@ pub fn matrix_inverse(a_in: [Vec<f64>]) -> Option<Vec<Vec<f64>>> {
         let ci: u64 = 0u64
         while ci < n {
             let v = aug[ri][n + ci]
-            row.push(if std.f64.abs(v) < 1e-12 { 0.0 } else { v })
+            if !std.f64.is_finite(v) { return .None }
+            row.push(v)
             ci += 1u64
         }
         inv.push(move row)
@@ -318,12 +444,16 @@ pub fn matrix_multiply(a: [Vec<f64>], b: [Vec<f64>]) -> Option<Vec<Vec<f64>>> {
     .Some(move out)
 }
 
-/// Estimates matrix rank via Gaussian row reduction.
+/// Estimates matrix rank via scale-invariant Gaussian row reduction (`tol = max(m,n) * ||A||_inf * 1e-12`).
 pub fn matrix_rank(a_in: [Vec<f64>]) -> u64 {
     let m = a_in.len()
     if m == 0u64 { return 0u64 }
     let n = a_in[0u64].len()
     if n == 0u64 { return 0u64 }
+    let norm = matrix_inf_norm(a_in)
+    if norm == 0.0 { return 0u64 }
+    let max_dim = if m > n { m } else { n }
+    let tol = norm * max_dim.to_f64() * 1e-12
     let mat: Vec<Vec<f64>> = []
     let r: u64 = 0u64
     while r < m {
@@ -344,7 +474,7 @@ pub fn matrix_rank(a_in: [Vec<f64>]) -> u64 {
             if av > best { best = av; piv = r2 }
             r2 += 1u64
         }
-        if best > 1e-10 {
+        if best > tol {
             if piv != rank {
                 let c2 = col
                 while c2 < n {
@@ -369,78 +499,164 @@ pub fn matrix_rank(a_in: [Vec<f64>]) -> u64 {
     rank
 }
 
-/// Computes real eigenvalues of a square `n×n` matrix (`n <= 10`) using Modified Gram-Schmidt QR iteration.
-pub fn matrix_eigenvalues_qr(a_in: [Vec<f64>]) -> Vec<f64> {
+/// Computes real and complex conjugate eigenvalues `(re, im)` of a square `n×n` matrix (`n <= 10`)
+/// via Wilkinson-shifted QR iteration + Real Schur 2×2 block extraction.
+pub fn matrix_eigenvalues_schur(a_in: [Vec<f64>]) -> (Vec<f64>, Vec<f64>) {
     let n = a_in.len()
-    let out: Vec<f64> = []
-    if n == 0u64 || n > 10u64 { return out }
+    let re_out: Vec<f64> = []
+    let im_out: Vec<f64> = []
+    if n == 0u64 || n > 10u64 { return (move re_out, move im_out) }
     let ak: Vec<Vec<f64>> = []
     let r: u64 = 0u64
     while r < n {
-        if a_in[r].len() != n { return out }
+        if a_in[r].len() != n { return (move re_out, move im_out) }
         let row: Vec<f64> = []
         let c: u64 = 0u64
         while c < n { row.push(a_in[r][c]); c += 1u64 }
         ak.push(move row)
         r += 1u64
     }
+    let norm = matrix_inf_norm(ak.view_of())
+    if norm == 0.0 {
+        let z: u64 = 0u64
+        while z < n { re_out.push(0.0); im_out.push(0.0); z += 1u64 }
+        return (move re_out, move im_out)
+    }
 
-    let iter: u32 = 0u32
-    while iter < 50u32 {
-        // Modified Gram-Schmidt: A = Q * R
+    // Wilkinson-shifted QR with deflation on active size `m`
+    let m = n
+    let total_it: u32 = 0u32
+    while m > 1u64 && total_it < 160u32 {
+        // Check deflation of bottom 1x1 or 2x2 block
+        if std.f64.abs(ak[m - 1u64][m - 2u64]) <= norm * 1e-11 {
+            m -= 1u64
+            continue
+        }
+        // Compute Wilkinson shift from bottom-right 2x2 block
+        let a11 = ak[m - 2u64][m - 2u64]
+        let a12 = ak[m - 2u64][m - 1u64]
+        let a21 = ak[m - 1u64][m - 2u64]
+        let a22 = ak[m - 1u64][m - 1u64]
+        let tr = a11 + a22
+        let det = a11 * a22 - a12 * a21
+        let disc = tr * tr - 4.0 * det
+        let mu: f64 = if disc >= 0.0 {
+            let s = std.f64.sqrt(disc)
+            let e1 = 0.5 * (tr + s)
+            let e2 = 0.5 * (tr - s)
+            if std.f64.abs(e1 - a22) < std.f64.abs(e2 - a22) { e1 } else { e2 }
+        } else {
+            // Break symmetry periodically for equal-modulus / permutation blocks; otherwise preserve 2x2 complex block
+            if (total_it % 15u32) == 14u32 { a22 + 0.073 * norm } else { a22 }
+        }
+        // If 2x2 complex block is already isolated (m == 2 or subdiagonal above is ~0), stop deflating it
+        if disc < -norm * norm * 1e-12 {
+            if m == 2u64 || std.f64.abs(ak[m - 2u64][m - 3u64]) <= norm * 1e-10 {
+                m -= 2u64
+                continue
+            }
+        }
+
+        // Shift A_m = A_m - mu*I
+        let d0: u64 = 0u64
+        while d0 < m { ak[d0][d0] = ak[d0][d0] - mu; d0 += 1u64 }
+
+        // Modified Gram-Schmidt QR on m×m leading block
         let q: Vec<Vec<f64>> = []
         let rm: Vec<Vec<f64>> = []
         let i: u64 = 0u64
-        while i < n {
+        while i < m {
             let qr: Vec<f64> = []
             let rr: Vec<f64> = []
             let j: u64 = 0u64
-            while j < n { qr.push(0.0); rr.push(0.0); j += 1u64 }
+            while j < m { qr.push(0.0); rr.push(0.0); j += 1u64 }
             q.push(move qr)
             rm.push(move rr)
             i += 1u64
         }
         let j: u64 = 0u64
-        while j < n {
+        while j < m {
             let v: Vec<f64> = []
             let ri: u64 = 0u64
-            while ri < n { v.push(ak[ri][j]); ri += 1u64 }
+            while ri < m { v.push(ak[ri][j]); ri += 1u64 }
             let k: u64 = 0u64
             while k < j {
                 let dot: f64 = 0.0
                 let ri2: u64 = 0u64
-                while ri2 < n { dot += q[ri2][k] * v[ri2]; ri2 += 1u64 }
+                while ri2 < m { dot += q[ri2][k] * v[ri2]; ri2 += 1u64 }
                 rm[k][j] = dot
                 let ri3: u64 = 0u64
-                while ri3 < n { v[ri3] = v[ri3] - dot * q[ri3][k]; ri3 += 1u64 }
+                while ri3 < m { v[ri3] = v[ri3] - dot * q[ri3][k]; ri3 += 1u64 }
                 k += 1u64
             }
             let nrm_sq: f64 = 0.0
             for x in v { nrm_sq += x * x }
             let nrm = std.f64.sqrt(nrm_sq)
             rm[j][j] = nrm
-            if nrm > 1e-12 {
+            if nrm > norm * 1e-14 {
                 let ri4: u64 = 0u64
-                while ri4 < n { q[ri4][j] = v[ri4] / nrm; ri4 += 1u64 }
+                while ri4 < m { q[ri4][j] = v[ri4] / nrm; ri4 += 1u64 }
             }
             j += 1u64
         }
-        // Next Ak = R * Q
-        if matrix_multiply(rm.view_of(), q.view_of()) is .Some(next_a) {
-            ak = move next_a
+        // Recombine A_m = R * Q + mu*I
+        if matrix_multiply(rm.view_of(), q.view_of()) is .Some(rq) {
+            let r1: u64 = 0u64
+            while r1 < m {
+                let c1: u64 = 0u64
+                while c1 < m {
+                    ak[r1][c1] = rq[r1][c1] + (if r1 == c1 { mu } else { 0.0 })
+                    c1 += 1u64
+                }
+                r1 += 1u64
+            }
         } else {
             break
         }
-        iter += 1u32
+        total_it += 1u32
     }
 
-    let d: u64 = 0u64
-    while d < n {
-        let ev = ak[d][d]
-        out.push(if std.f64.abs(ev) < 1e-10 { 0.0 } else { ev })
-        d += 1u64
+    // Extract eigenvalues from Real Schur quasi-upper-triangular blocks (1x1 real or 2x2 real/complex)
+    let idx: u64 = 0u64
+    while idx < n {
+        if idx + 1u64 < n && std.f64.abs(ak[idx + 1u64][idx]) > norm * 1e-6 {
+            let a = ak[idx][idx]
+            let b = ak[idx][idx + 1u64]
+            let c = ak[idx + 1u64][idx]
+            let d = ak[idx + 1u64][idx + 1u64]
+            let tr = a + d
+            let det = a * d - b * c
+            let disc = tr * tr - 4.0 * det
+            if disc >= 0.0 {
+                let s = std.f64.sqrt(disc)
+                let e1 = 0.5 * (tr + s)
+                let e2 = 0.5 * (tr - s)
+                re_out.push(if std.f64.abs(e1) < norm * 1e-11 { 0.0 } else { e1 })
+                im_out.push(0.0)
+                re_out.push(if std.f64.abs(e2) < norm * 1e-11 { 0.0 } else { e2 })
+                im_out.push(0.0)
+            } else {
+                let re_p = 0.5 * tr
+                let im_p = 0.5 * std.f64.sqrt(-disc)
+                let clean_re = if std.f64.abs(re_p) < norm * 1e-11 { 0.0 } else { re_p }
+                re_out.push(clean_re); im_out.push(im_p)
+                re_out.push(clean_re); im_out.push(-im_p)
+            }
+            idx += 2u64
+        } else {
+            let ev = ak[idx][idx]
+            re_out.push(if std.f64.abs(ev) < norm * 1e-11 { 0.0 } else { ev })
+            im_out.push(0.0)
+            idx += 1u64
+        }
     }
-    out
+    (move re_out, move im_out)
+}
+
+/// Returns real parts of eigenvalues (legacy wrapper over `matrix_eigenvalues_schur`).
+pub fn matrix_eigenvalues_qr(a_in: [Vec<f64>]) -> Vec<f64> {
+    let (re_v, _im_v) = matrix_eigenvalues_schur(a_in)
+    re_v
 }
 
 /// Reads numeric matrix from `sel` (or falls back to a clean 3×3 invertible demo matrix if selection is single-cell/non-numeric).
@@ -512,13 +728,19 @@ pub fn analyze_matrix(mat: Vec<Vec<f64>>, source_desc: str) -> MatrixReport {
         while i < m { t_sum += mat[i][i]; i += 1u64 }
         rep.trace = t_sum
         if matrix_determinant(mat.view_of()) is .Some(d) {
-            rep.det = if std.f64.abs(d) < 1e-12 { 0.0 } else { d }
+            rep.det = d
         }
         if matrix_inverse(mat.view_of()) is .Some(inv) {
             rep.invertible = true
+            rep.cond_est = matrix_inf_norm(mat.view_of()) * matrix_inf_norm(inv.view_of())
             rep.inv_mat = move inv
         }
-        rep.eigenvalues = matrix_eigenvalues_qr(mat.view_of())
+        let (ere, eim) = matrix_eigenvalues_schur(mat.view_of())
+        let ec: Vec<f64> = []
+        for rv in ere { ec.push(rv) }
+        rep.eigenvalues = move ec
+        rep.eigen_re = move ere
+        rep.eigen_im = move eim
     } else if n == m + 1u64 {
         // Augmented matrix [A | b] -> automatically solve A*x = b!
         let a_only: Vec<Vec<f64>> = []
@@ -657,20 +879,24 @@ priv fn ec_parse_add(mut c: ExprCursor) -> Option<f64> {
 }
 
 priv fn ec_parse_mul(mut c: ExprCursor) -> Option<f64> {
-    let .Some(acc) = ec_parse_pow(mut c) else { return .None }
+    let .Some(acc) = ec_parse_unary(mut c) else { return .None }
     while true {
         ec_skip_ws(mut c)
         if c.pos >= c.src.len() { break }
         let b = c.src.byte(c.pos)
         if b == 42u8 {
             c.pos += 1u64
-            let .Some(rhs) = ec_parse_pow(mut c) else { return .None }
+            let .Some(rhs) = ec_parse_unary(mut c) else { return .None }
             acc *= rhs
         } else if b == 47u8 {
             c.pos += 1u64
-            let .Some(rhs) = ec_parse_pow(mut c) else { return .None }
-            if std.f64.abs(rhs) < 1e-15 { return .None }
+            let .Some(rhs) = ec_parse_unary(mut c) else { return .None }
+            if rhs == 0.0 { return .None }
             acc /= rhs
+        } else if b == 40u8 || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) {
+            // Support implicit multiplication: 2x, 2(x+1), 2sin(x), (x+1)(x-1)
+            let .Some(rhs) = ec_parse_pow(mut c) else { return .None }
+            acc *= rhs
         } else {
             break
         }
@@ -678,19 +904,7 @@ priv fn ec_parse_mul(mut c: ExprCursor) -> Option<f64> {
     .Some(acc)
 }
 
-priv fn ec_parse_pow(mut c: ExprCursor) -> Option<f64> {
-    let .Some(base) = ec_parse_unary(mut c) else { return .None }
-    ec_skip_ws(mut c)
-    if c.pos < c.src.len() && c.src.byte(c.pos) == 94u8 {
-        c.pos += 1u64
-        let .Some(exp) = ec_parse_pow(mut c) else { return .None }
-        let res = std.f64.pow(base, exp)
-        if !std.f64.is_finite(res) { return .None }
-        return .Some(res)
-    }
-    .Some(base)
-}
-
+/// Unary `+` / `-` has LOWER precedence than `^` so `-x^2 == -(x^2)` and `exp(-x^2)` is a true Gaussian!
 priv fn ec_parse_unary(mut c: ExprCursor) -> Option<f64> {
     ec_skip_ws(mut c)
     if c.pos < c.src.len() {
@@ -704,7 +918,21 @@ priv fn ec_parse_unary(mut c: ExprCursor) -> Option<f64> {
             return ec_parse_unary(mut c)
         }
     }
-    ec_parse_atom(mut c)
+    ec_parse_pow(mut c)
+}
+
+/// Right-associative power `^` (`2^3^2 == 512`, `2^-3 == 0.125`, `-x^2 == -(x^2)`).
+priv fn ec_parse_pow(mut c: ExprCursor) -> Option<f64> {
+    let .Some(base) = ec_parse_atom(mut c) else { return .None }
+    ec_skip_ws(mut c)
+    if c.pos < c.src.len() && c.src.byte(c.pos) == 94u8 {
+        c.pos += 1u64
+        let .Some(exp) = ec_parse_unary(mut c) else { return .None }
+        let res = std.f64.pow(base, exp)
+        if !std.f64.is_finite(res) { return .None }
+        return .Some(res)
+    }
+    .Some(base)
 }
 
 priv fn ec_parse_atom(mut c: ExprCursor) -> Option<f64> {
@@ -724,6 +952,19 @@ priv fn ec_parse_atom(mut c: ExprCursor) -> Option<f64> {
         while c.pos < c.src.len() {
             let nb = c.src.byte(c.pos)
             if (nb >= 48u8 && nb <= 57u8) || nb == 46u8 { c.pos += 1u64 } else { break }
+        }
+        // Scientific notation: 1e-3, 2.5E+4 (only when followed by optional +/- and a digit)
+        if c.pos < c.src.len() && (c.src.byte(c.pos) == 101u8 || c.src.byte(c.pos) == 69u8) {
+            let save = c.pos
+            c.pos += 1u64
+            if c.pos < c.src.len() && (c.src.byte(c.pos) == 43u8 || c.src.byte(c.pos) == 45u8) {
+                c.pos += 1u64
+            }
+            let d0 = c.pos
+            while c.pos < c.src.len() && c.src.byte(c.pos) >= 48u8 && c.src.byte(c.pos) <= 57u8 {
+                c.pos += 1u64
+            }
+            if c.pos == d0 { c.pos = save }
         }
         return parse_f64_strict(c.src[st..c.pos])
     }
@@ -751,11 +992,21 @@ priv fn ec_parse_atom(mut c: ExprCursor) -> Option<f64> {
                 else if name == "EXP" { std.f64.exp(arg) }
                 else if name == "LN" { if arg > 0.0 { std.f64.ln(arg) } else { return .None } }
                 else if name == "LOG" || name == "LOG10" { if arg > 0.0 { std.f64.log10(arg) } else { return .None } }
+                else if name == "LOG2" { if arg > 0.0 { std.f64.ln(arg) / std.f64.ln(2.0) } else { return .None } }
                 else if name == "SQRT" { if arg >= 0.0 { std.f64.sqrt(arg) } else { return .None } }
                 else if name == "ABS" { std.f64.abs(arg) }
                 else if name == "ATAN" { std.f64.atan(arg) }
+                else if name == "ASIN" { if arg >= -1.0 && arg <= 1.0 { std.f64.asin(arg) } else { return .None } }
+                else if name == "ACOS" { if arg >= -1.0 && arg <= 1.0 { std.f64.acos(arg) } else { return .None } }
                 else if name == "SINH" { 0.5 * (std.f64.exp(arg) - std.f64.exp(-arg)) }
                 else if name == "COSH" { 0.5 * (std.f64.exp(arg) + std.f64.exp(-arg)) }
+                else if name == "TANH" {
+                    let ep = std.f64.exp(arg)
+                    let em = std.f64.exp(-arg)
+                    (ep - em) / (ep + em)
+                }
+                else if name == "FLOOR" { std.f64.floor(arg) }
+                else if name == "CEIL" { std.f64.ceil(arg) }
                 else { return .None }
             return if std.f64.is_finite(res) { .Some(res) } else { .None }
         }
@@ -790,62 +1041,103 @@ pub struct CalculusReport {
     pub roots: Vec<f64> = []
     pub xs: Vec<f64> = []
     pub ys: Vec<f64> = []
+    pub error_msg: str = ""
     pub valid: bool = false
+}
+
+priv fn push_unique_root(mut roots: Vec<f64>, rt: f64) {
+    let clean = if std.f64.abs(rt) < 1e-9 { 0.0 } else { rt }
+    for ex in roots {
+        if std.f64.abs(ex - clean) < 1e-3 { return }
+    }
+    if roots.len() < 12u64 {
+        roots.push(clean)
+    }
 }
 
 pub fn run_calculus(expr: str, a: f64, b: f64) -> CalculusReport {
     let rep = CalculusReport { expr: expr.trim().clone(), a, b }
-    if !(b > a) || expr.trim().is_empty() { return rep }
-    let n_simpson: u64 = 120u64 // even for exact Composite Simpson 1/3
+    if !(b > a) || expr.trim().is_empty() {
+        rep.error_msg = "Geçerli aralık [a, b] (b > a) ve ifade girin"
+        return rep
+    }
+    let n_simpson: u64 = 240u64 // even fine grid for high-accuracy Composite Simpson 1/3
     let h = (b - a) / n_simpson.to_f64()
 
-    // Composite Simpson 1/3 definite integral + sample curve
+    // Composite Simpson 1/3 definite integral with domain-hole & pole singularity protection
     let simp_sum: f64 = 0.0
-    let ok_pts: u64 = 0u64
+    let missing_pts: u64 = 0u64
+    let pole_hit = false
+    let prev_y: f64 = 0.0
+    let has_prev = false
+    let fine_xs: Vec<f64> = []
+    let fine_ys: Vec<f64> = []
     let i: u64 = 0u64
     while i <= n_simpson {
         let xi = a + h * i.to_f64()
         if eval_math_expr(expr, xi, 0.0) is .Some(yi) {
+            if std.f64.abs(yi) > 1e7 {
+                pole_hit = true
+            }
+            if has_prev && std.f64.abs(yi - prev_y) > 1e5 {
+                pole_hit = true
+            }
+            prev_y = yi
+            has_prev = true
             let w: f64 = if i == 0u64 || i == n_simpson { 1.0 } else if (i & 1u64) == 1u64 { 4.0 } else { 2.0 }
             simp_sum += w * yi
-            ok_pts += 1u64
-            if (i % 2u64) == 0u64 {
+            fine_xs.push(xi)
+            fine_ys.push(yi)
+            if (i % 4u64) == 0u64 {
                 rep.xs.push(xi)
                 rep.ys.push(yi)
             }
+        } else {
+            missing_pts += 1u64
         }
         i += 1u64
     }
-    if ok_pts < 4u64 { return rep }
+    if missing_pts > 0u64 || pole_hit || fine_xs.len() < 5u64 {
+        rep.error_msg = if pole_hit {
+            "Aralıkta kutup / tekillik tespit edildi (ör. 1/x veya tan(x))"
+        } else {
+            "İfade bu aralıkta tanımsız noktalar içeriyor (ör. ln(x) için x > 0 seçin)"
+        }
+        return rep
+    }
     rep.integral = (h / 3.0) * simp_sum
 
-    // Midpoint f(x), f'(x), f''(x) via central finite differences
+    // Adaptive central finite differences for f'(x) and f''(x)
     let mx = (a + b) * 0.5
-    let dh = 1e-5
+    let scale_x = if std.f64.abs(mx) > 1.0 { std.f64.abs(mx) } else { 1.0 }
+    let h1 = 6e-6 * scale_x
+    let h2 = 1e-4 * scale_x
     rep.mid_x = mx
     if eval_math_expr(expr, mx, 0.0) is .Some(f0) {
         rep.mid_fx = f0
-        if eval_math_expr(expr, mx + dh, 0.0) is .Some(fp) && eval_math_expr(expr, mx - dh, 0.0) is .Some(fm) {
-            rep.mid_dfx = (fp - fm) / (2.0 * dh)
-            rep.mid_d2fx = (fp - 2.0 * f0 + fm) / (dh * dh)
+        if eval_math_expr(expr, mx + h1, 0.0) is .Some(fp1) && eval_math_expr(expr, mx - h1, 0.0) is .Some(fm1) {
+            rep.mid_dfx = (fp1 - fm1) / (2.0 * h1)
+        }
+        if eval_math_expr(expr, mx + h2, 0.0) is .Some(fp2) && eval_math_expr(expr, mx - h2, 0.0) is .Some(fm2) {
+            rep.mid_d2fx = (fp2 - 2.0 * f0 + fm2) / (h2 * h2)
         }
     }
 
-    // Multi-root scanner via sign-change bracketing + 40-step bisection refinement
+    // Pole-proof multi-root scanner (sign changes + endpoints + local |f| minima for double roots)
     let k: u64 = 1u64
-    while k < rep.xs.len() && rep.roots.len() < 6u64 {
-        let x0 = rep.xs[k - 1u64]
-        let x1 = rep.xs[k]
-        let y0 = rep.ys[k - 1u64]
-        let y1 = rep.ys[k]
+    while k < fine_xs.len() {
+        let x0 = fine_xs[k - 1u64]
+        let x1 = fine_xs[k]
+        let y0 = fine_ys[k - 1u64]
+        let y1 = fine_ys[k]
         if std.f64.abs(y0) < 1e-8 {
-            rep.roots.push(x0)
+            push_unique_root(mut rep.roots, x0)
         } else if (y0 < 0.0 && y1 > 0.0) || (y0 > 0.0 && y1 < 0.0) {
             let lo = x0
             let hi = x1
             let flo = y0
             let bi: u32 = 0u32
-            while bi < 45u32 {
+            while bi < 50u32 {
                 let mid = (lo + hi) * 0.5
                 let .Some(fmid) = eval_math_expr(expr, mid, 0.0) else { break }
                 if std.f64.abs(fmid) < 1e-10 { lo = mid; hi = mid; break }
@@ -858,9 +1150,43 @@ pub fn run_calculus(expr: str, a: f64, b: f64) -> CalculusReport {
                 bi += 1u32
             }
             let rt = (lo + hi) * 0.5
-            rep.roots.push(if std.f64.abs(rt) < 1e-9 { 0.0 } else { rt })
+            // Reject poles (e.g. 1/(x-0.123) or tan(x)) by verifying |f(rt)| is genuinely near zero!
+            if eval_math_expr(expr, rt, 0.0) is .Some(frt) {
+                if std.f64.abs(frt) < 1e-4 {
+                    push_unique_root(mut rep.roots, rt)
+                }
+            }
+        }
+        // Check local minimum of |f(x)| for tangent / even-multiplicity roots like (x - 0.123)^2
+        if k >= 2u64 {
+            let ym2 = std.f64.abs(fine_ys[k - 2u64])
+            let ym1 = std.f64.abs(fine_ys[k - 1u64])
+            let ym0 = std.f64.abs(y1)
+            if ym1 <= ym2 && ym1 <= ym0 && ym1 < 0.05 {
+                let gla = fine_xs[k - 2u64]
+                let glb = x1
+                let gi: u32 = 0u32
+                while gi < 45u32 {
+                    let m1 = gla + 0.381966 * (glb - gla)
+                    let m2 = glb - 0.381966 * (glb - gla)
+                    let f1 = eval_math_expr(expr, m1, 0.0) ?? 1e30
+                    let f2 = eval_math_expr(expr, m2, 0.0) ?? 1e30
+                    if std.f64.abs(f1) < std.f64.abs(f2) { glb = m2 } else { gla = m1 }
+                    gi += 1u32
+                }
+                let cand = 0.5 * (gla + glb)
+                if eval_math_expr(expr, cand, 0.0) is .Some(fc) {
+                    if std.f64.abs(fc) < 1e-5 {
+                        push_unique_root(mut rep.roots, cand)
+                    }
+                }
+            }
         }
         k += 1u64
+    }
+    // Check right endpoint b
+    if fine_xs.len() > 0u64 && std.f64.abs(fine_ys[fine_ys.len() - 1u64]) < 1e-8 {
+        push_unique_root(mut rep.roots, fine_xs[fine_xs.len() - 1u64])
     }
     rep.valid = true
     rep
@@ -878,8 +1204,7 @@ pub fn Workbook.create_calculus_sheet(mut wb: Workbook, rep: CalculusReport) -> 
     items.push((CellCoord.new(0u32, 0u32), "x"))
     items.push((CellCoord.new(0u32, 1u32), "f(x) = ${rep.expr}"))
     items.push((CellCoord.new(0u32, 2u32), "f'(x)"))
-    items.push((CellCoord.new(0u32, 3u32), "Kümülatif İntegral"))
-    let dh = 1e-5
+    items.push((CellCoord.new(0u32, 3u32), "Kümülatif İntegral (Simpson)"))
     let cum_area: f64 = 0.0
     let i: u64 = 0u64
     while i < rep.xs.len() {
@@ -887,8 +1212,13 @@ pub fn Workbook.create_calculus_sheet(mut wb: Workbook, rep: CalculusReport) -> 
         let x = rep.xs[i]
         let y = rep.ys[i]
         if i > 0u64 {
-            cum_area += 0.5 * (rep.ys[i - 1u64] + y) * (x - rep.xs[i - 1u64])
+            let x0 = rep.xs[i - 1u64]
+            let y0 = rep.ys[i - 1u64]
+            let xm = 0.5 * (x0 + x)
+            let ym = eval_math_expr(rep.expr, xm, 0.0) ?? (0.5 * (y0 + y))
+            cum_area += ((x - x0) / 6.0) * (y0 + 4.0 * ym + y)
         }
+        let dh = 6e-6 * (if std.f64.abs(x) > 1.0 { std.f64.abs(x) } else { 1.0 })
         let df: f64 = if eval_math_expr(rep.expr, x + dh, 0.0) is .Some(fp) && eval_math_expr(rep.expr, x - dh, 0.0) is .Some(fm) {
             (fp - fm) / (2.0 * dh)
         } else {
@@ -934,10 +1264,17 @@ pub struct RegressionReport {
     pub x_header: str = ""
     pub y_header: str = ""
     pub n: u32 = 0u32
+    pub excluded_count: u32 = 0u32
     pub equation: str = ""
     pub r2: f64 = 0.0
+    pub adj_r2: f64 = 0.0
+    pub r2_valid: bool = true
     pub rmse: f64 = 0.0
     pub pearson_r: f64 = 0.0
+    pub durbin_watson: f64 = 0.0
+    pub x_mean: f64 = 0.0
+    pub x_scale: f64 = 1.0
+    pub z_coeffs: Vec<f64> = []
     pub coeffs: Vec<f64> = []
     pub xs: Vec<f64> = []
     pub ys: Vec<f64> = []
@@ -945,7 +1282,7 @@ pub struct RegressionReport {
     pub valid: bool = false
 }
 
-/// Evaluates fitted regression model at `x`.
+/// Evaluates fitted regression model at `x` using raw coefficients.
 pub fn eval_reg_pred(kind: RegModelKind, coeffs: [f64], x: f64) -> f64 {
     if coeffs.len() < 2u64 { return 0.0 }
     match kind {
@@ -957,7 +1294,41 @@ pub fn eval_reg_pred(kind: RegModelKind, coeffs: [f64], x: f64) -> f64 {
     }
 }
 
-/// Fits a least-squares regression model (Linear / Poly2 / Poly3 / Exponential / Logarithmic) to `(x_col, y_col)`.
+/// Evaluates a `RegressionReport` at `x` directly in centered/scaled `z = (x - x_mean) / x_scale` coordinates
+/// for full 15-digit numerical accuracy even on large X domains (e.g. years 2015..2030).
+pub fn eval_reg_centered(kind: RegModelKind, z_coeffs: [f64], x_mean: f64, x_scale: f64, x: f64) -> f64 {
+    if z_coeffs.len() < 2u64 { return 0.0 }
+    let sc = if x_scale > 1e-15 { x_scale } else { 1.0 }
+    match kind {
+        .Logarithmic => {
+            if x <= 0.0 { return 0.0 }
+            let z = (std.f64.ln(x) - x_mean) / sc
+            z_coeffs[0u64] + z_coeffs[1u64] * z
+        }
+        .Exponential => {
+            let z = (x - x_mean) / sc
+            std.f64.exp(z_coeffs[0u64] + z_coeffs[1u64] * z)
+        }
+        .Linear => {
+            let z = (x - x_mean) / sc
+            z_coeffs[0u64] + z_coeffs[1u64] * z
+        }
+        .Poly2 => {
+            let z = (x - x_mean) / sc
+            if z_coeffs.len() >= 3u64 { z_coeffs[0u64] + z_coeffs[1u64] * z + z_coeffs[2u64] * z * z }
+            else { z_coeffs[0u64] + z_coeffs[1u64] * z }
+        }
+        .Poly3 => {
+            let z = (x - x_mean) / sc
+            if z_coeffs.len() >= 4u64 { z_coeffs[0u64] + z_coeffs[1u64] * z + z_coeffs[2u64] * z * z + z_coeffs[3u64] * z * z * z }
+            else if z_coeffs.len() >= 3u64 { z_coeffs[0u64] + z_coeffs[1u64] * z + z_coeffs[2u64] * z * z }
+            else { z_coeffs[0u64] + z_coeffs[1u64] * z }
+        }
+    }
+}
+
+/// Fits a numerically stable centered/scaled Householder-QR regression model (Linear / Poly2 / Poly3 / Exponential / Logarithmic)
+/// to `(x_col, y_col)`, reporting unclamped R², Adjusted R², RMSE, Pearson r, Durbin-Watson, and excluded-row count.
 pub fn Workbook.run_regression(wb: Workbook, sheet_idx: u64, x_col: u32, y_col: u32, kind: RegModelKind) -> RegressionReport {
     let rep = RegressionReport { kind }
     if sheet_idx >= wb.sheets.len() { return rep }
@@ -967,8 +1338,9 @@ pub fn Workbook.run_regression(wb: Workbook, sheet_idx: u64, x_col: u32, y_col: 
     rep.y_header = if yh.is_empty() { col_to_letters(y_col) } else { yh }
     let (mr, mc) = wb.sheet_bounds(sheet_idx)
 
+    let total_raw: u32 = 0u32
     let r: u32 = 1u32
-    while r < mr && rep.xs.len() < 120u64 {
+    while r < mr && rep.xs.len() < 250u64 {
         if wb.is_row_hidden(sheet_idx, r) || is_summary_row(wb, sheet_idx, r, mc) {
             r += 1u32
             continue
@@ -977,8 +1349,16 @@ pub fn Workbook.run_regression(wb: Workbook, sheet_idx: u64, x_col: u32, y_col: 
             && wb.get_value(sheet_idx, CellCoord.new(r, y_col)) is .Number { v: yv }
         {
             if std.f64.is_finite(xv) && std.f64.is_finite(yv) {
-                rep.xs.push(xv)
-                rep.ys.push(yv)
+                total_raw += 1u32
+                let ok_domain = match kind {
+                    .Logarithmic => xv > 0.0,
+                    .Exponential => yv > 0.0,
+                    _ => true,
+                }
+                if ok_domain {
+                    rep.xs.push(xv)
+                    rep.ys.push(yv)
+                }
             }
         }
         r += 1u32
@@ -986,127 +1366,171 @@ pub fn Workbook.run_regression(wb: Workbook, sheet_idx: u64, x_col: u32, y_col: 
 
     let n = rep.xs.len()
     rep.n = n.to_u32()
-    if n < 2u64 { return rep }
+    rep.excluded_count = total_raw - rep.n
+    let min_req: u64 = match kind {
+        .Poly3 => 4u64,
+        .Poly2 => 3u64,
+        _ => 2u64,
+    }
+    if n < min_req { return rep }
 
-    // Pearson correlation r
-    let sx: f64 = 0.0
-    let sy: f64 = 0.0
+    // Compute transformed X (tx) and target Y (ty) strictly over valid_obs
+    let txs: Vec<f64> = []
+    let tys: Vec<f64> = []
+    let sx_t: f64 = 0.0
+    let sy_raw: f64 = 0.0
+    let sx_raw: f64 = 0.0
     let i: u64 = 0u64
-    while i < n { sx += rep.xs[i]; sy += rep.ys[i]; i += 1u64 }
-    let mx = sx / n.to_f64()
-    let my = sy / n.to_f64()
+    while i < n {
+        let tx = if kind is .Logarithmic { std.f64.ln(rep.xs[i]) } else { rep.xs[i] }
+        let ty = if kind is .Exponential { std.f64.ln(rep.ys[i]) } else { rep.ys[i] }
+        txs.push(tx)
+        tys.push(ty)
+        sx_t += tx
+        sx_raw += rep.xs[i]
+        sy_raw += rep.ys[i]
+        i += 1u64
+    }
+    let tx_mean = sx_t / n.to_f64()
+    let mx_raw = sx_raw / n.to_f64()
+    let my_raw = sy_raw / n.to_f64()
+
+    let tx_var: f64 = 0.0
     let sxx: f64 = 0.0
     let syy: f64 = 0.0
     let sxy: f64 = 0.0
     let j: u64 = 0u64
     while j < n {
-        let dx = rep.xs[j] - mx
-        let dy = rep.ys[j] - my
+        let dt = txs[j] - tx_mean
+        tx_var += dt * dt
+        let dx = rep.xs[j] - mx_raw
+        let dy = rep.ys[j] - my_raw
         sxx += dx * dx
         syy += dy * dy
         sxy += dx * dy
         j += 1u64
     }
+    let tx_scale = std.f64.sqrt(tx_var / n.to_f64())
+    if tx_scale <= 1e-15 { return rep }
+    rep.x_mean = tx_mean
+    rep.x_scale = tx_scale
     if sxx > 1e-12 && syy > 1e-12 {
         rep.pearson_r = sxy / std.f64.sqrt(sxx * syy)
     }
 
-    // Build least-squares normal equations (deg = 1, 2, or 3)
+    // Build centered/scaled Vandermonde design matrix A (n × dim) and solve via Householder QR
     let deg: u64 = match kind {
         .Linear | .Exponential | .Logarithmic => 1u64,
-        .Poly2 => if n >= 3u64 { 2u64 } else { 1u64 },
-        .Poly3 => if n >= 4u64 { 3u64 } else if n >= 3u64 { 2u64 } else { 1u64 },
+        .Poly2 => 2u64,
+        .Poly3 => 3u64,
     }
     let dim = deg + 1u64
-    let ata: Vec<Vec<f64>> = []
-    let atb: Vec<f64> = []
-    let a_r: u64 = 0u64
-    while a_r < dim {
-        let row: Vec<f64> = []
-        let a_c: u64 = 0u64
-        while a_c < dim { row.push(0.0); a_c += 1u64 }
-        ata.push(move row)
-        atb.push(0.0)
-        a_r += 1u64
-    }
-
-    let valid_obs: u64 = 0u64
+    let design: Vec<Vec<f64>> = []
     let pi: u64 = 0u64
     while pi < n {
-        let tx: f64 = if kind is .Logarithmic {
-            if rep.xs[pi] > 0.0 { std.f64.ln(rep.xs[pi]) } else { pi += 1u64; continue }
-        } else {
-            rep.xs[pi]
-        }
-        let ty: f64 = if kind is .Exponential {
-            if rep.ys[pi] > 0.0 { std.f64.ln(rep.ys[pi]) } else { pi += 1u64; continue }
-        } else {
-            rep.ys[pi]
-        }
-        valid_obs += 1u64
-        let pows: Vec<f64> = []
+        let z = (txs[pi] - tx_mean) / tx_scale
+        let row: Vec<f64> = []
         let p_acc: f64 = 1.0
         let d_i: u64 = 0u64
-        while d_i < dim { pows.push(p_acc); p_acc *= tx; d_i += 1u64 }
-        let r_i: u64 = 0u64
-        while r_i < dim {
-            atb[r_i] = atb[r_i] + pows[r_i] * ty
-            let c_i: u64 = 0u64
-            while c_i < dim {
-                ata[r_i][c_i] = ata[r_i][c_i] + pows[r_i] * pows[c_i]
-                c_i += 1u64
-            }
-            r_i += 1u64
-        }
+        while d_i < dim { row.push(p_acc); p_acc *= z; d_i += 1u64 }
+        design.push(move row)
         pi += 1u64
     }
-    if valid_obs < 2u64 { return rep }
-    let .Some(sol) = solve_linear_system(ata.view_of(), atb.view_of()) else { return rep }
+    let .Some(z_sol) = solve_qr_least_squares(design.view_of(), tys.view_of()) else { return rep }
 
+    // Unscale centered polynomial coefficients back to raw x for display/compatibility
     let coeffs: Vec<f64> = []
+    let s1 = tx_scale
+    let m1 = tx_mean
     if kind is .Exponential {
-        coeffs.push(std.f64.exp(sol[0u64]))
-        coeffs.push(sol[1u64])
+        let b_raw = z_sol[1u64] / s1
+        let a_raw = std.f64.exp(z_sol[0u64] - b_raw * m1)
+        coeffs.push(a_raw)
+        coeffs.push(b_raw)
+    } else if deg == 1u64 {
+        let b1 = z_sol[1u64] / s1
+        let b0 = z_sol[0u64] - b1 * m1
+        coeffs.push(b0)
+        coeffs.push(b1)
+    } else if deg == 2u64 {
+        let c0 = z_sol[0u64]
+        let c1 = z_sol[1u64] / s1
+        let c2 = z_sol[2u64] / (s1 * s1)
+        coeffs.push(c0 - c1 * m1 + c2 * m1 * m1)
+        coeffs.push(c1 - 2.0 * c2 * m1)
+        coeffs.push(c2)
     } else {
-        for v in sol { coeffs.push(v) }
+        let c0 = z_sol[0u64]
+        let c1 = z_sol[1u64] / s1
+        let c2 = z_sol[2u64] / (s1 * s1)
+        let c3 = z_sol[3u64] / (s1 * s1 * s1)
+        coeffs.push(c0 - c1 * m1 + c2 * m1 * m1 - c3 * m1 * m1 * m1)
+        coeffs.push(c1 - 2.0 * c2 * m1 + 3.0 * c3 * m1 * m1)
+        coeffs.push(c2 - 3.0 * c3 * m1)
+        coeffs.push(c3)
     }
 
+    // Evaluate predictions directly in centered z-space (full 15-digit accuracy!) + honest unclamped metrics
     let ss_res: f64 = 0.0
     let ss_tot: f64 = 0.0
+    let dw_num: f64 = 0.0
+    let prev_e: f64 = 0.0
     let k: u64 = 0u64
     while k < n {
-        let pred = eval_reg_pred(kind, coeffs.view_of(), rep.xs[k])
+        let pred = eval_reg_centered(kind, z_sol.view_of(), tx_mean, tx_scale, rep.xs[k])
         rep.pred_ys.push(pred)
         let e = rep.ys[k] - pred
-        let dt = rep.ys[k] - my
+        let dt = rep.ys[k] - my_raw
         ss_res += e * e
         ss_tot += dt * dt
+        if k > 0u64 {
+            let de = e - prev_e
+            dw_num += de * de
+        }
+        prev_e = e
         k += 1u64
     }
-    rep.rmse = std.f64.sqrt(ss_res / n.to_f64())
-    rep.r2 = if ss_tot > 1e-12 {
-        let raw = 1.0 - ss_res / ss_tot
-        if raw < 0.0 { 0.0 } else if raw > 1.0 { 1.0 } else { raw }
+    let dof = if n > dim { (n - dim).to_f64() } else { 1.0 }
+    rep.rmse = std.f64.sqrt(ss_res / dof)
+    if ss_tot > 1e-12 {
+        rep.r2 = 1.0 - ss_res / ss_tot // Unclamped: negative R² stays visible!
+        rep.r2_valid = true
+        rep.adj_r2 = if n > dim { 1.0 - (1.0 - rep.r2) * ((n - 1u64).to_f64() / dof) } else { rep.r2 }
     } else {
-        1.0
+        rep.r2 = 0.0
+        rep.adj_r2 = 0.0
+        rep.r2_valid = false
     }
+    rep.durbin_watson = if ss_res > 1e-18 { dw_num / ss_res } else { 2.0 }
 
-    let c0 = format_number(std.f64.round(coeffs[0u64] * 100.0) / 100.0)
-    let c1 = format_number(std.f64.round(coeffs[1u64] * 1000.0) / 1000.0)
+    let c0_s = format_number(std.f64.round(coeffs[0u64] * 100.0) / 100.0)
+    let c1_s = format_number(std.f64.round(coeffs[1u64] * 1000.0) / 1000.0)
     rep.equation = match kind {
-        .Linear => "y = ${c1}·x + ${c0}",
-        .Poly2 => if coeffs.len() >= 3u64 {
-            let c2 = format_number(std.f64.round(coeffs[2u64] * 10000.0) / 10000.0)
-            "y = ${c2}x² + ${c1}x + ${c0}"
-        } else { "y = ${c1}·x + ${c0}" },
-        .Poly3 => if coeffs.len() >= 4u64 {
-            let c2 = format_number(std.f64.round(coeffs[2u64] * 1000.0) / 1000.0)
-            let c3 = format_number(std.f64.round(coeffs[3u64] * 10000.0) / 10000.0)
-            "y = ${c3}x³ + ${c2}x² + ${c1}x + ${c0}"
-        } else { "y = ${c1}·x + ${c0}" },
-        .Exponential => "y = ${c0} · e^(${c1}·x)",
-        .Logarithmic => "y = ${c0} + ${c1}·ln(x)",
+        .Linear => "y = ${c1_s}·x + ${c0_s}",
+        .Poly2 => if std.f64.abs(tx_mean) > 100.0 {
+            let z0 = format_number(std.f64.round(z_sol[0u64] * 100.0) / 100.0)
+            let z1 = format_number(std.f64.round(z_sol[1u64] * 100.0) / 100.0)
+            let z2 = format_number(std.f64.round(z_sol[2u64] * 100.0) / 100.0)
+            "y = ${z2}z² + ${z1}z + ${z0}  (z=(x−${format_number(std.f64.round(tx_mean))})/${format_number(std.f64.round(tx_scale * 100.0) / 100.0)})"
+        } else {
+            let c2_s = format_number(std.f64.round(coeffs[2u64] * 10000.0) / 10000.0)
+            "y = ${c2_s}x² + ${c1_s}x + ${c0_s}"
+        },
+        .Poly3 => if std.f64.abs(tx_mean) > 100.0 {
+            let z0 = format_number(std.f64.round(z_sol[0u64] * 100.0) / 100.0)
+            let z1 = format_number(std.f64.round(z_sol[1u64] * 100.0) / 100.0)
+            let z2 = format_number(std.f64.round(z_sol[2u64] * 100.0) / 100.0)
+            let z3 = format_number(std.f64.round(z_sol[3u64] * 100.0) / 100.0)
+            "y = ${z3}z³ + ${z2}z² + ${z1}z + ${z0}  (z=(x−${format_number(std.f64.round(tx_mean))})/${format_number(std.f64.round(tx_scale * 100.0) / 100.0)})"
+        } else {
+            let c2_s = format_number(std.f64.round(coeffs[2u64] * 1000.0) / 1000.0)
+            let c3_s = format_number(std.f64.round(coeffs[3u64] * 10000.0) / 10000.0)
+            "y = ${c3_s}x³ + ${c2_s}x² + ${c1_s}x + ${c0_s}"
+        },
+        .Exponential => "y = ${c0_s} · e^(${c1_s}·x)",
+        .Logarithmic => "y = ${c0_s} + ${c1_s}·ln(x)",
     }
+    rep.z_coeffs = move z_sol
     rep.coeffs = move coeffs
     rep.valid = true
     rep
@@ -1146,7 +1570,10 @@ pub fn Workbook.create_regression_sheet(mut wb: Workbook, rep: RegressionReport)
 
 pub struct FftReport {
     pub header: str = ""
+    pub orig_len: u64 = 0u64
     pub n_fft: u64 = 0u64
+    pub fs: f64 = 1.0
+    pub use_hann: bool = false
     pub peak_bin: u64 = 0u64
     pub peak_mag: f64 = 0.0
     pub dc_mag: f64 = 0.0
@@ -1154,16 +1581,29 @@ pub struct FftReport {
     pub used_demo: bool = false
 }
 
-/// Pure-Blood Radix-2 Cooley-Tukey FFT on a power-of-2 real signal (`4..128` samples).
-pub fn compute_fft_magnitudes(samples: [f64]) -> Vec<f64> {
-    let n: u64 = 1u64
-    while n * 2u64 <= samples.len() && n < 128u64 { n *= 2u64 }
-    if n < 4u64 { n = 4u64 }
+/// Pure-Blood Radix-2 Cooley-Tukey FFT with zero-padding up to the next power of 2 (`4..256`)
+/// and optional Hann windowing (with coherent gain compensation) so non-power-of-2 signals never lose data.
+pub fn compute_fft_spectrum(samples: [f64], use_hann: bool) -> Vec<f64> {
+    let orig_n = samples.len()
+    let capped = if orig_n > 256u64 { 256u64 } else { orig_n }
+    let n: u64 = 4u64
+    while n < capped && n < 256u64 { n *= 2u64 }
     let re: Vec<f64> = []
     let im: Vec<f64> = []
+    let win_gain: f64 = if use_hann { 2.0 } else { 1.0 }
     let i: u64 = 0u64
     while i < n {
-        re.push(if i < samples.len() { samples[i] } else { 0.0 })
+        let s_val = if i < capped {
+            let w: f64 = if use_hann && capped > 1u64 {
+                0.5 * (1.0 - std.f64.cos(2.0 * std.f64.PI * i.to_f64() / (capped - 1u64).to_f64()))
+            } else {
+                1.0
+            }
+            samples[i] * w
+        } else {
+            0.0
+        }
+        re.push(s_val)
         im.push(0.0)
         i += 1u64
     }
@@ -1188,14 +1628,13 @@ pub fn compute_fft_magnitudes(samples: [f64]) -> Vec<f64> {
     while len <= n {
         let half = len >> 1u64
         let ang = -2.0 * std.f64.PI / len.to_f64()
-        let wlen_r = std.f64.cos(ang)
-        let wlen_i = std.f64.sin(ang)
         let start: u64 = 0u64
         while start < n {
-            let wr: f64 = 1.0
-            let wi: f64 = 0.0
             let k: u64 = 0u64
             while k < half {
+                let theta = ang * k.to_f64()
+                let wr = std.f64.cos(theta)
+                let wi = std.f64.sin(theta)
                 let u_r = re[start + k]
                 let u_i = im[start + k]
                 let v_r = re[start + k + half] * wr - im[start + k + half] * wi
@@ -1204,35 +1643,42 @@ pub fn compute_fft_magnitudes(samples: [f64]) -> Vec<f64> {
                 im[start + k] = u_i + v_i
                 re[start + k + half] = u_r - v_r
                 im[start + k + half] = u_i - v_i
-                let next_wr = wr * wlen_r - wi * wlen_i
-                wi = wr * wlen_i + wi * wlen_r
-                wr = next_wr
                 k += 1u64
             }
             start += len
         }
         len <<= 1u64
     }
-    // Single-sided amplitude spectrum (0..N/2)
+    // Single-sided amplitude spectrum normalized by original sample count + window coherent gain
+    let norm_n = if capped > 0u64 { capped.to_f64() } else { n.to_f64() }
     let mags: Vec<f64> = []
     let m: u64 = 0u64
     while m <= n / 2u64 {
-        let scale = if m == 0u64 || m == n / 2u64 { 1.0 / n.to_f64() } else { 2.0 / n.to_f64() }
+        let scale = (if m == 0u64 || m == n / 2u64 { 1.0 / norm_n } else { 2.0 / norm_n }) * win_gain
         mags.push(std.f64.sqrt(re[m] * re[m] + im[m] * im[m]) * scale)
         m += 1u64
     }
     mags
 }
 
+/// Legacy wrapper (rectangular window, zero-padded to next power of 2).
+pub fn compute_fft_magnitudes(samples: [f64]) -> Vec<f64> {
+    compute_fft_spectrum(samples, false)
+}
+
 pub fn Workbook.run_fft(wb: Workbook, sheet_idx: u64, val_col: u32) -> FftReport {
-    let rep = FftReport {}
+    wb.run_fft_opts(sheet_idx, val_col, false, 32.0)
+}
+
+pub fn Workbook.run_fft_opts(wb: Workbook, sheet_idx: u64, val_col: u32, use_hann: bool, fs: f64) -> FftReport {
+    let rep = FftReport { use_hann, fs: if fs > 0.0 { fs } else { 1.0 } }
     let samples: Vec<f64> = []
     if sheet_idx < wb.sheets.len() {
         let vh = wb.get_display(sheet_idx, CellCoord.new(0u32, val_col)).trim()
         rep.header = if vh.is_empty() { col_to_letters(val_col) } else { vh }
         let (mr, mc) = wb.sheet_bounds(sheet_idx)
         let r: u32 = 1u32
-        while r < mr && samples.len() < 128u64 {
+        while r < mr && samples.len() < 256u64 {
             if !wb.is_row_hidden(sheet_idx, r) && !is_summary_row(wb, sheet_idx, r, mc) {
                 if wb.get_value(sheet_idx, CellCoord.new(r, val_col)) is .Number { v } {
                     if std.f64.is_finite(v) { samples.push(v) }
@@ -1242,7 +1688,6 @@ pub fn Workbook.run_fft(wb: Workbook, sheet_idx: u64, val_col: u32) -> FftReport
         }
     }
     if samples.len() < 8u64 {
-        // Generate rich 32-point dual-frequency demo signal: sin(2π*3t) + 0.5*sin(2π*7t)
         samples.clear()
         let i: u64 = 0u64
         while i < 32u64 {
@@ -1251,9 +1696,11 @@ pub fn Workbook.run_fft(wb: Workbook, sheet_idx: u64, val_col: u32) -> FftReport
             i += 1u64
         }
         rep.header = "Örnek Sinyal (3Hz + 7Hz)"
+        rep.fs = 32.0
         rep.used_demo = true
     }
-    let mags = compute_fft_magnitudes(samples.view_of())
+    rep.orig_len = samples.len()
+    let mags = compute_fft_spectrum(samples.view_of(), use_hann)
     rep.n_fft = if mags.len() > 1u64 { (mags.len() - 1u64) * 2u64 } else { 0u64 }
     if mags.len() > 0u64 { rep.dc_mag = mags[0u64] }
     let k: u64 = 1u64

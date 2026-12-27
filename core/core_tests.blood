@@ -1197,3 +1197,103 @@ test "excel complete parity let dynamic arrays indirect offset distributions xir
     })
     assert wb.refresh_last_pivot() == .Some(piv_sh)
 }
+
+test "tur 1 p0 numerical hardening unary pow qr poly3 schur eigen fft chisq poisson xirr text dates let shadowing spc lp" {
+    // 1. eval_math_expr: -x^2 == -(x^2), Gaussian exp(-x^2), implicit mul 2x, sci notation 1e-3
+    if eval_math_expr("-x^2", 2.0, 0.0) is .Some(v1) { assert std.f64.abs(v1 + 4.0) < 1e-12 } else { assert false }
+    if eval_math_expr("exp(-x^2)", 2.0, 0.0) is .Some(v2) { assert std.f64.abs(v2 - std.f64.exp(-4.0)) < 1e-12 } else { assert false }
+    if eval_math_expr("2x + 1e-3", 5.0, 0.0) is .Some(v3) { assert std.f64.abs(v3 - 10.001) < 1e-12 } else { assert false }
+
+    // 2. Centered Householder QR Poly3 on years 2015..2025 -> exact 2030 forecast == 5775.0 (0% error!)
+    let wb = Workbook.new()
+    wb.sheets[0u64].name = "Talep"
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "Yil")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "Talep")
+    let yi: u32 = 0u32
+    while yi <= 10u32 {
+        let t = yi.to_f64()
+        let yr = 2015.0 + t
+        let yv = 1200.0 + 35.0 * t + 6.0 * t * t + 0.8 * t * t * t
+        wb.set_cell(0u64, CellCoord.new(yi + 1u32, 0u32), format_number(yr))
+        wb.set_cell(0u64, CellCoord.new(yi + 1u32, 1u32), format_number(yv))
+        yi += 1u32
+    }
+    let reg3 = wb.run_regression(0u64, 0u32, 1u32, .Poly3)
+    assert reg3.valid && reg3.r2_valid
+    assert reg3.r2 > 0.99999999
+    assert reg3.rmse < 1e-6
+    let pred_2030 = eval_reg_centered(.Poly3, reg3.z_coeffs.view_of(), reg3.x_mean, reg3.x_scale, 2030.0)
+    assert std.f64.abs(pred_2030 - 5775.0) < 1e-4
+
+    // 3. Scale-invariant matrix rank & inverse + Schur complex & equal-modulus eigenvalues
+    let s0: Vec<f64> = [1e-11, 0.0]
+    let s1: Vec<f64> = [0.0, 1e-11]
+    let small_i: Vec<Vec<f64>> = [move s0, move s1]
+    assert matrix_rank(small_i.view_of()) == 2u64
+    let b0: Vec<f64> = [1e13, 0.0]
+    let b1: Vec<f64> = [0.0, 1e13]
+    let big_i: Vec<Vec<f64>> = [move b0, move b1]
+    if matrix_inverse(big_i.view_of()) is .Some(bi_inv) {
+        assert std.f64.abs(bi_inv[0u64][0u64] - 1e-13) < 1e-22
+    } else { assert false }
+
+    // Equal-modulus [[0,1],[1,0]] -> +1, -1; 90-deg rotation [[0,-1],[1,0]] -> 0 ± i
+    let p0: Vec<f64> = [0.0, 1.0]
+    let p1: Vec<f64> = [1.0, 0.0]
+    let perm: Vec<Vec<f64>> = [move p0, move p1]
+    let (pre, pim) = matrix_eigenvalues_schur(perm.view_of())
+    assert pre.len() == 2u64 && std.f64.abs(std.f64.abs(pre[0u64]) - 1.0) < 1e-4 && std.f64.abs(pim[0u64]) < 1e-4
+    let r0: Vec<f64> = [0.0, -1.0]
+    let r1: Vec<f64> = [1.0, 0.0]
+    let rot: Vec<Vec<f64>> = [move r0, move r1]
+    let (rre, rim) = matrix_eigenvalues_schur(rot.view_of())
+    assert rre.len() == 2u64 && std.f64.abs(rre[0u64]) < 1e-4 && std.f64.abs(std.f64.abs(rim[0u64]) - 1.0) < 1e-4
+
+    // 4. Calculus domain hole / pole rejection & double-root detection
+    let c_pole = run_calculus("1/x", -1.0, 1.0)
+    assert !c_pole.valid
+    let c_dom = run_calculus("ln(x)", -3.0, 3.0)
+    assert !c_dom.valid
+    let c_dbl = run_calculus("(x - 0.123)^2", -1.0, 1.0)
+    assert c_dbl.valid && c_dbl.roots.len() == 1u64
+    assert std.f64.abs(c_dbl.roots[0u64] - 0.123) < 1e-3
+
+    // 5. FFT zero-padding (60 samples -> n_fft = 64 -> 33 bins, 0 data dropped!)
+    let sig60: Vec<f64> = []
+    let fi: u64 = 0u64
+    while fi < 60u64 { sig60.push(std.f64.sin(2.0 * std.f64.PI * fi.to_f64() / 16.0)); fi += 1u64 }
+    let mags64 = compute_fft_spectrum(sig60.view_of(), true)
+    assert mags64.len() == 33u64
+
+    // 6. CHISQ.DIST.RT direct upper tail, POISSON.DIST large k, T.INV Cauchy, XNPV/XIRR text dates, nested LET, complex
+    let s2 = wb.add_sheet("Stat")
+    wb.set_cell(s2, CellCoord.new(0u32, 0u32), "=CHISQ.DIST.RT(75, 1)")
+    wb.set_cell(s2, CellCoord.new(1u32, 0u32), "=POISSON.DIST(10500, 10000, TRUE)")
+    wb.set_cell(s2, CellCoord.new(2u32, 0u32), "=T.INV(0.9999999, 1)")
+    wb.set_cell(s2, CellCoord.new(3u32, 0u32), "=LET(a, 1, LET(a, 2, a))")
+    wb.set_cell(s2, CellCoord.new(4u32, 0u32), "=IMABS(\"1e200 + 1e200I\")")
+    wb.set_cell(s2, CellCoord.new(5u32, 0u32), "=IMDIV(\"4+2i\", \"1+i\")")
+    if wb.get_value(s2, CellCoord.new(0u32, 0u32)) is .Number { v: chq } { assert chq > 4.0e-18 && chq < 5.5e-18 } else { assert false }
+    if wb.get_value(s2, CellCoord.new(1u32, 0u32)) is .Number { v: poi } { assert poi > 0.99999 } else { assert false }
+    if wb.get_value(s2, CellCoord.new(2u32, 0u32)) is .Number { v: tc } { assert std.f64.abs(tc - 3183098.86) < 10.0 } else { assert false }
+    assert wb.get_display(s2, CellCoord.new(3u32, 0u32)) == "2"
+    if wb.get_value(s2, CellCoord.new(4u32, 0u32)) is .Number { v: cmod } { assert std.f64.is_finite(cmod) && cmod > 1.4e200 } else { assert false }
+    assert wb.get_display(s2, CellCoord.new(5u32, 0u32)) == "3-i"
+
+    // Text dates in XNPV & XIRR
+    wb.set_cell(s2, CellCoord.new(0u32, 2u32), "-1000")
+    wb.set_cell(s2, CellCoord.new(1u32, 2u32), "1100")
+    wb.set_cell(s2, CellCoord.new(0u32, 3u32), "15.01.2023")
+    wb.set_cell(s2, CellCoord.new(1u32, 3u32), "15.01.2024")
+    wb.set_cell(s2, CellCoord.new(2u32, 2u32), "=XNPV(0.1, C1:C2, D1:D2)")
+    wb.set_cell(s2, CellCoord.new(3u32, 2u32), "=XIRR(C1:C2, D1:D2)")
+    if wb.get_value(s2, CellCoord.new(2u32, 2u32)) is .Number { v: xnv } { assert std.f64.abs(xnv) < 1e-2 } else { assert false }
+    if wb.get_value(s2, CellCoord.new(3u32, 2u32)) is .Number { v: xir } { assert std.f64.abs(xir - 0.1) < 1e-3 } else { assert false }
+
+    // 7. SPC without spec limits -> has_spec == false (no fake 1.17!), LP negative RHS rejected
+    let spc_nospec = wb.run_spc(0u64, 1u32, .None, .None)
+    assert !spc_nospec.has_spec && spc_nospec.cpk == 0.0
+    let a_bad: Vec<Vec<f64>> = [[1.0]]
+    let lp_bad = solve_lp_simplex(LpProblem { title: "NegRHS", var_names: ["x1"], con_names: ["C1"], c_obj: [1.0], a_rows: move a_bad, b_rhs: [-5.0] })
+    assert !lp_bad.optimal
+}

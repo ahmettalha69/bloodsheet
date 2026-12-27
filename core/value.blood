@@ -126,15 +126,19 @@ pub fn fold_lower_tr(s: str) -> str {
     out.to_str() ?? ascii_lower(s)
 }
 
-/// Clean human-friendly decimal formatting avoiding `-0` and float noise like `0.30000000000000004`.
+/// Clean human-friendly decimal formatting avoiding `-0` and float noise like `0.30000000000000004`,
+/// while preserving tiny non-zero scientific probabilities (e.g. `4.7e-18` p-values).
 pub fn format_number(raw: f64) -> str {
     if !std.f64.is_finite(raw) {
         return "#NUM!"
     }
-    let v = if std.f64.abs(raw) < 1e-12 { 0.0 } else { raw }
+    if raw == 0.0 {
+        return "0"
+    }
+    let v = raw
     let neg = v < 0.0
     let a = std.f64.abs(v)
-    if a >= 1_000_000_000_000_000.0 {
+    if a < 1e-9 || a >= 1_000_000_000_000_000.0 {
         return "${v}"
     }
     let rounded_int = std.f64.round(a)

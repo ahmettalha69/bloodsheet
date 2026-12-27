@@ -171,6 +171,7 @@ pub struct SpcReport {
     pub lcl: f64 = 0.0
     pub lsl: f64 = 0.0
     pub usl: f64 = 0.0
+    pub has_spec: bool = false
     pub cp: f64 = 0.0
     pub cpk: f64 = 0.0
     pub oob_count: u32 = 0u32
@@ -232,18 +233,23 @@ pub fn Workbook.run_spc(
         i += 1u64
     }
     rep.mr_bar = mr_sum / (n - 1u64).to_f64()
-    rep.sigma_hat = rep.mr_bar / 1.128
+    // Exact ASTM E2587 d2(n=2) = 2 / sqrt(pi) = 1.128379167
+    let d2_exact = 2.0 / std.f64.sqrt(std.f64.PI)
+    rep.sigma_hat = rep.mr_bar / d2_exact
     rep.ucl = rep.mean + 3.0 * rep.sigma_hat
     rep.lcl = rep.mean - 3.0 * rep.sigma_hat
 
-    // Default spec limits to ±3.5σ when caller doesn't specify explicit engineering LSL/USL
-    rep.lsl = lsl_opt ?? (rep.mean - 3.5 * rep.sigma_hat)
-    rep.usl = usl_opt ?? (rep.mean + 3.5 * rep.sigma_hat)
-    if rep.sigma_hat > 1e-12 && rep.usl > rep.lsl {
-        rep.cp = (rep.usl - rep.lsl) / (6.0 * rep.sigma_hat)
-        let cpu = (rep.usl - rep.mean) / (3.0 * rep.sigma_hat)
-        let cpl = (rep.mean - rep.lsl) / (3.0 * rep.sigma_hat)
-        rep.cpk = if cpu < cpl { cpu } else { cpl }
+    // Only compute Cp / Cpk when explicit engineering LSL & USL are provided (never fabricate fake 1.17!)
+    if lsl_opt is .Some(lsl_v) && usl_opt is .Some(usl_v) && usl_v > lsl_v {
+        rep.lsl = lsl_v
+        rep.usl = usl_v
+        rep.has_spec = true
+        if rep.sigma_hat > 1e-12 {
+            rep.cp = (rep.usl - rep.lsl) / (6.0 * rep.sigma_hat)
+            let cpu = (rep.usl - rep.mean) / (3.0 * rep.sigma_hat)
+            let cpl = (rep.mean - rep.lsl) / (3.0 * rep.sigma_hat)
+            rep.cpk = if cpu < cpl { cpu } else { cpl }
+        }
     }
 
     // Check Nelson Rule 1 (±3σ OOB) and Rule 2 (7 consecutive points on one side of CL)
@@ -277,6 +283,8 @@ pub fn Workbook.run_spc(
         "KONTROL DIŞI (${rep.oob_count} ±3σ ihlali)"
     } else if rep.run_violations > 0u32 {
         "EĞİLİM UYARISI (7+ ardışık sapma)"
+    } else if !rep.has_spec {
+        "İSTATİSTİKSEL KONTROL ALTINDA (LSL/USL bekleniyor)"
     } else if rep.cpk >= 1.33 {
         "KONTROL ALTINDA · Yeterli (Cpk ≥ 1.33)"
     } else if rep.cpk >= 1.0 {
@@ -366,6 +374,12 @@ pub fn solve_lp_simplex(prob: LpProblem) -> LpSolution {
     if n == 0u64 || m == 0u64 || prob.a_rows.len() != m {
         return sol
     }
+    // Validate non-negative RHS (b >= 0 precondition for Phase-II tableau simplex)
+    for bv in prob.b_rhs {
+        if !std.f64.is_finite(bv) || bv < -1e-12 {
+            return sol
+        }
+    }
     let cols = n + m + 1u64 // n decision + m slacks + 1 RHS
     let rows = m + 1u64     // m constraints + 1 objective row
 
@@ -400,15 +414,13 @@ pub fn solve_lp_simplex(prob: LpProblem) -> LpSolution {
 
     let iters: u32 = 0u32
     while iters < 200u32 {
-        // Choose most negative reduced cost (entering column)
+        // Bland's anti-cycling rule: choose smallest-index column with negative reduced cost
         let enter_opt: Option<u64> = .None
-        let best_rc: f64 = -1e-9
         let c: u64 = 0u64
         while c < n + m {
-            let rc = tab[m][c]
-            if rc < best_rc {
-                best_rc = rc
+            if tab[m][c] < -1e-9 {
                 enter_opt = .Some(c)
+                break
             }
             c += 1u64
         }
@@ -417,7 +429,7 @@ pub fn solve_lp_simplex(prob: LpProblem) -> LpSolution {
             break
         }
 
-        // Minimum ratio test (leaving row)
+        // Minimum ratio test with Bland's smallest-basis-index tie-breaker
         let leave_opt: Option<u64> = .None
         let min_ratio: f64 = 1e308
         let ri: u64 = 0u64
@@ -425,7 +437,14 @@ pub fn solve_lp_simplex(prob: LpProblem) -> LpSolution {
             let aij = tab[ri][enter]
             if aij > 1e-12 {
                 let ratio = tab[ri][cols - 1u64] / aij
-                if ratio < min_ratio - 1e-12 {
+                let better = if ratio < min_ratio - 1e-12 {
+                    true
+                } else if std.f64.abs(ratio - min_ratio) <= 1e-12 {
+                    if leave_opt is .Some(prev_l) { basis[ri] < basis[prev_l] } else { true }
+                } else {
+                    false
+                }
+                if better {
                     min_ratio = ratio
                     leave_opt = .Some(ri)
                 }

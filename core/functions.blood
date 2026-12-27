@@ -1706,8 +1706,11 @@ pub fn eval_call_ext(
         let .Some((sh_b, rng_b)) = resolve_range_arg(wb, sheet_idx, ast, arg_b) else { return .Error { e: .Value } }
         let va = try { eval_range_coords(wb, sh_a, rng_a)? } catch { e => return .Error { e } }
         let vb = try { eval_range_coords(wb, sh_b, rng_b)? } catch { e => return .Error { e } }
-        if va.len() != vb.len() || va.len() < 2u64 {
+        if va.len() != vb.len() {
             return .Error { e: .Na }
+        }
+        if va.len() < 2u64 {
+            return .Error { e: .DivZero }
         }
         // For SLOPE / INTERCEPT / RSQ / FORECAST, arg_a = known_y's and arg_b = known_x's; for CORREL, symmetric.
         let xs: Vec<f64> = []
@@ -1823,12 +1826,7 @@ pub fn eval_call_ext(
         let q = std.f64.trunc(qv).to_i64()
         if nums.len() == 0u64 || q < 0i64 || q > 4i64 { return .Error { e: .Num } }
         sort_f64_vec(mut nums)
-        let p = q.to_f64() * 0.25
-        let pos = p * (nums.len() - 1u64).to_f64()
-        let lo = std.f64.floor(pos).to_u64()
-        let hi = std.f64.ceil(pos).to_u64()
-        let frac = pos - lo.to_f64()
-        return .Number { v: nums[lo] + frac * (nums[hi] - nums[lo]) }
+        return .Number { v: quantile_inc(nums.view_of(), q.to_f64() * 0.25) }
     }
 
     if fn_name == "T.DIST" {
@@ -1889,9 +1887,10 @@ pub fn eval_call_ext(
         let x = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
         let df = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
         if x < 0.0 || df < 1.0 { return .Error { e: .Num } }
-        if is_rt { return .Number { v: 1.0 - chisq_dist_cdf(x, df) } }
+        if is_rt { return .Number { v: chisq_dist_rt(x, df) } }
         let cum_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
         let is_cum = match cum_v { .Bool { b } => b, .Number { v } => v != 0.0, .Error { e } => return .Error { e }, _ => return .Error { e: .Value } }
+        if !is_cum && x == 0.0 && df < 2.0 { return .Error { e: .Num } }
         return .Number { v: if is_cum { chisq_dist_cdf(x, df) } else { chisq_dist_pdf(x, df) } }
     }
 
@@ -1901,7 +1900,25 @@ pub fn eval_call_ext(
         let v_args: Vec<u32> = [args[1u64]]
         let d_args: Vec<u32> = [args[2u64]]
         let cfs = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, v_args.view_of(), depth)? } catch { e => return .Error { e } }
-        let dates = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, d_args.view_of(), depth)? } catch { e => return .Error { e } }
+        let raw_dates = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, d_args.view_of(), depth)? } catch { e => return .Error { e } }
+        let dates: Vec<f64> = []
+        for dv in raw_dates {
+            match dv {
+                .Error { e } => return .Error { e },
+                .Number { v } => dates.push(v),
+                .Text { s } => {
+                    if parse_date_string(s) is .Some(ser) {
+                        dates.push(ser)
+                    } else if parse_f64_strict(s) is .Some(n) {
+                        dates.push(n)
+                    } else {
+                        return .Error { e: .Value }
+                    }
+                }
+                .Empty => (),
+                _ => return .Error { e: .Value },
+            }
+        }
         if compute_xnpv(rate, cfs.view_of(), dates.view_of()) is .Some(v) { return .Number { v } }
         return .Error { e: .Num }
     }
@@ -1911,7 +1928,25 @@ pub fn eval_call_ext(
         let v_args: Vec<u32> = [args[0u64]]
         let d_args: Vec<u32> = [args[1u64]]
         let cfs = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, v_args.view_of(), depth)? } catch { e => return .Error { e } }
-        let dates = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, d_args.view_of(), depth)? } catch { e => return .Error { e } }
+        let raw_dates = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, d_args.view_of(), depth)? } catch { e => return .Error { e } }
+        let dates: Vec<f64> = []
+        for dv in raw_dates {
+            match dv {
+                .Error { e } => return .Error { e },
+                .Number { v } => dates.push(v),
+                .Text { s } => {
+                    if parse_date_string(s) is .Some(ser) {
+                        dates.push(ser)
+                    } else if parse_f64_strict(s) is .Some(n) {
+                        dates.push(n)
+                    } else {
+                        return .Error { e: .Value }
+                    }
+                }
+                .Empty => (),
+                _ => return .Error { e: .Value },
+            }
+        }
         let guess = if args.len() == 3u64 {
             try { eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
         } else {
@@ -1928,14 +1963,42 @@ pub fn eval_call_ext(
         return .Text { s: format_complex(re, im) }
     }
 
-    if fn_name == "IMREAL" || fn_name == "IMAGINARY" || fn_name == "IMABS" {
+    if fn_name == "IMREAL" || fn_name == "IMAGINARY" || fn_name == "IMABS" || fn_name == "IMCONJUGATE" || fn_name == "IMARGUMENT" || fn_name == "IMSQRT" {
         if args.len() != 1u64 { return .Error { e: .Value } }
         let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
         if cv is .Error { e } { return .Error { e } }
         let .Some((re, im)) = parse_complex_val(cv) else { return .Error { e: .Num } }
         if fn_name == "IMREAL" { return .Number { v: re } }
         if fn_name == "IMAGINARY" { return .Number { v: im } }
-        return .Number { v: std.f64.sqrt(re * re + im * im) }
+        if fn_name == "IMCONJUGATE" { return .Text { s: format_complex(re, -im) } }
+        if fn_name == "IMARGUMENT" {
+            if re == 0.0 && im == 0.0 { return .Error { e: .DivZero } }
+            return .Number { v: std.f64.atan2(im, re) }
+        }
+        // Overflow-safe hypot(|re|, |im|)
+        let ar = std.f64.abs(re)
+        let ai = std.f64.abs(im)
+        let m = if ar > ai { ar } else { ai }
+        let mod_v = if m == 0.0 { 0.0 } else { m * std.f64.sqrt((ar / m) * (ar / m) + (ai / m) * (ai / m)) }
+        if fn_name == "IMABS" { return .Number { v: mod_v } }
+        // IMSQRT: sqrt(r) * (cos(theta/2) + i*sin(theta/2))
+        let half_th = 0.5 * std.f64.atan2(im, re)
+        let sr = std.f64.sqrt(mod_v)
+        return .Text { s: format_complex(sr * std.f64.cos(half_th), sr * std.f64.sin(half_th)) }
+    }
+
+    if fn_name == "IMSUB" || fn_name == "IMDIV" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let v1 = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let v2 = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if v1 is .Error { e } { return .Error { e } }
+        if v2 is .Error { e } { return .Error { e } }
+        let .Some((r1, i1)) = parse_complex_val(v1) else { return .Error { e: .Num } }
+        let .Some((r2, i2)) = parse_complex_val(v2) else { return .Error { e: .Num } }
+        if fn_name == "IMSUB" { return .Text { s: format_complex(r1 - r2, i1 - i2) } }
+        let d = r2 * r2 + i2 * i2
+        if d == 0.0 { return .Error { e: .DivZero } }
+        return .Text { s: format_complex((r1 * r2 + i1 * i2) / d, (i1 * r2 - r1 * i2) / d) }
     }
 
     if fn_name == "IMSUM" || fn_name == "IMPRODUCT" {
@@ -2158,7 +2221,12 @@ priv fn func_catalog() -> Vec<FuncHint> {
         FuncHint { name: "IMAGINARY", sig: "IMAGINARY(karmaşık)", desc: "Karmaşık sayının sanal kısmı" },
         FuncHint { name: "IMABS", sig: "IMABS(karmaşık)", desc: "Karmaşık sayı modülü |z|" },
         FuncHint { name: "IMSUM", sig: "IMSUM(z1, z2, ...)", desc: "Karmaşık sayı toplamı" },
+        FuncHint { name: "IMSUB", sig: "IMSUB(z1, z2)", desc: "Karmaşık sayı farkı" },
         FuncHint { name: "IMPRODUCT", sig: "IMPRODUCT(z1, z2, ...)", desc: "Karmaşık sayı çarpımı" },
+        FuncHint { name: "IMDIV", sig: "IMDIV(z1, z2)", desc: "Karmaşık sayı bölümü" },
+        FuncHint { name: "IMCONJUGATE", sig: "IMCONJUGATE(z)", desc: "Karmaşık eşlenik (a-bi)" },
+        FuncHint { name: "IMARGUMENT", sig: "IMARGUMENT(z)", desc: "Karmaşık faz açısı θ (radyan)" },
+        FuncHint { name: "IMSQRT", sig: "IMSQRT(z)", desc: "Karmaşık sayı karekökü" },
     ]
 }
 

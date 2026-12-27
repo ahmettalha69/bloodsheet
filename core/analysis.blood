@@ -331,13 +331,9 @@ pub fn Workbook.profile_column(wb: Workbook, sheet_idx: u64, col: u32) -> ColPro
         prof.min_v = nums[0u64]
         prof.max_v = nums[n - 1u64]
         prof.mean_v = prof.sum_v / n.to_f64()
-        prof.median_v = if (n & 1u64) == 1u64 {
-            nums[n / 2u64]
-        } else {
-            (nums[n / 2u64 - 1u64] + nums[n / 2u64]) * 0.5
-        }
-        prof.q1 = nums[n / 4u64]
-        prof.q3 = nums[(n * 3u64) / 4u64]
+        prof.median_v = quantile_inc(nums.view_of(), 0.50)
+        prof.q1 = quantile_inc(nums.view_of(), 0.25)
+        prof.q3 = quantile_inc(nums.view_of(), 0.75)
         let iqr = prof.q3 - prof.q1
         let lo_f = prof.q1 - 1.5 * iqr
         let hi_f = prof.q3 + 1.5 * iqr
