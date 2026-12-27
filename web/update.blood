@@ -298,6 +298,13 @@ pub fn hit_floating_overlay(s: AppModel, x: f32, y: f32) -> bool {
             }
         }
     }
+    if s.ie_open {
+        let ix = if s.viewport_w > IE_CARD_W + 16.0 { s.viewport_w - IE_CARD_W - 12.0 } else { 12.0 }
+        let iy = s.grid_top_y() + 8.0
+        if x >= ix && x <= ix + IE_CARD_W && y >= iy && y <= iy + IE_CARD_H {
+            return true
+        }
+    }
     if s.whatif_open {
         let wx = if s.viewport_w > WHATIF_CARD_W + 16.0 { s.viewport_w - WHATIF_CARD_W - 12.0 } else { 12.0 }
         let wy = s.grid_top_y() + 8.0
@@ -1840,6 +1847,7 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             } else {
                 s.profile_open = false
                 s.chart_open = false
+                s.ie_open = false
                 whatif_init_for_active(mut s)
                 s.whatif_open = true
             }
@@ -1859,6 +1867,9 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 if s.whatif_mc.trials == 0u32 && s.whatif_drivers.len() > 0u64 {
                     s.whatif_mc = s.wb.run_monte_carlo(s.whatif_sheet, s.whatif_target, s.whatif_drivers.view_of(), s.whatif_mc_spread.to_f64(), 500u32)
                 }
+            } else if tab is .Matrix2D {
+                whatif_revert_preview(mut s)
+                whatif_refresh_matrix(mut s)
             }
             s.whatif_tab = tab
         }
@@ -1930,6 +1941,177 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             whatif_revert_preview(mut s)
             s.whatif_mc = s.wb.run_monte_carlo(s.whatif_sheet, s.whatif_target, s.whatif_drivers.view_of(), spread_pct.to_f64(), 500u32)
             s.status_msg = "Monte Carlo tamamlandı (${s.whatif_mc.trials} yerel tur · ±%${spread_pct})"
+        }
+        .SaveCurrentScenario => {
+            if s.whatif_drivers.len() > 0u64 {
+                let deltas: Vec<i32> = []
+                for d in s.whatif_drivers { deltas.push(d.delta_pct) }
+                let cur_out: f64 = match s.wb.get_value(s.whatif_sheet, s.whatif_target) {
+                    .Number { v } => v,
+                    _ => s.whatif_base_out,
+                }
+                let n = s.whatif_scenarios.len() + 1u64
+                s.whatif_scenarios.push(core.SavedScenario {
+                    name: "Senaryo ${n}",
+                    deltas: move deltas,
+                    output_val: cur_out,
+                    delta_vs_base: cur_out - s.whatif_base_out,
+                })
+                s.status_msg = "Senaryo ${n} kaydedildi"
+            }
+        }
+        .CreatePresetScenarios => {
+            if s.whatif_drivers.len() > 0u64 {
+                whatif_revert_preview(mut s)
+                let dn = s.whatif_drivers.len()
+                let presets: [(str, i32); 3] = [("Kötümser (-%20)", -20i32), ("Baz (%0)", 0i32), ("İyimser (+%20)", 20i32)]
+                s.whatif_scenarios.clear()
+                for (pname, ppct) in presets {
+                    let dl: Vec<i32> = []
+                    let k: u64 = 0u64
+                    while k < dn { dl.push(ppct); k += 1u64 }
+                    let ov = s.wb.eval_scenario_output(s.whatif_sheet, s.whatif_target, s.whatif_drivers.view_of(), dl.view_of())
+                    s.whatif_scenarios.push(core.SavedScenario {
+                        name: pname.clone(),
+                        deltas: move dl,
+                        output_val: ov,
+                        delta_vs_base: ov - s.whatif_base_out,
+                    })
+                }
+                s.status_msg = "3 klasik senaryo (Kötümser / Baz / İyimser) oluşturuldu"
+            }
+        }
+        .LoadScenario { idx } => {
+            if idx < s.whatif_scenarios.len() {
+                let sc_name = s.whatif_scenarios[idx].name.clone()
+                let i: u64 = 0u64
+                while i < s.whatif_drivers.len() && i < s.whatif_scenarios[idx].deltas.len() {
+                    let dp = s.whatif_scenarios[idx].deltas[i]
+                    s.whatif_drivers[i].delta_pct = dp
+                    let drv = s.whatif_drivers[i]
+                    let nv = drv.base_val * (1.0 + dp.to_f64() / 100.0)
+                    s.wb.set_cell(drv.sheet_idx, drv.coord, if dp == 0i32 { drv.orig_raw.clone() } else { core.format_number(nv) })
+                    i += 1u64
+                }
+                whatif_trim_undo_to_base(mut s)
+                sync_formula_from_active(mut s)
+                s.status_msg = "Senaryo yüklendi: ${sc_name}"
+            }
+        }
+        .DeleteScenario { idx } => {
+            if idx < s.whatif_scenarios.len() {
+                let next: Vec<core.SavedScenario> = []
+                let i: u64 = 0u64
+                for sc in move std.mem.take(mut s.whatif_scenarios) {
+                    if i != idx { next.push(move sc) }
+                    i += 1u64
+                }
+                s.whatif_scenarios = move next
+            }
+        }
+        .ExportScenarioSheet => {
+            if s.whatif_scenarios.len() > 0u64 {
+                whatif_revert_preview(mut s)
+                let sh = s.wb.create_scenario_summary_sheet(s.whatif_target_label, s.whatif_base_out, s.whatif_drivers.view_of(), s.whatif_scenarios.view_of())
+                s.wb.select_sheet(sh)
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                s.whatif_open = false
+                sync_formula_from_active(mut s)
+                s.status_msg = "Senaryo Özeti sayfası oluşturuldu"
+            }
+        }
+        .CycleMatrixRowDriver => {
+            if s.whatif_drivers.len() > 0u64 {
+                s.whatif_mat_row_idx = (s.whatif_mat_row_idx + 1u64) % s.whatif_drivers.len()
+                whatif_refresh_matrix(mut s)
+            }
+        }
+        .CycleMatrixColDriver => {
+            if s.whatif_drivers.len() > 0u64 {
+                s.whatif_mat_col_idx = (s.whatif_mat_col_idx + 1u64) % s.whatif_drivers.len()
+                whatif_refresh_matrix(mut s)
+            }
+        }
+        .ExportMatrixSheet => {
+            if s.whatif_matrix.valid {
+                whatif_revert_preview(mut s)
+                let sh = s.wb.create_sensitivity_sheet(s.whatif_target_label, s.whatif_matrix)
+                s.wb.select_sheet(sh)
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                s.whatif_open = false
+                sync_formula_from_active(mut s)
+                s.status_msg = "Duyarlılık Matrisi sayfası oluşturuldu"
+            }
+        }
+        .ToggleIePanel => {
+            close_all_popovers(mut s)
+            if s.ie_open {
+                s.ie_open = false
+                s.status_msg = "Endüstri Mühendisliği paneli kapatıldı"
+            } else {
+                if s.whatif_open { whatif_revert_preview(mut s); s.whatif_open = false }
+                s.profile_open = false
+                s.chart_open = false
+                ie_refresh(mut s)
+                s.ie_open = true
+                s.status_msg = "Endüstri Mühendisliği paketi açıldı (Pareto / SPC / Simplex LP)"
+            }
+        }
+        .SetIeTab { tab } => {
+            s.ie_tab = tab
+            ie_refresh(mut s)
+        }
+        .CycleIeLabelCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.ie_label_col = (s.ie_label_col + 1u32) % lim
+            ie_refresh(mut s)
+        }
+        .CycleIeValCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.ie_val_col = (s.ie_val_col + 1u32) % lim
+            ie_refresh(mut s)
+        }
+        .ExportParetoSheet => {
+            if s.ie_pareto.items.len() > 0u64 {
+                let sh = s.wb.create_pareto_sheet(s.ie_pareto)
+                s.wb.select_sheet(sh)
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                s.ie_open = false
+                sync_formula_from_active(mut s)
+                s.status_msg = "Pareto 80-20 sayfası oluşturuldu"
+            }
+        }
+        .ExportSpcSheet => {
+            if s.ie_spc.n >= 2u32 {
+                let sh = s.wb.create_spc_sheet(s.ie_spc)
+                s.wb.select_sheet(sh)
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                s.ie_open = false
+                sync_formula_from_active(mut s)
+                s.status_msg = "SPC Kontrol sayfası oluşturuldu"
+            }
+        }
+        .RunIeLpPreset { preset } => {
+            s.ie_lp_preset = preset
+            s.ie_lp = core.solve_lp_simplex(core.make_ie_lp_preset(preset))
+            s.status_msg = "Simplex LP çözüldü: Z* = ${core.format_number(std.f64.round(s.ie_lp.optimal_z * 100.0) / 100.0)} (${s.ie_lp.iterations} iterasyon)"
+        }
+        .ExportLpSheet => {
+            if s.ie_lp.optimal {
+                let sh = s.wb.create_lp_sheet(s.ie_lp)
+                s.wb.select_sheet(sh)
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                s.ie_open = false
+                sync_formula_from_active(mut s)
+                s.status_msg = "LP Çözüm sayfası oluşturuldu"
+            }
         }
         .ToggleTrace => {
             s.trace_active = !s.trace_active
@@ -2044,7 +2226,48 @@ priv fn whatif_init_for_active(mut s: AppModel) {
         s.whatif_drivers = s.wb.find_leaf_drivers(sh, tgt, 5u64)
     }
     s.whatif_mc = core.MonteCarloReport {}
+    s.whatif_scenarios.clear()
+    s.whatif_mat_row_idx = 0u64
+    s.whatif_mat_col_idx = if s.whatif_drivers.len() > 1u64 { 1u64 } else { 0u64 }
+    s.whatif_matrix = core.SensitivityMatrix {}
     s.status_msg = "Ya Öyle Olsaydı hazır · Hedef: ${core.format_a1(tgt)} (${s.whatif_drivers.len()} etken bulundu)"
+}
+
+priv fn whatif_refresh_matrix(mut s: AppModel) {
+    let n = s.whatif_drivers.len()
+    if n == 0u64 {
+        s.whatif_matrix = core.SensitivityMatrix {}
+        return
+    }
+    let ri = s.whatif_mat_row_idx % n
+    let ci = s.whatif_mat_col_idx % n
+    s.whatif_matrix = s.wb.run_sensitivity_2d(s.whatif_sheet, s.whatif_target, s.whatif_drivers[ri], s.whatif_drivers[ci])
+}
+
+priv fn ie_refresh(mut s: AppModel) {
+    let sh = s.wb.active_sheet
+    let (_mr, mc) = s.wb.sheet_bounds(sh)
+    if mc > 0u32 {
+        if s.ie_label_col >= mc { s.ie_label_col = 0u32 }
+        if s.ie_val_col >= mc {
+            // Auto-pick rightmost numeric column
+            let picked: u32 = mc - 1u32
+            let c: u32 = mc
+            while c > 0u32 {
+                c -= 1u32
+                if s.wb.get_value(sh, core.CellCoord.new(1u32, c)) is .Number { .. } {
+                    picked = c
+                    break
+                }
+            }
+            s.ie_val_col = picked
+        }
+    }
+    s.ie_pareto = s.wb.run_pareto(sh, s.ie_label_col, s.ie_val_col)
+    s.ie_spc = s.wb.run_spc(sh, s.ie_val_col, .None, .None)
+    if !s.ie_lp.optimal {
+        s.ie_lp = core.solve_lp_simplex(core.make_ie_lp_preset(s.ie_lp_preset))
+    }
 }
 
 /// Parses either `A1` (on `default_sheet`) or `SheetName!A1` / `'Sheet Name'!A1` for cross-sheet Goal Seek.

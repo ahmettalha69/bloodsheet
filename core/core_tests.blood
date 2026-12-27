@@ -861,4 +861,84 @@ test "phase e1 whatif leaf drivers tornado sensitivity and local monte carlo" {
     assert mc.p90 > mc.p10
     assert wb.get_display(0u64, e8) == "189030"
     assert wb.undo_stack.len() == undo_before
+
+    // 5. Faz E2: Scenario Manager + 2D Sensitivity Matrix
+    let d_worst: Vec<i32> = [-20i32, -20i32, -20i32, -20i32]
+    let d_best: Vec<i32> = [20i32, 20i32, 20i32, 20i32]
+    let out_w = wb.eval_scenario_output(0u64, e8, top4.view_of(), d_worst.view_of())
+    let out_b = wb.eval_scenario_output(0u64, e8, top4.view_of(), d_best.view_of())
+    assert out_w < 189030.0 && out_b > 189030.0
+    assert wb.get_display(0u64, e8) == "189030"
+
+    let scens: Vec<SavedScenario> = [
+        SavedScenario { name: "Kötümser", deltas: move d_worst, output_val: out_w, delta_vs_base: out_w - 189030.0 },
+        SavedScenario { name: "İyimser", deltas: move d_best, output_val: out_b, delta_vs_base: out_b - 189030.0 },
+    ]
+    let s_sh = wb.create_scenario_summary_sheet("Toplam", 189030.0, top4.view_of(), scens.view_of())
+    assert wb.sheets[s_sh].name == "Senaryo Özeti"
+
+    let mat = wb.run_sensitivity_2d(0u64, e8, top4[0u64], top4[1u64])
+    assert mat.valid
+    assert std.f64.abs(mat.cells[12u64] - 189030.0) < 0.1 // center (0%, 0%) == base
+    assert mat.cells[24u64] > mat.cells[0u64]
+    let m_sh = wb.create_sensitivity_sheet("Toplam", mat)
+    assert wb.sheets[m_sh].name == "Duyarlılık Matrisi"
+}
+
+test "industrial engineering suite pareto 80-20 spc control chart cpk and simplex lp solver" {
+    let wb = Workbook.with_sample_data()
+
+    // 1. Pareto 80/20 + ABC classification on Satışlar (Ürün × Tutar), excluding summary rows
+    let par = wb.run_pareto(0u64, 0u32, 4u32)
+    assert par.items.len() == 5u64
+    assert par.items[0u64].label == "4K Monitör"
+    assert par.items[0u64].abc_class == "A"
+    assert std.f64.abs(par.total - 189030.0) < 0.1
+    assert std.f64.abs(par.items[4u64].cum_pct - 100.0) < 0.01
+    let p_sh = wb.create_pareto_sheet(par)
+    assert wb.sheets[p_sh].name == "Pareto 80-20"
+
+    // 2. SPC I-MR Control Chart + ±3σ Out-Of-Control detection + Cp/Cpk
+    let spc_sh = wb.add_sheet("Kalite")
+    wb.set_cell(spc_sh, CellCoord.new(0u32, 0u32), "Ornek")
+    wb.set_cell(spc_sh, CellCoord.new(0u32, 1u32), "Cap_mm")
+    let vals: [f64; 10] = [10.0, 10.1, 9.9, 10.0, 10.1, 9.9, 10.0, 10.1, 10.0, 12.5] // #10 is massive +3σ spike!
+    let i: u64 = 0u64
+    while i < 10u64 {
+        wb.set_cell(spc_sh, CellCoord.new((i + 1u64).to_u32(), 0u32), "P${i + 1u64}")
+        wb.set_cell(spc_sh, CellCoord.new((i + 1u64).to_u32(), 1u32), format_number(vals[i]))
+        i += 1u64
+    }
+    let spc = wb.run_spc(spc_sh, 1u32, .Some(9.5), .Some(10.5))
+    assert spc.n == 10u32
+    assert spc.oob_count >= 1u32
+    assert spc.points[9u64].oob
+    let s_sh = wb.create_spc_sheet(spc)
+    assert wb.sheets[s_sh].name == "SPC Kontrol"
+
+    // 3. Pure-Blood Tableau Simplex LP Solver + Shadow Prices
+    // Maximize Z = 40*x1 + 30*x2 subject to x1 + x2 <= 12, 2*x1 + x2 <= 16 => optimal x1=4, x2=8, Z*=400, duals=[20, 10]
+    let a0: Vec<f64> = [1.0, 1.0]
+    let a1: Vec<f64> = [2.0, 1.0]
+    let lp = LpProblem {
+        title: "Test LP",
+        var_names: ["x1", "x2"],
+        con_names: ["C1", "C2"],
+        c_obj: [40.0, 30.0],
+        a_rows: [move a0, move a1],
+        b_rhs: [12.0, 16.0],
+    }
+    let sol = solve_lp_simplex(lp)
+    assert sol.optimal
+    assert std.f64.abs(sol.optimal_z - 400.0) < 1e-6
+    assert std.f64.abs(sol.x_vals[0u64] - 4.0) < 1e-6
+    assert std.f64.abs(sol.x_vals[1u64] - 8.0) < 1e-6
+    assert std.f64.abs(sol.shadow_prices[0u64] - 20.0) < 1e-6
+    assert std.f64.abs(sol.shadow_prices[1u64] - 10.0) < 1e-6
+
+    // Built-in IE preset + LP sheet generation
+    let sol_ie = solve_lp_simplex(make_ie_lp_preset(0u8))
+    assert sol_ie.optimal && sol_ie.optimal_z > 20000.0
+    let lp_sh = wb.create_lp_sheet(sol_ie)
+    assert wb.sheets[lp_sh].name == "LP Çözüm"
 }

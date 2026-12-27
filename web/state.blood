@@ -232,6 +232,22 @@ pub enum Msg {
     RetargetWhatIf,
     SetTornadoShock { pct: u32 },
     RunMonteCarlo { spread_pct: u32 },
+    SaveCurrentScenario,
+    CreatePresetScenarios,
+    LoadScenario { idx: u64 },
+    DeleteScenario { idx: u64 },
+    ExportScenarioSheet,
+    CycleMatrixRowDriver,
+    CycleMatrixColDriver,
+    ExportMatrixSheet,
+    ToggleIePanel,
+    SetIeTab { tab: IeTab },
+    CycleIeLabelCol,
+    CycleIeValCol,
+    ExportParetoSheet,
+    ExportSpcSheet,
+    RunIeLpPreset { preset: u8 },
+    ExportLpSheet,
     ToggleTrace,
     TakeSnapshot,
     ToggleDiff,
@@ -307,6 +323,18 @@ pub struct AppModel {
     pub whatif_tornado: core.TornadoReport = core.TornadoReport {}
     pub whatif_mc_spread: u32 = 15u32
     pub whatif_mc: core.MonteCarloReport = core.MonteCarloReport {}
+    pub whatif_scenarios: Vec<core.SavedScenario> = []
+    pub whatif_mat_row_idx: u64 = 0u64
+    pub whatif_mat_col_idx: u64 = 1u64
+    pub whatif_matrix: core.SensitivityMatrix = core.SensitivityMatrix {}
+    pub ie_open: bool = false
+    pub ie_tab: IeTab = .Pareto
+    pub ie_label_col: u32 = 0u32
+    pub ie_val_col: u32 = 4u32
+    pub ie_pareto: core.ParetoReport = core.ParetoReport {}
+    pub ie_spc: core.SpcReport = core.SpcReport {}
+    pub ie_lp_preset: u8 = 0u8
+    pub ie_lp: core.LpSolution = core.LpSolution {}
     pub trace_active: bool = false
     pub snapshot: Option<core.SheetSnapshot> = .None
     pub diff_active: bool = false

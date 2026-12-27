@@ -1,13 +1,15 @@
 namespace web
 
-pub const WHATIF_CARD_W: f32 = 436.0
-pub const WHATIF_CARD_H: f32 = 520.0
+pub const WHATIF_CARD_W: f32 = 468.0
+pub const WHATIF_CARD_H: f32 = 540.0
 
 @derive(Copy, Eq, Show)
 pub enum WhatIfTab {
     Sliders,
     Tornado,
     MonteCarlo,
+    Scenarios,
+    Matrix2D,
 }
 
 priv fn paint_tornado_canvas(mut c: ui.canvas.Ctx, rep: core.TornadoReport, dark: bool) {
@@ -179,11 +181,13 @@ pub fn draw_whatif_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                 tool_btn_w(mut v, "wi-x", "×", 28.0, btn_st, .ToggleWhatIf)
             }
 
-            // Sub-tabs: Kaydırıcılar | Kasırga (Tornado) | Monte Carlo
-            v.row("wi-tabs", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                v.button_box("wt-sl", "Kaydırıcılar", .Fill, .Hug, if s.whatif_tab is .Sliders { tab_on_st } else { btn_st }, .SetWhatIfTab { tab: .Sliders })
-                v.button_box("wt-tr", "Kasırga (Tornado)", .Fill, .Hug, if s.whatif_tab is .Tornado { tab_on_st } else { btn_st }, .SetWhatIfTab { tab: .Tornado })
+            // Sub-tabs: Kaydırıcılar | Kasırga | Monte Carlo | Senaryolar | 2D Matris
+            v.row("wi-tabs", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.button_box("wt-sl", "Kaydırıcı", .Fill, .Hug, if s.whatif_tab is .Sliders { tab_on_st } else { btn_st }, .SetWhatIfTab { tab: .Sliders })
+                v.button_box("wt-tr", "Kasırga", .Fill, .Hug, if s.whatif_tab is .Tornado { tab_on_st } else { btn_st }, .SetWhatIfTab { tab: .Tornado })
                 v.button_box("wt-mc", "Monte Carlo", .Fill, .Hug, if s.whatif_tab is .MonteCarlo { tab_on_st } else { btn_st }, .SetWhatIfTab { tab: .MonteCarlo })
+                v.button_box("wt-sc", "Senaryolar", .Fill, .Hug, if s.whatif_tab is .Scenarios { tab_on_st } else { btn_st }, .SetWhatIfTab { tab: .Scenarios })
+                v.button_box("wt-2d", "2D Matris", .Fill, .Hug, if s.whatif_tab is .Matrix2D { tab_on_st } else { btn_st }, .SetWhatIfTab { tab: .Matrix2D })
             }
 
             // Live KPI Target Impact Banner
@@ -336,6 +340,102 @@ pub fn draw_whatif_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                             }
                         } else {
                             v.text_box("mc-empty", "Yerel Monte Carlo simülasyonunu başlatmak için yukarıdaki belirsizlik oranını seçin.", .Fill, .Hug, sub_st)
+                        }
+                    }
+                    .Scenarios => {
+                        v.row("sc-act", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                            v.button_box("sc-save", "+ Mevcut Ayarı Kaydet", .Fill, .Hug, btn_st, .SaveCurrentScenario)
+                            v.button_box("sc-pre", "+ 3 Klasik Senaryo", .Fill, .Hug, btn_st, .CreatePresetScenarios)
+                        }
+                        if s.whatif_scenarios.len() == 0u64 {
+                            v.text_box("sc-empty", "Henüz kayıtlı senaryo yok. 'Kaydırıcı' sekmesinde ayar yapıp kaydedebilir veya tek tıkla Kötümser / Baz / İyimser üretebilirsiniz.", .Fill, .Hug, sub_st)
+                        } else {
+                            let si: u64 = 0u64
+                            while si < s.whatif_scenarios.len() && si < 6u64 {
+                                let sc = s.whatif_scenarios[si]
+                                let sidx = si
+                                let ov_s = core.format_value_with_fmt(.Number { v: sc.output_val }, .Number { decimals: 0u8, thousands: true })
+                                let d_sign = if sc.delta_vs_base > 0.01 { "+" } else { "" }
+                                let dv_s = "${d_sign}${core.format_value_with_fmt(.Number { v: sc.delta_vs_base }, .Number { decimals: 0u8, thousands: true })}"
+                                let d_st_sc = if sc.delta_vs_base > 0.01 { pos_r_st } else if sc.delta_vs_base < -0.01 { neg_r_st } else { val_r_st }
+                                v.row("scr-${si}", ui.Box { w: .Fill, h: .Fixed(28.0), gap: 5.0, align: .Center, style: kpi_box_st }) { mut v =>
+                                    v.text_box("nm", sc.name.clone(), .Fill, .Hug, lbl_st)
+                                    v.text_box("ov", "${ov_s} (${dv_s})", .Fixed(152.0), .Hug, d_st_sc)
+                                    tool_btn_w(mut v, "ld", "Yükle", 52.0, btn_st, .LoadScenario { idx: sidx })
+                                    tool_btn_w(mut v, "dl", "×", 24.0, btn_st, .DeleteScenario { idx: sidx })
+                                }
+                                si += 1u64
+                            }
+                            v.row("sc-exp", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                                v.button_box("sc-sheet", "Senaryo Özeti Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportScenarioSheet)
+                            }
+                        }
+                    }
+                    .Matrix2D => {
+                        let mat = s.whatif_matrix
+                        v.row("m2-pick", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                            v.button_box("m2-r", "Satır: ${mat.row_label}", .Fill, .Hug, btn_st, .CycleMatrixRowDriver)
+                            v.button_box("m2-c", "Sütun: ${mat.col_label}", .Fill, .Hug, btn_st, .CycleMatrixColDriver)
+                        }
+                        if mat.valid {
+                            let hdr_c_st = v.style(ui.Style { bg: .Some(pal.header_bg), color: .Some(pal.muted), font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), text_align: .Some(.Center), pad: ui.Insets.xy(2.0, 4.0), radius: 3.0 })
+                            // Column header row (-20%, -10%, 0%, +10%, +20%)
+                            v.row("m2-hd", ui.Box { w: .Fill, h: .Fixed(24.0), gap: 3.0, align: .Center }) { mut v =>
+                                v.text_box("c0", "Sat\\Süt", .Fixed(62.0), .Fill, hdr_c_st)
+                                let ci: u64 = 0u64
+                                while ci < 5u64 {
+                                    let p = mat.pcts[ci]
+                                    let pl = if p > 0i32 { "+%${p}" } else { "%${p}" }
+                                    v.text_box("ch-${ci}", pl, .Fill, .Fill, hdr_c_st)
+                                    ci += 1u64
+                                }
+                            }
+                            // 5x5 Heatmap cells
+                            let span_m = if mat.max_out > mat.min_out { mat.max_out - mat.min_out } else { 1.0 }
+                            let ri: u64 = 0u64
+                            while ri < 5u64 {
+                                let rp = mat.pcts[ri]
+                                let rl = if rp > 0i32 { "+%${rp}" } else { "%${rp}" }
+                                v.row("m2-r-${ri}", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 3.0, align: .Center }) { mut v =>
+                                    v.text_box("rh", rl, .Fixed(62.0), .Fill, hdr_c_st)
+                                    let ci: u64 = 0u64
+                                    while ci < 5u64 {
+                                        let ov = mat.cells[ri * 5u64 + ci]
+                                        let is_base_c = ri == 2u64 && ci == 2u64
+                                        let diff_b = ov - mat.base_output
+                                        let norm = std.f64.abs(diff_b) / (span_m * 0.5)
+                                        let alpha = if norm > 1.0 { 0.42 } else { 0.12 + norm.to_f32() * 0.30 }
+                                        let bg_c = if is_base_c {
+                                            ui.Color.from_rgb(0x3b82f6u32, 0.28)
+                                        } else if diff_b > 0.01 {
+                                            ui.Color.from_rgb(0x10b981u32, alpha)
+                                        } else if diff_b < -0.01 {
+                                            ui.Color.from_rgb(0xe11d48u32, alpha)
+                                        } else {
+                                            pal.bg
+                                        }
+                                        let cell_st = v.style(ui.Style {
+                                            bg: .Some(bg_c),
+                                            border_w: if is_base_c { 1.5 } else { 0.5 },
+                                            border: .Some(if is_base_c { ui.Color.from_rgb(0x3b82f6u32, 0.95) } else { pal.border }),
+                                            color: .Some(pal.text),
+                                            font: ui.Font.sized(10.5, if is_base_c { ui.FACE_BOLD } else { ui.FACE_TABULAR_MONO }),
+                                            text_align: .Some(.Center),
+                                            pad: ui.Insets.xy(2.0, 4.0),
+                                            radius: 3.0,
+                                        })
+                                        let disp_c = core.format_value_with_fmt(.Number { v: ov }, .Number { decimals: 0u8, thousands: true })
+                                        v.text_box("mc-${ci}", disp_c, .Fill, .Fill, cell_st)
+                                        ci += 1u64
+                                    }
+                                }
+                                ri += 1u64
+                            }
+                            v.row("m2-exp", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                                v.button_box("m2-sheet", "Duyarlılık Matrisi Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportMatrixSheet)
+                            }
+                        } else {
+                            v.text_box("m2-empty", "2D Duyarlılık Matrisi için en az 1 sayısal etken gerekir.", .Fill, .Hug, sub_st)
                         }
                     }
                 }

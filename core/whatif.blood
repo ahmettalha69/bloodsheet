@@ -407,3 +407,249 @@ pub fn Workbook.run_monte_carlo(
     }
     rep
 }
+
+// --- Faz E2: Named Scenario Manager & 2D Sensitivity Matrix (Heatmap Data Table) ---
+
+/// A saved named scenario storing percentage adjustments per driver index.
+pub struct SavedScenario {
+    pub name: str = ""
+    pub deltas: Vec<i32> = []
+    pub output_val: f64 = 0.0
+    pub delta_vs_base: f64 = 0.0
+}
+
+/// 5x5 Two-Variable Sensitivity Matrix (Row Driver × Col Driver) evaluated at [-20%, -10%, 0%, +10%, +20%].
+pub struct SensitivityMatrix {
+    pub row_label: str = ""
+    pub col_label: str = ""
+    pub row_inputs: [f64; 5] = [0.0; 5]
+    pub col_inputs: [f64; 5] = [0.0; 5]
+    pub pcts: [i32; 5] = [-20i32, -10i32, 0i32, 10i32, 20i32]
+    pub base_output: f64 = 0.0
+    pub min_out: f64 = 0.0
+    pub max_out: f64 = 0.0
+    pub cells: [f64; 25] = [0.0; 25]
+    pub valid: bool = false
+}
+
+/// Evaluates a named scenario's driver deltas without permanently mutating the workbook or Undo history.
+pub fn Workbook.eval_scenario_output(
+    mut wb: Workbook,
+    target_sheet: u64,
+    target_coord: CellCoord,
+    drivers: [WhatIfDriver],
+    deltas: [i32],
+) -> f64 {
+    if target_sheet >= wb.sheets.len() {
+        return 0.0
+    }
+    let undo_len = wb.undo_stack.len()
+    let i: u64 = 0u64
+    while i < drivers.len() && i < deltas.len() {
+        let d = deltas[i]
+        if d != 0i32 {
+            let v = drivers[i].base_val * (1.0 + d.to_f64() / 100.0)
+            wb.set_cell(drivers[i].sheet_idx, drivers[i].coord, format_number(v))
+        } else {
+            wb.set_cell(drivers[i].sheet_idx, drivers[i].coord, drivers[i].orig_raw)
+        }
+        i += 1u64
+    }
+    let res: f64 = match wb.get_value(target_sheet, target_coord) {
+        .Number { v } => if std.f64.is_finite(v) { v } else { 0.0 },
+        _ => 0.0,
+    }
+    // Restore exact original raw cells
+    let ri: u64 = 0u64
+    while ri < drivers.len() {
+        wb.set_cell(drivers[ri].sheet_idx, drivers[ri].coord, drivers[ri].orig_raw)
+        ri += 1u64
+    }
+    whatif_trim_undo(mut wb, undo_len)
+    res
+}
+
+/// Generates a formatted `Senaryo Özeti` comparison sheet showing all saved scenarios side-by-side.
+pub fn Workbook.create_scenario_summary_sheet(
+    mut wb: Workbook,
+    target_label: str,
+    base_output: f64,
+    drivers: [WhatIfDriver],
+    scenarios: [SavedScenario],
+) -> u64 {
+    let name = "Senaryo Özeti"
+    let sh: u64 = if wb.find_sheet(name) is .Some(existing) {
+        wb.sheets[existing] = Sheet.new(name, 0x5c30_0001u64 + existing)
+        existing
+    } else {
+        wb.add_sheet(name)
+    }
+
+    let items: Vec<(CellCoord, str)> = []
+    items.push((CellCoord.new(0u32, 0u32), "Parametre / Metrik"))
+    items.push((CellCoord.new(0u32, 1u32), "Baz (Mevcut)"))
+    let si: u64 = 0u64
+    while si < scenarios.len() {
+        items.push((CellCoord.new(0u32, (si + 2u64).to_u32()), scenarios[si].name.clone()))
+        si += 1u64
+    }
+
+    // Driver rows
+    let di: u64 = 0u64
+    while di < drivers.len() {
+        let r = (di + 1u64).to_u32()
+        items.push((CellCoord.new(r, 0u32), drivers[di].label.clone()))
+        items.push((CellCoord.new(r, 1u32), format_number(drivers[di].base_val)))
+        let s2: u64 = 0u64
+        while s2 < scenarios.len() {
+            let dp: i32 = if di < scenarios[s2].deltas.len() { scenarios[s2].deltas[di] } else { 0i32 }
+            let val = drivers[di].base_val * (1.0 + dp.to_f64() / 100.0)
+            items.push((CellCoord.new(r, (s2 + 2u64).to_u32()), format_number(std.f64.round(val * 100.0) / 100.0)))
+            s2 += 1u64
+        }
+        di += 1u64
+    }
+
+    // KPI Output row & Delta row
+    let r_out = (drivers.len() + 2u64).to_u32()
+    let r_del = r_out + 1u32
+    let r_pct = r_out + 2u32
+    items.push((CellCoord.new(r_out, 0u32), "Hedef: ${target_label}"))
+    items.push((CellCoord.new(r_out, 1u32), format_number(base_output)))
+    items.push((CellCoord.new(r_del, 0u32), "Fark (Baz'a Göre)"))
+    items.push((CellCoord.new(r_del, 1u32), "0"))
+    items.push((CellCoord.new(r_pct, 0u32), "Fark (%)"))
+    items.push((CellCoord.new(r_pct, 1u32), "0"))
+
+    let s3: u64 = 0u64
+    while s3 < scenarios.len() {
+        let col = (s3 + 2u64).to_u32()
+        let ov = scenarios[s3].output_val
+        let dv = ov - base_output
+        let pv = if std.f64.abs(base_output) > 1e-9 { dv / base_output } else { 0.0 }
+        items.push((CellCoord.new(r_out, col), format_number(std.f64.round(ov * 100.0) / 100.0)))
+        items.push((CellCoord.new(r_del, col), format_number(std.f64.round(dv * 100.0) / 100.0)))
+        items.push((CellCoord.new(r_pct, col), format_number(std.f64.round(pv * 10000.0) / 10000.0)))
+        s3 += 1u64
+    }
+
+    wb.set_cells_batch(sh, items.view_of())
+    let last_c = (scenarios.len() + 1u64).to_u32()
+    wb.format_as_table(sh, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(r_pct, last_c) }, 1u8)
+    wb.set_range_num_fmt(sh, CellRange { start: CellCoord.new(r_pct, 1u32), end: CellCoord.new(r_pct, last_c) }, .Percent { decimals: 1u8 })
+    wb.set_col_width(sh, 0u32, 200.0)
+    sh
+}
+
+/// Evaluates a 5×5 Two-Variable Sensitivity Matrix (Row Driver × Col Driver) across [-20%, -10%, 0%, +10%, +20%]
+/// cleanly restoring both drivers and keeping Undo history intact.
+pub fn Workbook.run_sensitivity_2d(
+    mut wb: Workbook,
+    target_sheet: u64,
+    target_coord: CellCoord,
+    row_drv: WhatIfDriver,
+    col_drv: WhatIfDriver,
+) -> SensitivityMatrix {
+    let mat = SensitivityMatrix {
+        row_label: row_drv.label.clone(),
+        col_label: col_drv.label.clone(),
+    }
+    if target_sheet >= wb.sheets.len() {
+        return mat
+    }
+    let base_out: f64 = match wb.get_value(target_sheet, target_coord) {
+        .Number { v } => if std.f64.is_finite(v) { v } else { return mat },
+        _ => return mat,
+    }
+    mat.base_output = base_out
+
+    let undo_len = wb.undo_stack.len()
+    let same_cell = row_drv.sheet_idx == col_drv.sheet_idx && row_drv.coord == col_drv.coord
+    let first = true
+
+    let ri: u64 = 0u64
+    while ri < 5u64 {
+        let rp = mat.pcts[ri].to_f64() / 100.0
+        let rv = row_drv.base_val * (1.0 + rp)
+        mat.row_inputs[ri] = rv
+        let ci: u64 = 0u64
+        while ci < 5u64 {
+            let cp = mat.pcts[ci].to_f64() / 100.0
+            let cv = col_drv.base_val * (1.0 + cp)
+            if ri == 0u64 { mat.col_inputs[ci] = cv }
+            if same_cell {
+                let comb = row_drv.base_val * (1.0 + rp + cp)
+                wb.set_cell(row_drv.sheet_idx, row_drv.coord, format_number(comb))
+            } else {
+                wb.set_cell(row_drv.sheet_idx, row_drv.coord, format_number(rv))
+                wb.set_cell(col_drv.sheet_idx, col_drv.coord, format_number(cv))
+            }
+            let ov: f64 = match wb.get_value(target_sheet, target_coord) {
+                .Number { v } => if std.f64.is_finite(v) { v } else { base_out },
+                _ => base_out,
+            }
+            mat.cells[ri * 5u64 + ci] = ov
+            if first {
+                mat.min_out = ov
+                mat.max_out = ov
+                first = false
+            } else {
+                if ov < mat.min_out { mat.min_out = ov }
+                if ov > mat.max_out { mat.max_out = ov }
+            }
+            ci += 1u64
+        }
+        ri += 1u64
+    }
+
+    // Restore both drivers silently
+    wb.set_cell(row_drv.sheet_idx, row_drv.coord, row_drv.orig_raw)
+    if !same_cell {
+        wb.set_cell(col_drv.sheet_idx, col_drv.coord, col_drv.orig_raw)
+    }
+    whatif_trim_undo(mut wb, undo_len)
+    mat.valid = true
+    mat
+}
+
+/// Writes the 5×5 2D Sensitivity Matrix with ColorScale heatmap into a dedicated `Duyarlılık Matrisi` sheet.
+pub fn Workbook.create_sensitivity_sheet(mut wb: Workbook, target_label: str, mat: SensitivityMatrix) -> u64 {
+    let name = "Duyarlılık Matrisi"
+    let sh: u64 = if wb.find_sheet(name) is .Some(existing) {
+        wb.sheets[existing] = Sheet.new(name, 0x5e20_0001u64 + existing)
+        existing
+    } else {
+        wb.add_sheet(name)
+    }
+
+    let items: Vec<(CellCoord, str)> = []
+    items.push((CellCoord.new(0u32, 0u32), "${target_label} (${mat.row_label} \\ ${mat.col_label})"))
+    let ci: u64 = 0u64
+    while ci < 5u64 {
+        let p = mat.pcts[ci]
+        let p_s = if p > 0i32 { "+%${p}" } else { "%${p}" }
+        items.push((CellCoord.new(0u32, (ci + 1u64).to_u32()), "${format_number(std.f64.round(mat.col_inputs[ci] * 10.0) / 10.0)} (${p_s})"))
+        ci += 1u64
+    }
+    let ri: u64 = 0u64
+    while ri < 5u64 {
+        let p = mat.pcts[ri]
+        let p_s = if p > 0i32 { "+%${p}" } else { "%${p}" }
+        items.push((CellCoord.new((ri + 1u64).to_u32(), 0u32), "${format_number(std.f64.round(mat.row_inputs[ri] * 10.0) / 10.0)} (${p_s})"))
+        let c2: u64 = 0u64
+        while c2 < 5u64 {
+            let ov = mat.cells[ri * 5u64 + c2]
+            items.push((CellCoord.new((ri + 1u64).to_u32(), (c2 + 1u64).to_u32()), format_number(std.f64.round(ov * 100.0) / 100.0)))
+            c2 += 1u64
+        }
+        ri += 1u64
+    }
+    wb.set_cells_batch(sh, items.view_of())
+    wb.format_as_table(sh, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(5u32, 5u32) }, 4u8)
+    wb.add_cond_rule(sh, CondFormatRule {
+        range: CellRange { start: CellCoord.new(1u32, 1u32), end: CellCoord.new(5u32, 5u32) },
+        op: .ColorScale,
+    })
+    wb.set_col_width(sh, 0u32, 210.0)
+    sh
+}

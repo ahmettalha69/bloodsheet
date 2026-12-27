@@ -1621,6 +1621,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                         tool_btn(mut v, "f-cf", "Koşul Yöneticisi", if s.cf_mgr_open { fmt_on_st } else { fmt_btn_st }, .ToggleCfManager)
                         tool_btn(mut v, "f-goal", "Hedef Ara", if s.goal_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenGoalBar)
                         tool_btn_w(mut v, "f-whatif", "Ya Öyle Olsaydı", estimate_btn_w("Ya Öyle Olsaydı", 11.5, 9.0), if s.whatif_open { fmt_on_st } else { fmt_btn_st }, .ToggleWhatIf)
+                        tool_btn_w(mut v, "f-ie", "Mühendislik", estimate_btn_w("Mühendislik", 11.5, 9.0), if s.ie_open { fmt_on_st } else { fmt_btn_st }, .ToggleIePanel)
                         tool_btn(mut v, "f-prof", "Sütun Profili", if s.profile_open { fmt_on_st } else { fmt_btn_st }, .ToggleProfile)
                     }
                     .View => {
@@ -2282,6 +2283,9 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
         }
         if s.whatif_open && s.context_menu is .None && s.sheet_menu is .None {
             draw_whatif_panel(s, pal, mut v)
+        }
+        if s.ie_open && s.context_menu is .None && s.sheet_menu is .None {
+            draw_ie_panel(s, pal, mut v)
         }
         if s.val_dropdown_open && s.context_menu is .None && s.sheet_menu is .None {
             if s.wb.validation_for(sh_idx, s.active) is .Some(vr) {
