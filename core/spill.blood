@@ -13,6 +13,7 @@ pub fn is_dynamic_array_ast(ast: FormulaAst) -> bool {
         .Call { name, .. } => {
             let fn_name = normalize_fn_name(name)
             fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SEQUENCE"
+                || fn_name == "TRANSPOSE" || fn_name == "MINVERSE" || fn_name == "MMULT"
         }
         _ => false,
     }
@@ -312,7 +313,97 @@ priv fn eval_filter_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, 
     out
 }
 
-/// Evaluates a dynamic array root AST (`FILTER`, `UNIQUE`, `SORT`, `SEQUENCE`) into a 2D value matrix.
+priv fn range_to_num_matrix(wb: Workbook, sheet_idx: u64, ast: FormulaAst, arg_id: u32) -> Vec<Vec<f64>> fails { CellError } {
+    let .Some((sh, range)) = resolve_range_arg(wb, sheet_idx, ast, arg_id) else { fail .Value }
+    let raw = read_2d_range(wb, sh, range)?
+    if raw.len() == 0u64 || raw[0u64].len() == 0u64 {
+        fail .Value
+    }
+    if raw.len() > 24u64 || raw[0u64].len() > 24u64 {
+        fail .Value
+    }
+    let out: Vec<Vec<f64>> = []
+    for row in raw {
+        let nr: Vec<f64> = []
+        for cell in row {
+            match cell {
+                .Number { v } => {
+                    if !std.f64.is_finite(v) { fail .Num }
+                    nr.push(v)
+                }
+                .Empty => nr.push(0.0),
+                .Bool { b } => nr.push(if b { 1.0 } else { 0.0 }),
+                .Error { e } => fail e,
+                .Text { .. } => fail .Value,
+            }
+        }
+        out.push(move nr)
+    }
+    out
+}
+
+priv fn eval_transpose_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32]) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() != 1u64 { fail .Value }
+    let _ = eval_coord
+    let .Some((src_sh, src_range)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { fail .Value }
+    let mat = read_2d_range(wb, src_sh, src_range)?
+    let n_rows = mat.len()
+    if n_rows == 0u64 { fail .Value }
+    let n_cols = mat[0u64].len()
+    if n_cols == 0u64 { fail .Value }
+    let out: Vec<Vec<CellValue>> = []
+    let c: u64 = 0u64
+    while c < n_cols {
+        let new_row: Vec<CellValue> = []
+        let r: u64 = 0u64
+        while r < n_rows {
+            new_row.push(mat[r][c].clone_val())
+            r += 1u64
+        }
+        out.push(move new_row)
+        c += 1u64
+    }
+    out
+}
+
+priv fn eval_minverse_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32]) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() != 1u64 { fail .Value }
+    let _ = eval_coord
+    let nums = range_to_num_matrix(wb, sheet_idx, ast, args[0u64])?
+    let n = nums.len()
+    if n == 0u64 || nums[0u64].len() != n {
+        fail .Value
+    }
+    let .Some(inv) = matrix_inverse(nums.view_of()) else { fail .Num }
+    let out: Vec<Vec<CellValue>> = []
+    for row in inv {
+        let cr: Vec<CellValue> = []
+        for v in row {
+            cr.push(.Number { v })
+        }
+        out.push(move cr)
+    }
+    out
+}
+
+priv fn eval_mmult_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32]) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() != 2u64 { fail .Value }
+    let _ = eval_coord
+    let a = range_to_num_matrix(wb, sheet_idx, ast, args[0u64])?
+    let b = range_to_num_matrix(wb, sheet_idx, ast, args[1u64])?
+    let .Some(prod) = matrix_multiply(a.view_of(), b.view_of()) else { fail .Value }
+    let out: Vec<Vec<CellValue>> = []
+    for row in prod {
+        let cr: Vec<CellValue> = []
+        for v in row {
+            cr.push(.Number { v })
+        }
+        out.push(move cr)
+    }
+    out
+}
+
+/// Evaluates a dynamic array root AST (`FILTER`, `UNIQUE`, `SORT`, `SEQUENCE`, `TRANSPOSE`, `MINVERSE`, `MMULT`) into a 2D value matrix.
 pub fn eval_dynamic_array(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst) -> Vec<Vec<CellValue>> fails { CellError } {
     let idx = ast.root.to_u64()
     if idx >= ast.nodes.len() {
@@ -332,6 +423,15 @@ pub fn eval_dynamic_array(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, a
             }
             if fn_name == "FILTER" {
                 return eval_filter_matrix(wb, sheet_idx, eval_coord, ast, args.view_of())?
+            }
+            if fn_name == "TRANSPOSE" {
+                return eval_transpose_matrix(wb, sheet_idx, eval_coord, ast, args.view_of())?
+            }
+            if fn_name == "MINVERSE" {
+                return eval_minverse_matrix(wb, sheet_idx, eval_coord, ast, args.view_of())?
+            }
+            if fn_name == "MMULT" {
+                return eval_mmult_matrix(wb, sheet_idx, eval_coord, ast, args.view_of())?
             }
             fail .Name
         }

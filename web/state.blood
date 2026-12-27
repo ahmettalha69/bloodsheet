@@ -51,6 +51,7 @@ pub enum RibbonTab {
     Home,
     Insert,
     Data,
+    Math,
     View,
 }
 
@@ -248,6 +249,25 @@ pub enum Msg {
     ExportSpcSheet,
     RunIeLpPreset { preset: u8 },
     ExportLpSheet,
+    ToggleMathPanel,
+    OpenMathTab { tab: MathTab },
+    OpenMathOde,
+    RefreshMathMatrix,
+    ExportMathMatrixSheet,
+    CalcExprChange { change: ui.FieldChange },
+    PickCalcPreset { preset: u8 },
+    RunCalculus,
+    ExportCalculusSheet,
+    CycleRegXCol,
+    CycleRegYCol,
+    SetRegKind { kind: core.RegModelKind },
+    ExportRegSheet,
+    SetFftOdeSub { is_ode: bool },
+    CycleFftCol,
+    PickOdePreset { preset: u8 },
+    ExportFftSheet,
+    ExportOdeSheet,
+    InsertMathFormula { tpl: str },
     ToggleTrace,
     TakeSnapshot,
     ToggleDiff,
@@ -335,6 +355,23 @@ pub struct AppModel {
     pub ie_spc: core.SpcReport = core.SpcReport {}
     pub ie_lp_preset: u8 = 0u8
     pub ie_lp: core.LpSolution = core.LpSolution {}
+    pub math_open: bool = false
+    pub math_tab: MathTab = .Matrix
+    pub math_matrix: core.MatrixReport = core.MatrixReport {}
+    pub math_calc_field: ui.TextField = ui.TextField {}
+    pub math_calc_a: f64 = -3.0
+    pub math_calc_b: f64 = 3.0
+    pub math_calc_preset: u8 = 0u8
+    pub math_calc: core.CalculusReport = core.CalculusReport {}
+    pub math_reg_x: u32 = 2u32
+    pub math_reg_y: u32 = 4u32
+    pub math_reg_kind: core.RegModelKind = .Linear
+    pub math_reg: core.RegressionReport = core.RegressionReport {}
+    pub math_is_ode: bool = false
+    pub math_fft_col: u32 = 4u32
+    pub math_fft: core.FftReport = core.FftReport {}
+    pub math_ode_preset: u8 = 0u8
+    pub math_ode: core.OdeReport = core.OdeReport {}
     pub trace_active: bool = false
     pub snapshot: Option<core.SheetSnapshot> = .None
     pub diff_active: bool = false

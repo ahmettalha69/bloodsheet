@@ -305,6 +305,13 @@ pub fn hit_floating_overlay(s: AppModel, x: f32, y: f32) -> bool {
             return true
         }
     }
+    if s.math_open {
+        let mx = if s.viewport_w > MATH_CARD_W + 16.0 { s.viewport_w - MATH_CARD_W - 12.0 } else { 12.0 }
+        let my = s.grid_top_y() + 8.0
+        if x >= mx && x <= mx + MATH_CARD_W && y >= my && y <= my + MATH_CARD_H {
+            return true
+        }
+    }
     if s.whatif_open {
         let wx = if s.viewport_w > WHATIF_CARD_W + 16.0 { s.viewport_w - WHATIF_CARD_W - 12.0 } else { 12.0 }
         let wy = s.grid_top_y() + 8.0
@@ -973,6 +980,14 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 let n = s.find_matches.len()
                 s.find_index = (s.find_index + 1u64) % n
                 jump_to_current_match(mut s)
+            } else if s.math_open && s.math_tab is .Calculus && !s.formula_dirty {
+                s.math_calc = core.run_calculus(s.math_calc_field.value, s.math_calc_a, s.math_calc_b)
+                s.status_msg = if s.math_calc.valid {
+                    "Kalkülüs tamamlandı · ∫ = ${core.format_number(std.f64.round(s.math_calc.integral * 1000.0) / 1000.0)}"
+                } else {
+                    "Kalkülüs ifadesi ayrıştırılamadı"
+                }
+                cmds.focus(ui.Id.none())
             } else {
                 let text = s.formula_field.value.clone()
                 if s.wb.validate_input(s.wb.active_sheet, s.active, text) is .Some(err_msg) {
@@ -1738,6 +1753,10 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .ToggleChart => {
             close_all_popovers(mut s)
             s.chart_open = !s.chart_open
+            if s.chart_open {
+                s.math_open = false
+                s.ie_open = false
+            }
             s.status_msg = if s.chart_open { "Grafik paneli açıldı (${s.chart_kind.label()})" } else { "Grafik paneli kapatıldı" }
         }
         .SetChartKind { kind } => {
@@ -1832,9 +1851,13 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .ToggleProfile => {
             close_all_popovers(mut s)
             s.profile_open = !s.profile_open
-            if s.profile_open && s.whatif_open {
-                whatif_revert_preview(mut s)
-                s.whatif_open = false
+            if s.profile_open {
+                if s.whatif_open {
+                    whatif_revert_preview(mut s)
+                    s.whatif_open = false
+                }
+                s.ie_open = false
+                s.math_open = false
             }
             s.status_msg = if s.profile_open { "Canlı sütun veri profili açıldı" } else { "Sütun profili kapatıldı" }
         }
@@ -1848,6 +1871,7 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 s.profile_open = false
                 s.chart_open = false
                 s.ie_open = false
+                s.math_open = false
                 whatif_init_for_active(mut s)
                 s.whatif_open = true
             }
@@ -2054,6 +2078,7 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 if s.whatif_open { whatif_revert_preview(mut s); s.whatif_open = false }
                 s.profile_open = false
                 s.chart_open = false
+                s.math_open = false
                 ie_refresh(mut s)
                 s.ie_open = true
                 s.status_msg = "Endüstri Mühendisliği paketi açıldı (Pareto / SPC / Simplex LP)"
@@ -2112,6 +2137,184 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 sync_formula_from_active(mut s)
                 s.status_msg = "LP Çözüm sayfası oluşturuldu"
             }
+        }
+        .ToggleMathPanel => {
+            close_all_popovers(mut s)
+            if s.math_open {
+                s.math_open = false
+                s.status_msg = "Yüksek Matematik Laboratuvarı kapatıldı"
+            } else {
+                if s.whatif_open { whatif_revert_preview(mut s); s.whatif_open = false }
+                s.profile_open = false
+                s.chart_open = false
+                s.ie_open = false
+                math_refresh(mut s)
+                s.math_open = true
+                s.status_msg = "Yüksek Matematik Laboratuvarı açıldı"
+            }
+        }
+        .OpenMathTab { tab } => {
+            close_all_popovers(mut s)
+            if s.whatif_open { whatif_revert_preview(mut s); s.whatif_open = false }
+            s.profile_open = false
+            s.chart_open = false
+            s.ie_open = false
+            s.math_tab = tab
+            if tab is .FftOde { s.math_is_ode = false }
+            math_refresh(mut s)
+            s.math_open = true
+            s.status_msg = match tab {
+                .Matrix => "Matris & Lineer Cebir laboratuvarı hazır"
+                .Calculus => "Kalkülüs (Türev, Simpson İntegral, Kök Bulucu) hazır"
+                .Regression => "Eğri Uydurma & Regresyon laboratuvarı hazır"
+                .FftOde => "Radix-2 FFT Spektrum analizi hazır"
+            }
+        }
+        .OpenMathOde => {
+            close_all_popovers(mut s)
+            if s.whatif_open { whatif_revert_preview(mut s); s.whatif_open = false }
+            s.profile_open = false
+            s.chart_open = false
+            s.ie_open = false
+            s.math_tab = .FftOde
+            s.math_is_ode = true
+            math_refresh(mut s)
+            s.math_open = true
+            s.status_msg = "Diferansiyel Denklem Çözücü (RK4) hazır"
+        }
+        .RefreshMathMatrix => {
+            s.math_matrix = s.wb.analyze_matrix_selection(s.wb.active_sheet, s.selection_range())
+            s.status_msg = "Matris güncellendi (${s.math_matrix.rows}×${s.math_matrix.cols})"
+        }
+        .ExportMathMatrixSheet => {
+            if s.math_matrix.rows > 0u64 {
+                let sh = s.wb.create_matrix_sheet(s.math_matrix)
+                s.wb.select_sheet(sh)
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                s.math_open = false
+                sync_formula_from_active(mut s)
+                s.status_msg = "Matris Sonuç sayfası oluşturuldu"
+            }
+        }
+        .CalcExprChange { change } => {
+            let _ = s.math_calc_field.apply_change(change)
+        }
+        .PickCalcPreset { preset } => {
+            s.math_calc_preset = preset
+            if preset == 0u8 {
+                s.math_calc_field.set("x^2 - 4")
+                s.math_calc_a = -3.0
+                s.math_calc_b = 3.0
+            } else if preset == 1u8 {
+                s.math_calc_field.set("sin(x) + 0.3*x")
+                s.math_calc_a = -4.0
+                s.math_calc_b = 4.0
+            } else {
+                s.math_calc_field.set("exp(-0.5*x^2)")
+                s.math_calc_a = -3.0
+                s.math_calc_b = 3.0
+            }
+            s.math_calc = core.run_calculus(s.math_calc_field.value, s.math_calc_a, s.math_calc_b)
+            s.status_msg = "Kalkülüs hesaplandı: f(x) = ${s.math_calc_field.value}"
+        }
+        .RunCalculus => {
+            let expr = s.math_calc_field.value.trim()
+            if expr.is_empty() {
+                s.math_calc_field.set("x^2 - 4")
+            }
+            s.math_calc = core.run_calculus(s.math_calc_field.value, s.math_calc_a, s.math_calc_b)
+            s.status_msg = if s.math_calc.valid {
+                "Kalkülüs tamamlandı · ∫ = ${core.format_number(std.f64.round(s.math_calc.integral * 1000.0) / 1000.0)}"
+            } else {
+                "Kalkülüs ifadesi ayrıştırılamadı"
+            }
+        }
+        .ExportCalculusSheet => {
+            if s.math_calc.valid {
+                let sh = s.wb.create_calculus_sheet(s.math_calc)
+                s.wb.select_sheet(sh)
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                s.math_open = false
+                sync_formula_from_active(mut s)
+                s.status_msg = "Kalkülüs sayfası oluşturuldu"
+            }
+        }
+        .CycleRegXCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.math_reg_x = (s.math_reg_x + 1u32) % lim
+            s.math_reg = s.wb.run_regression(s.wb.active_sheet, s.math_reg_x, s.math_reg_y, s.math_reg_kind)
+        }
+        .CycleRegYCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.math_reg_y = (s.math_reg_y + 1u32) % lim
+            s.math_reg = s.wb.run_regression(s.wb.active_sheet, s.math_reg_x, s.math_reg_y, s.math_reg_kind)
+        }
+        .SetRegKind { kind } => {
+            s.math_reg_kind = kind
+            s.math_reg = s.wb.run_regression(s.wb.active_sheet, s.math_reg_x, s.math_reg_y, s.math_reg_kind)
+            s.status_msg = "Regresyon modeli: ${kind.label()}"
+        }
+        .ExportRegSheet => {
+            if s.math_reg.valid {
+                let sh = s.wb.create_regression_sheet(s.math_reg)
+                s.wb.select_sheet(sh)
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                s.math_open = false
+                sync_formula_from_active(mut s)
+                s.status_msg = "Regresyon sayfası oluşturuldu"
+            }
+        }
+        .SetFftOdeSub { is_ode } => {
+            s.math_is_ode = is_ode
+            if is_ode {
+                math_run_ode_preset(mut s, s.math_ode_preset)
+            } else {
+                s.math_fft = s.wb.run_fft(s.wb.active_sheet, s.math_fft_col)
+            }
+        }
+        .CycleFftCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.math_fft_col = (s.math_fft_col + 1u32) % lim
+            s.math_fft = s.wb.run_fft(s.wb.active_sheet, s.math_fft_col)
+        }
+        .PickOdePreset { preset } => {
+            s.math_ode_preset = preset
+            math_run_ode_preset(mut s, preset)
+            s.status_msg = "ODE (RK4) çözüldü: ${s.math_ode.title}"
+        }
+        .ExportFftSheet => {
+            if s.math_fft.mags.len() > 0u64 {
+                let sh = s.wb.create_fft_sheet(s.math_fft)
+                s.wb.select_sheet(sh)
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                s.math_open = false
+                sync_formula_from_active(mut s)
+                s.status_msg = "FFT Spektrum sayfası oluşturuldu"
+            }
+        }
+        .ExportOdeSheet => {
+            if s.math_ode.valid {
+                let sh = s.wb.create_ode_sheet(s.math_ode)
+                s.wb.select_sheet(sh)
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                s.math_open = false
+                sync_formula_from_active(mut s)
+                s.status_msg = "ODE (RK4) sayfası oluşturuldu"
+            }
+        }
+        .InsertMathFormula { tpl } => {
+            s.formula_field.set(tpl.clone())
+            s.formula_dirty = true
+            cmds.focus(formula_input_id())
+            s.status_msg = "Formül şablonu eklendi (${tpl}) — Enter ile uygulayın"
         }
         .ToggleTrace => {
             s.trace_active = !s.trace_active
@@ -2267,6 +2470,61 @@ priv fn ie_refresh(mut s: AppModel) {
     s.ie_spc = s.wb.run_spc(sh, s.ie_val_col, .None, .None)
     if !s.ie_lp.optimal {
         s.ie_lp = core.solve_lp_simplex(core.make_ie_lp_preset(s.ie_lp_preset))
+    }
+}
+
+priv fn math_run_ode_preset(mut s: AppModel, preset: u8) {
+    if preset == 0u8 {
+        s.math_ode = core.run_ode_rk4("Lojistik Büyüme (K=100)", "0.6*y*(1 - y/100)", 0.0, 10.0, 5.0, 80u32)
+    } else if preset == 1u8 {
+        s.math_ode = core.run_ode_rk4("Newton Soğuma (T_ort=22°C)", "-0.25*(y - 22)", 0.0, 12.0, 95.0, 80u32)
+    } else {
+        s.math_ode = core.run_ode_rk4("Bileşik Üstel Büyüme", "0.35*y", 0.0, 5.0, 10.0, 80u32)
+    }
+}
+
+priv fn math_refresh(mut s: AppModel) {
+    let sh = s.wb.active_sheet
+    let (_mr, mc) = s.wb.sheet_bounds(sh)
+    if mc > 0u32 {
+        // Auto-select two numeric columns if current X/Y are out of bounds or non-numeric
+        let num_cols: Vec<u32> = []
+        let c: u32 = 0u32
+        while c < mc {
+            if s.wb.get_value(sh, core.CellCoord.new(1u32, c)) is .Number { .. } {
+                num_cols.push(c)
+            }
+            c += 1u32
+        }
+        if num_cols.len() >= 2u64 {
+            if s.math_reg_x >= mc || !(s.wb.get_value(sh, core.CellCoord.new(1u32, s.math_reg_x)) is .Number { .. }) {
+                s.math_reg_x = num_cols[0u64]
+            }
+            if s.math_reg_y >= mc || s.math_reg_y == s.math_reg_x || !(s.wb.get_value(sh, core.CellCoord.new(1u32, s.math_reg_y)) is .Number { .. }) {
+                s.math_reg_y = num_cols[num_cols.len() - 1u64]
+            }
+            if s.math_fft_col >= mc || !(s.wb.get_value(sh, core.CellCoord.new(1u32, s.math_fft_col)) is .Number { .. }) {
+                s.math_fft_col = num_cols[num_cols.len() - 1u64]
+            }
+        } else if num_cols.len() == 1u64 {
+            s.math_reg_x = num_cols[0u64]
+            s.math_reg_y = num_cols[0u64]
+            s.math_fft_col = num_cols[0u64]
+        }
+    }
+    s.math_matrix = s.wb.analyze_matrix_selection(sh, s.selection_range())
+    if s.math_calc_field.value.trim().is_empty() {
+        s.math_calc_field.set("x^2 - 4")
+        s.math_calc_a = -3.0
+        s.math_calc_b = 3.0
+    }
+    if !s.math_calc.valid {
+        s.math_calc = core.run_calculus(s.math_calc_field.value, s.math_calc_a, s.math_calc_b)
+    }
+    s.math_reg = s.wb.run_regression(sh, s.math_reg_x, s.math_reg_y, s.math_reg_kind)
+    s.math_fft = s.wb.run_fft(sh, s.math_fft_col)
+    if !s.math_ode.valid {
+        math_run_ode_preset(mut s, s.math_ode_preset)
     }
 }
 

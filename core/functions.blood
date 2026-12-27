@@ -107,6 +107,19 @@ pub fn normalize_fn_name(name: str) -> str {
     if name == "SIRA" { return "SEQUENCE" }
     if name == "MİNİGRAFİK" || name == "MINIGRAFIK" { return "SPARKLINE" }
 
+    // Higher Math, Linear Algebra, Regression & Distributions
+    if name == "NORMDIST" || name == "NORM.DAĞ" || name == "NORM.DAG" || name == "NORMDAĞ" { return "NORM.DIST" }
+    if name == "NORMINV" || name == "NORM.TERS" || name == "NORMTERS" { return "NORM.INV" }
+    if name == "FORECAST.LINEAR" || name == "TAHMİN" || name == "TAHMIN" { return "FORECAST" }
+    if name == "KORELASYON" { return "CORREL" }
+    if name == "EĞİM" || name == "EGIM" { return "SLOPE" }
+    if name == "KESME" { return "INTERCEPT" }
+    if name == "RKARE" { return "RSQ" }
+    if name == "DETERMİNANT" || name == "DETERMINANT" { return "MDETERM" }
+    if name == "DİZİ_TERS" || name == "DIZI_TERS" { return "MINVERSE" }
+    if name == "DÇARP" || name == "DCARP" { return "MMULT" }
+    if name == "DEVRİK_DÖNÜŞÜM" || name == "DEVRIK_DONUSUM" { return "TRANSPOSE" }
+
     name.clone()
 }
 
@@ -1619,11 +1632,145 @@ pub fn eval_call_ext(
         return .Error { e: .Num }
     }
 
+    if fn_name == "MDETERM" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let .Some((sh, range)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Error { e: .Value } }
+        let norm = range.normalized()
+        let rows = (norm.end.row - norm.start.row + 1u32).to_u64()
+        let cols = (norm.end.col - norm.start.col + 1u32).to_u64()
+        if rows == 0u64 || rows != cols || rows > 24u64 {
+            return .Error { e: .Value }
+        }
+        let mat: Vec<Vec<f64>> = []
+        let r = norm.start.row
+        while r <= norm.end.row {
+            let row_v: Vec<f64> = []
+            let c = norm.start.col
+            while c <= norm.end.col {
+                let cv = wb.get_value(sh, CellCoord { row: r, col: c })
+                match cv {
+                    .Number { v } => {
+                        if !std.f64.is_finite(v) { return .Error { e: .Num } }
+                        row_v.push(v)
+                    }
+                    .Empty => row_v.push(0.0),
+                    .Bool { b } => row_v.push(if b { 1.0 } else { 0.0 }),
+                    .Error { e } => return .Error { e },
+                    .Text { .. } => return .Error { e: .Value },
+                }
+                c += 1u32
+            }
+            mat.push(move row_v)
+            r += 1u32
+        }
+        if matrix_determinant(mat.view_of()) is .Some(det) {
+            return .Number { v: det }
+        }
+        return .Error { e: .Num }
+    }
+
+    if fn_name == "CORREL" || fn_name == "SLOPE" || fn_name == "INTERCEPT" || fn_name == "RSQ" || fn_name == "FORECAST" {
+        let is_forecast = fn_name == "FORECAST"
+        if is_forecast && args.len() != 3u64 { return .Error { e: .Value } }
+        if !is_forecast && args.len() != 2u64 { return .Error { e: .Value } }
+        let x_target: f64 = if is_forecast {
+            try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        } else {
+            0.0
+        }
+        let arg_a = if is_forecast { args[1u64] } else { args[0u64] }
+        let arg_b = if is_forecast { args[2u64] } else { args[1u64] }
+        let .Some((sh_a, rng_a)) = resolve_range_arg(wb, sheet_idx, ast, arg_a) else { return .Error { e: .Value } }
+        let .Some((sh_b, rng_b)) = resolve_range_arg(wb, sheet_idx, ast, arg_b) else { return .Error { e: .Value } }
+        let va = try { eval_range_coords(wb, sh_a, rng_a)? } catch { e => return .Error { e } }
+        let vb = try { eval_range_coords(wb, sh_b, rng_b)? } catch { e => return .Error { e } }
+        if va.len() != vb.len() || va.len() < 2u64 {
+            return .Error { e: .Na }
+        }
+        // For SLOPE / INTERCEPT / RSQ / FORECAST, arg_a = known_y's and arg_b = known_x's; for CORREL, symmetric.
+        let xs: Vec<f64> = []
+        let ys: Vec<f64> = []
+        let pi: u64 = 0u64
+        while pi < va.len() {
+            if va[pi] is .Error { e } { return .Error { e } }
+            if vb[pi] is .Error { e } { return .Error { e } }
+            if va[pi] is .Number { v: ya } && vb[pi] is .Number { v: xb } {
+                if std.f64.is_finite(ya) && std.f64.is_finite(xb) {
+                    ys.push(ya)
+                    xs.push(xb)
+                }
+            }
+            pi += 1u64
+        }
+        let n = xs.len()
+        if n < 2u64 { return .Error { e: .DivZero } }
+        let sum_x: f64 = 0.0
+        let sum_y: f64 = 0.0
+        let k: u64 = 0u64
+        while k < n { sum_x += xs[k]; sum_y += ys[k]; k += 1u64 }
+        let mx = sum_x / n.to_f64()
+        let my = sum_y / n.to_f64()
+        let sxx: f64 = 0.0
+        let syy: f64 = 0.0
+        let sxy: f64 = 0.0
+        k = 0u64
+        while k < n {
+            let dx = xs[k] - mx
+            let dy = ys[k] - my
+            sxx += dx * dx
+            syy += dy * dy
+            sxy += dx * dy
+            k += 1u64
+        }
+        if fn_name == "CORREL" || fn_name == "RSQ" {
+            if sxx <= 1e-18 || syy <= 1e-18 { return .Error { e: .DivZero } }
+            let r = sxy / std.f64.sqrt(sxx * syy)
+            return .Number { v: if fn_name == "RSQ" { r * r } else { r } }
+        }
+        if sxx <= 1e-18 { return .Error { e: .DivZero } }
+        let slope = sxy / sxx
+        let intercept = my - slope * mx
+        if fn_name == "SLOPE" { return .Number { v: slope } }
+        if fn_name == "INTERCEPT" { return .Number { v: intercept } }
+        return .Number { v: intercept + slope * x_target }
+    }
+
+    if fn_name == "NORM.DIST" {
+        if args.len() != 4u64 { return .Error { e: .Value } }
+        let x = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let mean = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let sd = try { eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let cum_v = eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32)
+        if sd <= 0.0 || !std.f64.is_finite(x) || !std.f64.is_finite(mean) || !std.f64.is_finite(sd) {
+            return .Error { e: .Num }
+        }
+        let is_cum = match cum_v {
+            .Bool { b } => b,
+            .Number { v } => v != 0.0,
+            .Error { e } => return .Error { e },
+            _ => return .Error { e: .Value },
+        }
+        return .Number { v: if is_cum { norm_cdf(x, mean, sd) } else { norm_pdf(x, mean, sd) } }
+    }
+
+    if fn_name == "NORM.INV" {
+        if args.len() != 3u64 { return .Error { e: .Value } }
+        let p = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let mean = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let sd = try { eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        if norm_inv(p, mean, sd) is .Some(val) {
+            return .Number { v: val }
+        }
+        return .Error { e: .Num }
+    }
+
     if fn_name == "SPARKLINE" {
         return eval_sparkline(wb, sheet_idx, eval_coord, ast, args, depth)
     }
 
-    if fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SEQUENCE" {
+    if fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SEQUENCE"
+        || fn_name == "TRANSPOSE" || fn_name == "MINVERSE" || fn_name == "MMULT"
+    {
         // Dynamic array formulas are materialized across cells by `recalc_all_spills`
         match try eval_dynamic_array(wb, sheet_idx, eval_coord, ast) {
             .Ok(m) => {
@@ -1773,6 +1920,17 @@ priv fn func_catalog() -> Vec<FuncHint> {
         FuncHint { name: "SORT", sig: "SORT(aralık, [sütun], [sıra])", desc: "Dinamik dizi sıralama (SIRALA)" },
         FuncHint { name: "SEQUENCE", sig: "SEQUENCE(satır, [sütun], [başla], [adım])", desc: "Sayısal dizi üret (SIRA)" },
         FuncHint { name: "SPARKLINE", sig: "SPARKLINE(aralık)", desc: "Hücre içi mini trend grafiği" },
+        FuncHint { name: "MDETERM", sig: "MDETERM(matris)", desc: "Kare matris determinantı" },
+        FuncHint { name: "MINVERSE", sig: "MINVERSE(matris)", desc: "Matris tersi A⁻¹ (dinamik dizi)" },
+        FuncHint { name: "MMULT", sig: "MMULT(matris1, matris2)", desc: "Matris çarpımı A·B (dinamik dizi)" },
+        FuncHint { name: "TRANSPOSE", sig: "TRANSPOSE(aralık)", desc: "Satır/sütun devriği Aᵀ (dinamik dizi)" },
+        FuncHint { name: "CORREL", sig: "CORREL(dizi1, dizi2)", desc: "Pearson korelasyon katsayısı (r)" },
+        FuncHint { name: "SLOPE", sig: "SLOPE(bilinen_y, bilinen_x)", desc: "Doğrusal regresyon eğimi (m)" },
+        FuncHint { name: "INTERCEPT", sig: "INTERCEPT(bilinen_y, bilinen_x)", desc: "Regresyon y-kesim noktası (b)" },
+        FuncHint { name: "RSQ", sig: "RSQ(bilinen_y, bilinen_x)", desc: "Determinasyon katsayısı (R²)" },
+        FuncHint { name: "FORECAST", sig: "FORECAST(x, bilinen_y, bilinen_x)", desc: "Doğrusal tahmin (y = m·x + b)" },
+        FuncHint { name: "NORM.DIST", sig: "NORM.DIST(x, ort, ss, birikimli)", desc: "Normal dağılım PDF / CDF" },
+        FuncHint { name: "NORM.INV", sig: "NORM.INV(olasılık, ort, ss)", desc: "Ters normal dağılım (kantil)" },
     ]
 }
 

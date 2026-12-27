@@ -1504,6 +1504,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 tool_btn_w(mut v, "tab-home", "Giriş", estimate_btn_w("Giriş", 12.0, 10.0), if s.ribbon_tab is .Home { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Home })
                 tool_btn_w(mut v, "tab-ins", "Ekle", estimate_btn_w("Ekle", 12.0, 10.0), if s.ribbon_tab is .Insert { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Insert })
                 tool_btn_w(mut v, "tab-data", "Veri", estimate_btn_w("Veri", 12.0, 10.0), if s.ribbon_tab is .Data { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Data })
+                tool_btn_w(mut v, "tab-math", "Matematik", estimate_btn_w("Matematik", 12.0, 10.0), if s.ribbon_tab is .Math { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Math })
                 tool_btn_w(mut v, "tab-view", "Görünüm", estimate_btn_w("Görünüm", 12.0, 10.0), if s.ribbon_tab is .View { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .View })
                 v.space()
                 tool_btn(mut v, "sample", "Örnek", btn_st, .LoadSample)
@@ -1623,6 +1624,19 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                         tool_btn_w(mut v, "f-whatif", "Ya Öyle Olsaydı", estimate_btn_w("Ya Öyle Olsaydı", 11.5, 9.0), if s.whatif_open { fmt_on_st } else { fmt_btn_st }, .ToggleWhatIf)
                         tool_btn_w(mut v, "f-ie", "Mühendislik", estimate_btn_w("Mühendislik", 11.5, 9.0), if s.ie_open { fmt_on_st } else { fmt_btn_st }, .ToggleIePanel)
                         tool_btn(mut v, "f-prof", "Sütun Profili", if s.profile_open { fmt_on_st } else { fmt_btn_st }, .ToggleProfile)
+                    }
+                    .Math => {
+                        tool_btn_w(mut v, "m-mat", "Matris", estimate_btn_w("Matris", 11.5, 9.0), if s.math_open && s.math_tab is .Matrix { fmt_on_st } else { fmt_btn_st }, .OpenMathTab { tab: .Matrix })
+                        tool_btn_w(mut v, "m-calc", "Kalkülüs", estimate_btn_w("Kalkülüs", 11.5, 9.0), if s.math_open && s.math_tab is .Calculus { fmt_on_st } else { fmt_btn_st }, .OpenMathTab { tab: .Calculus })
+                        tool_btn_w(mut v, "m-reg", "Regresyon", estimate_btn_w("Regresyon", 11.5, 9.0), if s.math_open && s.math_tab is .Regression { fmt_on_st } else { fmt_btn_st }, .OpenMathTab { tab: .Regression })
+                        tool_btn_w(mut v, "m-fft", "FFT (Fourier)", estimate_btn_w("FFT (Fourier)", 11.5, 9.0), if s.math_open && s.math_tab is .FftOde && !s.math_is_ode { fmt_on_st } else { fmt_btn_st }, .OpenMathTab { tab: .FftOde })
+                        tool_btn_w(mut v, "m-ode", "ODE (RK4)", estimate_btn_w("ODE (RK4)", 11.5, 9.0), if s.math_open && s.math_tab is .FftOde && s.math_is_ode { fmt_on_st } else { fmt_btn_st }, .OpenMathOde)
+                        v.rect("msp1", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: rib_div_st })
+                        tool_btn_w(mut v, "mf-det", "=MDETERM", estimate_btn_w("=MDETERM", 11.5, 9.0), fmt_btn_st, .InsertMathFormula { tpl: "=MDETERM(A1:C3)" })
+                        tool_btn_w(mut v, "mf-inv", "=MINVERSE", estimate_btn_w("=MINVERSE", 11.5, 9.0), fmt_btn_st, .InsertMathFormula { tpl: "=MINVERSE(A1:C3)" })
+                        tool_btn_w(mut v, "mf-mm", "=MMULT", estimate_btn_w("=MMULT", 11.5, 9.0), fmt_btn_st, .InsertMathFormula { tpl: "=MMULT(A1:B2, D1:E2)" })
+                        tool_btn_w(mut v, "mf-cor", "=CORREL", estimate_btn_w("=CORREL", 11.5, 9.0), fmt_btn_st, .InsertMathFormula { tpl: "=CORREL(C2:C6, E2:E6)" })
+                        tool_btn_w(mut v, "mf-nrm", "=NORM.DIST", estimate_btn_w("=NORM.DIST", 11.5, 9.0), fmt_btn_st, .InsertMathFormula { tpl: "=NORM.DIST(0, 0, 1, TRUE)" })
                     }
                     .View => {
                         tool_btn(mut v, "freeze-m", if has_freeze { "Sabitle (Aktif) ▾" } else { "Sabitle ▾" }, if s.freeze_menu_open || has_freeze { fmt_on_st } else { fmt_btn_st }, .ToggleFreezeMenu)
@@ -2286,6 +2300,9 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
         }
         if s.ie_open && s.context_menu is .None && s.sheet_menu is .None {
             draw_ie_panel(s, pal, mut v)
+        }
+        if s.math_open && s.context_menu is .None && s.sheet_menu is .None {
+            draw_math_panel(s, pal, mut v)
         }
         if s.val_dropdown_open && s.context_menu is .None && s.sheet_menu is .None {
             if s.wb.validation_for(sh_idx, s.active) is .Some(vr) {

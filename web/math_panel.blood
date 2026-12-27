@@ -1,0 +1,612 @@
+namespace web
+
+pub const MATH_CARD_W: f32 = 476.0
+pub const MATH_CARD_H: f32 = 556.0
+
+@derive(Copy, Eq, Show)
+pub enum MathTab {
+    Matrix,
+    Calculus,
+    Regression,
+    FftOde,
+}
+
+priv fn fmt_math4(v: f64) -> str {
+    let r = std.f64.round(v * 10000.0) / 10000.0
+    core.format_number(if std.f64.abs(r) < 1e-12 { 0.0 } else { r })
+}
+
+priv fn fmt_math2(v: f64) -> str {
+    let r = std.f64.round(v * 100.0) / 100.0
+    core.format_number(if std.f64.abs(r) < 1e-12 { 0.0 } else { r })
+}
+
+priv fn paint_calculus_canvas(mut c: ui.canvas.Ctx, xs: Vec<f64>, ys: Vec<f64>, roots: Vec<f64>, a: f64, b: f64, dark: bool) {
+    let w: f32 = 446.0
+    let h: f32 = 152.0
+    let pad_l: f32 = 14.0
+    let pad_r: f32 = 14.0
+    let pad_t: f32 = 12.0
+    let pad_b: f32 = 12.0
+    let pw = w - pad_l - pad_r
+    let ph = h - pad_t - pad_b
+    let y_bot = pad_t + ph
+
+    if xs.len() < 2u64 || ys.len() != xs.len() || !(b > a) {
+        return
+    }
+    let y_min = ys[0u64]
+    let y_max = ys[0u64]
+    for yv in ys {
+        if yv < y_min { y_min = yv }
+        if yv > y_max { y_max = yv }
+    }
+    if 0.0 < y_min { y_min = 0.0 }
+    if 0.0 > y_max { y_max = 0.0 }
+    let pad_v = (y_max - y_min) * 0.12
+    let lo = y_min - (if pad_v > 1e-9 { pad_v } else { 1.0 })
+    let hi = y_max + (if pad_v > 1e-9 { pad_v } else { 1.0 })
+    let span_y = hi - lo
+    let span_x = b - a
+
+    let grid_col = if dark { ui.Color.from_rgb(0x283244u32, 0.7) } else { ui.Color.from_rgb(0xcbd5e1u32, 0.85) }
+    let axis_col = if dark { ui.Color.from_rgb(0x64748bu32, 0.95) } else { ui.Color.from_rgb(0x475569u32, 0.95) }
+    let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: grid_col, caps: 0u32 }
+    let axis_st = ui.canvas.StrokeStyle { width: 1.4, ink: axis_col, caps: 0u32 }
+
+    let g: u64 = 0u64
+    while g <= 4u64 {
+        let gy = pad_t + ph * (g.to_f32() / 4.0)
+        c.line(ui.canvas.Pt.new(pad_l, gy), ui.canvas.Pt.new(pad_l + pw, gy), grid_st)
+        g += 1u64
+    }
+
+    // Zero axes (y=0 and x=0 if inside [a, b])
+    let y0_px = y_bot - ph * ((0.0 - lo) / span_y).to_f32()
+    c.line(ui.canvas.Pt.new(pad_l, y0_px), ui.canvas.Pt.new(pad_l + pw, y0_px), axis_st)
+    if a <= 0.0 && b >= 0.0 {
+        let x0_px = pad_l + pw * ((0.0 - a) / span_x).to_f32()
+        c.line(ui.canvas.Pt.new(x0_px, pad_t), ui.canvas.Pt.new(x0_px, y_bot), axis_st)
+    }
+
+    // Integral shaded area (vertical translucent strips)
+    let fill_pos = ui.canvas.StrokeStyle { width: 5.0, ink: ui.Color.from_rgb(0x8b5cf6u32, 0.22), caps: 0u32 }
+    let fill_neg = ui.canvas.StrokeStyle { width: 5.0, ink: ui.Color.from_rgb(0xe11d48u32, 0.18), caps: 0u32 }
+    let fi: u64 = 0u64
+    while fi < xs.len() {
+        let px = pad_l + pw * ((xs[fi] - a) / span_x).to_f32()
+        let py = y_bot - ph * ((ys[fi] - lo) / span_y).to_f32()
+        c.line(ui.canvas.Pt.new(px, y0_px), ui.canvas.Pt.new(px, py), if ys[fi] >= 0.0 { fill_pos } else { fill_neg })
+        fi += 1u64
+    }
+
+    // Smooth curve f(x)
+    let curve_st = ui.canvas.StrokeStyle { width: 2.3, ink: ui.Color.from_rgb(0x8b5cf6u32, 1.0), caps: 1u32 }
+    let i: u64 = 1u64
+    while i < xs.len() {
+        let x1 = pad_l + pw * ((xs[i - 1u64] - a) / span_x).to_f32()
+        let y1 = y_bot - ph * ((ys[i - 1u64] - lo) / span_y).to_f32()
+        let x2 = pad_l + pw * ((xs[i] - a) / span_x).to_f32()
+        let y2 = y_bot - ph * ((ys[i] - lo) / span_y).to_f32()
+        c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x2, y2), curve_st)
+        i += 1u64
+    }
+
+    // Detected roots f(x)=0 as glowing emerald dots
+    let root_st = ui.canvas.StrokeStyle { width: 8.5, ink: ui.Color.from_rgb(0x10b981u32, 1.0), caps: 1u32 }
+    for rx in roots {
+        if rx >= a && rx <= b {
+            let px = pad_l + pw * ((rx - a) / span_x).to_f32()
+            c.line(ui.canvas.Pt.new(px, y0_px), ui.canvas.Pt.new(px + 0.1, y0_px), root_st)
+        }
+    }
+}
+
+priv fn paint_regression_canvas(mut c: ui.canvas.Ctx, xs: Vec<f64>, ys: Vec<f64>, coeffs: Vec<f64>, kind: core.RegModelKind, dark: bool) {
+    let w: f32 = 446.0
+    let h: f32 = 152.0
+    let pad_l: f32 = 16.0
+    let pad_r: f32 = 16.0
+    let pad_t: f32 = 12.0
+    let pad_b: f32 = 12.0
+    let pw = w - pad_l - pad_r
+    let ph = h - pad_t - pad_b
+    let y_bot = pad_t + ph
+
+    if xs.len() < 2u64 || ys.len() != xs.len() {
+        return
+    }
+    let x_min = xs[0u64]
+    let x_max = xs[0u64]
+    let y_min = ys[0u64]
+    let y_max = ys[0u64]
+    let i: u64 = 1u64
+    while i < xs.len() {
+        if xs[i] < x_min { x_min = xs[i] }
+        if xs[i] > x_max { x_max = xs[i] }
+        if ys[i] < y_min { y_min = ys[i] }
+        if ys[i] > y_max { y_max = ys[i] }
+        i += 1u64
+    }
+    // Include fitted curve in y bounds
+    let n_curve: u64 = 44u64
+    let span_x_raw = if x_max - x_min > 1e-9 { x_max - x_min } else { 1.0 }
+    let k: u64 = 0u64
+    while k <= n_curve {
+        let cx = x_min + span_x_raw * (k.to_f64() / n_curve.to_f64())
+        let py = core.eval_reg_pred(kind, coeffs.view_of(), cx)
+        if std.f64.is_finite(py) {
+            if py < y_min { y_min = py }
+            if py > y_max { y_max = py }
+        }
+        k += 1u64
+    }
+    let px_pad = span_x_raw * 0.06
+    let py_pad = (y_max - y_min) * 0.12
+    let x_lo = x_min - px_pad
+    let x_hi = x_max + px_pad
+    let y_lo = y_min - (if py_pad > 1e-9 { py_pad } else { 1.0 })
+    let y_hi = y_max + (if py_pad > 1e-9 { py_pad } else { 1.0 })
+    let sx = x_hi - x_lo
+    let sy = y_hi - y_lo
+
+    let grid_col = if dark { ui.Color.from_rgb(0x283244u32, 0.7) } else { ui.Color.from_rgb(0xcbd5e1u32, 0.85) }
+    let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: grid_col, caps: 0u32 }
+    let g: u64 = 0u64
+    while g <= 4u64 {
+        let gy = pad_t + ph * (g.to_f32() / 4.0)
+        c.line(ui.canvas.Pt.new(pad_l, gy), ui.canvas.Pt.new(pad_l + pw, gy), grid_st)
+        g += 1u64
+    }
+
+    // Fitted curve
+    let curve_st = ui.canvas.StrokeStyle { width: 2.3, ink: ui.Color.from_rgb(0xe11d48u32, 0.95), caps: 1u32 }
+    let prev_x: f32 = 0.0
+    let prev_y: f32 = 0.0
+    let has_prev = false
+    let ci: u64 = 0u64
+    while ci <= n_curve {
+        let xv = x_min + span_x_raw * (ci.to_f64() / n_curve.to_f64())
+        let yv = core.eval_reg_pred(kind, coeffs.view_of(), xv)
+        if std.f64.is_finite(yv) {
+            let px = pad_l + pw * ((xv - x_lo) / sx).to_f32()
+            let py = y_bot - ph * ((yv - y_lo) / sy).to_f32()
+            if has_prev {
+                c.line(ui.canvas.Pt.new(prev_x, prev_y), ui.canvas.Pt.new(px, py), curve_st)
+            }
+            prev_x = px
+            prev_y = py
+            has_prev = true
+        }
+        ci += 1u64
+    }
+
+    // Scatter dots
+    let dot_st = ui.canvas.StrokeStyle { width: 7.0, ink: ui.Color.from_rgb(0x60a5fau32, 1.0), caps: 1u32 }
+    let di: u64 = 0u64
+    while di < xs.len() {
+        let px = pad_l + pw * ((xs[di] - x_lo) / sx).to_f32()
+        let py = y_bot - ph * ((ys[di] - y_lo) / sy).to_f32()
+        c.line(ui.canvas.Pt.new(px, py), ui.canvas.Pt.new(px + 0.1, py), dot_st)
+        di += 1u64
+    }
+}
+
+priv fn paint_fft_canvas(mut c: ui.canvas.Ctx, mags: Vec<f64>, peak_bin: u64, dark: bool) {
+    let w: f32 = 446.0
+    let h: f32 = 158.0
+    let pad_l: f32 = 14.0
+    let pad_r: f32 = 14.0
+    let pad_t: f32 = 12.0
+    let pad_b: f32 = 12.0
+    let pw = w - pad_l - pad_r
+    let ph = h - pad_t - pad_b
+    let y_bot = pad_t + ph
+
+    let grid_col = if dark { ui.Color.from_rgb(0x283244u32, 0.7) } else { ui.Color.from_rgb(0xcbd5e1u32, 0.85) }
+    let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: grid_col, caps: 0u32 }
+    let g: u64 = 0u64
+    while g <= 4u64 {
+        let gy = pad_t + ph * (g.to_f32() / 4.0)
+        c.line(ui.canvas.Pt.new(pad_l, gy), ui.canvas.Pt.new(pad_l + pw, gy), grid_st)
+        g += 1u64
+    }
+
+    let n = mags.len()
+    if n < 2u64 { return }
+    let max_m: f64 = 1e-9
+    for mv in mags {
+        if mv > max_m { max_m = mv }
+    }
+    let slot = pw / n.to_f32()
+    let bw = if slot * 0.65 > 22.0 { 22.0 } else if slot * 0.65 < 4.0 { 4.0 } else { slot * 0.65 }
+    let i: u64 = 0u64
+    while i < n {
+        let cx = pad_l + slot * (i.to_f32() + 0.5)
+        let norm = (mags[i] / max_m).to_f32()
+        let bh = ph * (if norm < 0.02 { 0.02 } else { norm })
+        let col = if i == peak_bin && i > 0u64 {
+            ui.Color.from_rgb(0xe11d48u32, 0.96)
+        } else if i == 0u64 {
+            ui.Color.from_rgb(0x64748bu32, 0.72)
+        } else {
+            ui.Color.from_rgb(0x8b5cf6u32, 0.88)
+        }
+        let st = ui.canvas.StrokeStyle { width: bw, ink: col, caps: 0u32 }
+        c.line(ui.canvas.Pt.new(cx, y_bot - 1.0), ui.canvas.Pt.new(cx, y_bot - bh), st)
+        i += 1u64
+    }
+}
+
+priv fn paint_ode_canvas(mut c: ui.canvas.Ctx, ts: Vec<f64>, ys: Vec<f64>, dark: bool) {
+    let w: f32 = 446.0
+    let h: f32 = 158.0
+    let pad_l: f32 = 14.0
+    let pad_r: f32 = 14.0
+    let pad_t: f32 = 12.0
+    let pad_b: f32 = 12.0
+    let pw = w - pad_l - pad_r
+    let ph = h - pad_t - pad_b
+    let y_bot = pad_t + ph
+
+    let n = ts.len()
+    if n < 2u64 || ys.len() != n { return }
+    let t_min = ts[0u64]
+    let t_max = ts[n - 1u64]
+    let y_min = ys[0u64]
+    let y_max = ys[0u64]
+    for yv in ys {
+        if yv < y_min { y_min = yv }
+        if yv > y_max { y_max = yv }
+    }
+    let pad_v = (y_max - y_min) * 0.12
+    let lo = y_min - (if pad_v > 1e-9 { pad_v } else { 1.0 })
+    let hi = y_max + (if pad_v > 1e-9 { pad_v } else { 1.0 })
+    let st_t = if t_max - t_min > 1e-9 { t_max - t_min } else { 1.0 }
+    let st_y = hi - lo
+
+    let grid_col = if dark { ui.Color.from_rgb(0x283244u32, 0.7) } else { ui.Color.from_rgb(0xcbd5e1u32, 0.85) }
+    let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: grid_col, caps: 0u32 }
+    let g: u64 = 0u64
+    while g <= 4u64 {
+        let gy = pad_t + ph * (g.to_f32() / 4.0)
+        c.line(ui.canvas.Pt.new(pad_l, gy), ui.canvas.Pt.new(pad_l + pw, gy), grid_st)
+        g += 1u64
+    }
+
+    let curve_st = ui.canvas.StrokeStyle { width: 2.4, ink: ui.Color.from_rgb(0x10b981u32, 0.98), caps: 1u32 }
+    let i: u64 = 1u64
+    while i < n {
+        let x1 = pad_l + pw * ((ts[i - 1u64] - t_min) / st_t).to_f32()
+        let y1 = y_bot - ph * ((ys[i - 1u64] - lo) / st_y).to_f32()
+        let x2 = pad_l + pw * ((ts[i] - t_min) / st_t).to_f32()
+        let y2 = y_bot - ph * ((ys[i] - lo) / st_y).to_f32()
+        c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x2, y2), curve_st)
+        i += 1u64
+    }
+    // Start and end dots
+    let d_start = ui.canvas.StrokeStyle { width: 7.5, ink: ui.Color.from_rgb(0x60a5fau32, 1.0), caps: 1u32 }
+    let d_end = ui.canvas.StrokeStyle { width: 8.0, ink: ui.Color.from_rgb(0xf59e0bu32, 1.0), caps: 1u32 }
+    let sy0 = y_bot - ph * ((ys[0u64] - lo) / st_y).to_f32()
+    let sy1 = y_bot - ph * ((ys[n - 1u64] - lo) / st_y).to_f32()
+    c.line(ui.canvas.Pt.new(pad_l, sy0), ui.canvas.Pt.new(pad_l + 0.1, sy0), d_start)
+    c.line(ui.canvas.Pt.new(pad_l + pw, sy1), ui.canvas.Pt.new(pad_l + pw + 0.1, sy1), d_end)
+}
+
+pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
+    let left_x = if s.viewport_w > MATH_CARD_W + 16.0 { s.viewport_w - MATH_CARD_W - 12.0 } else { 12.0 }
+    let top_y = s.grid_top_y() + 8.0
+    let violet = ui.Color.from_rgb(0x8b5cf6u32, 1.0)
+
+    let card_st = v.style(ui.Style {
+        overlay: true,
+        bg: .Some(pal.toolbar_bg),
+        border_w: 1.0,
+        border: .Some(violet),
+        radius: 10.0,
+        pad: ui.Insets.all(12.0),
+        shadow_blur: 24.0,
+        shadow_dy: 8.0,
+        shadow_alpha: 0.50,
+        clip_children: true,
+    })
+    let title_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(13.0, ui.FACE_BOLD) })
+    let sub_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    let lbl_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(11.5, ui.FACE_MEDIUM) })
+    let mono_st = v.style(ui.Style { color: .Some(pal.num_text), font: ui.Font.sized(11.2, ui.FACE_TABULAR_MONO), text_align: .Some(.Right) })
+    let mono_l_st = v.style(ui.Style { color: .Some(pal.num_text), font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO) })
+    let ok_st = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x10b981u32, 1.0)), font: ui.Font.sized(11.5, ui.FACE_BOLD), text_align: .Some(.Right) })
+    let box_st = v.style(ui.Style { bg: .Some(pal.bg), border_w: 1.0, border: .Some(pal.border), radius: 8.0, pad: ui.Insets.xy(10.0, 7.0) })
+    let field_st = v.style(ui.Style {
+        bg: .Some(pal.bg),
+        border_w: 1.0,
+        border: .Some(pal.border),
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO),
+        pad: ui.Insets.xy(8.0, 4.0),
+        radius: 5.0,
+    })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(pal.btn_bg),
+        hover_bg: .Some(pal.btn_hover),
+        color: .Some(pal.text),
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(7.0, 3.0),
+        radius: 5.0,
+    })
+    let tab_on_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x8b5cf6u32, if s.dark_theme { 0.28 } else { 0.15 })),
+        border_w: 1.0,
+        border: .Some(ui.Color.from_rgb(0x8b5cf6u32, 0.80)),
+        color: .Some(if s.dark_theme { pal.text } else { ui.Color.from_rgb(0x6d28d9u32, 1.0) }),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(7.0, 2.0),
+        radius: 5.0,
+    })
+    let cta_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x7c3aedu32, 1.0)),
+        hover_bg: .Some(ui.Color.from_rgb(0x6d28d9u32, 1.0)),
+        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(10.0, 4.0),
+        radius: 6.0,
+    })
+
+    let pos_pad = ui.Insets { left: left_x, top: top_y, right: 0.0, bottom: 0.0, specified: true }
+    v.col("math-layer", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
+        v.col("math-card", ui.Box { w: .Fixed(MATH_CARD_W), h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+            v.row("math-hdr", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.text_box("math-t", "Yüksek Matematik Laboratuvarı", .Fill, .Hug, title_st)
+                tool_btn_w(mut v, "math-x", "×", 28.0, btn_st, .ToggleMathPanel)
+            }
+            v.row("math-tabs", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                v.button_box("mt-mat", "Matris", .Fill, .Hug, if s.math_tab is .Matrix { tab_on_st } else { btn_st }, .OpenMathTab { tab: .Matrix })
+                v.button_box("mt-cal", "Kalkülüs", .Fill, .Hug, if s.math_tab is .Calculus { tab_on_st } else { btn_st }, .OpenMathTab { tab: .Calculus })
+                v.button_box("mt-reg", "Regresyon", .Fill, .Hug, if s.math_tab is .Regression { tab_on_st } else { btn_st }, .OpenMathTab { tab: .Regression })
+                v.button_box("mt-fft", "FFT & ODE", .Fill, .Hug, if s.math_tab is .FftOde { tab_on_st } else { btn_st }, .OpenMathTab { tab: .FftOde })
+            }
+
+            match s.math_tab {
+                .Matrix => {
+                    let rep = s.math_matrix
+                    v.row("mm-src", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        v.text_box("s", rep.source_desc.clone(), .Fill, .Hug, sub_st)
+                        tool_btn_w(mut v, "mm-ref", "Seçimden Oku", estimate_btn_w("Seçimden Oku", 11.0, 8.0), btn_st, .RefreshMathMatrix)
+                    }
+                    v.col("mm-kpi", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: box_st }) { mut v =>
+                        v.row("r1", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                            v.text("l", "Boyut & Rank:", lbl_st)
+                            v.text_box("v", "${rep.rows} × ${rep.cols}  ·  rank(A) = ${rep.rank}", .Fill, .Hug, mono_st)
+                        }
+                        if rep.is_square {
+                            v.row("r2", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.text("l", "Determinant & İz (Tr):", lbl_st)
+                                v.text_box("v", "det = ${fmt_math4(rep.det)}  ·  Tr = ${fmt_math4(rep.trace)}", .Fill, .Hug, ok_st)
+                            }
+                            if rep.eigenvalues.len() > 0u64 {
+                                let eb = std.bytes.Bytes.new()
+                                let ei: u64 = 0u64
+                                while ei < rep.eigenvalues.len() && ei < 5u64 {
+                                    if ei > 0u64 { eb.push_str(", ") }
+                                    eb.push_str(fmt_math2(rep.eigenvalues[ei]))
+                                    ei += 1u64
+                                }
+                                let eig_s = eb.to_str() ?? ""
+                                v.row("r3", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                    v.text("l", "Özdeğerler (QR):", lbl_st)
+                                    v.text_box("v", "λ = [${eig_s}]", .Fill, .Hug, mono_st)
+                                }
+                            }
+                        }
+                    }
+                    if rep.solved_x.len() > 0u64 {
+                        v.col("mm-axb", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: box_st }) { mut v =>
+                            v.text("h", "Lineer Sistem Çözümü (A·x = b):", lbl_st)
+                            let xi: u64 = 0u64
+                            while xi < rep.solved_x.len() && xi < 5u64 {
+                                v.row("x-${xi}", ui.Box { w: .Fill, h: .Fixed(17.0) }) { mut v =>
+                                    v.text("l", "x${xi + 1u64}", sub_st)
+                                    v.text_box("v", fmt_math4(rep.solved_x[xi]), .Fill, .Hug, ok_st)
+                                }
+                                xi += 1u64
+                            }
+                            v.text_box("res", "Artık Normu ‖Ax − b‖₂ = ${fmt_math4(rep.residual)}", .Fill, .Hug, sub_st)
+                        }
+                    } else if rep.invertible && rep.inv_mat.len() > 0u64 {
+                        v.col("mm-inv", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: box_st }) { mut v =>
+                            v.text("h", "Ters Matris A⁻¹ (Gauss-Jordan):", lbl_st)
+                            let ri: u64 = 0u64
+                            while ri < rep.inv_mat.len() && ri < 4u64 {
+                                let rb = std.bytes.Bytes.new()
+                                rb.push_str("[ ")
+                                let ci: u64 = 0u64
+                                while ci < rep.inv_mat[ri].len() && ci < 4u64 {
+                                    if ci > 0u64 { rb.push_str("  |  ") }
+                                    rb.push_str(fmt_math4(rep.inv_mat[ri][ci]))
+                                    ci += 1u64
+                                }
+                                rb.push_str(" ]")
+                                v.text_box("ir-${ri}", rb.to_str() ?? "", .Fill, .Hug, mono_l_st)
+                                ri += 1u64
+                            }
+                        }
+                    }
+                    v.text_box("mm-tip", "İpucu: Tabloda n×(n+1) aralık seçip 'Seçimden Oku' derseniz A·x = b çözülür.", .Fill, .Hug, sub_st)
+                    v.button_box("mm-exp", "Matris Sonuç Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportMathMatrixSheet)
+                }
+
+                .Calculus => {
+                    let rep = s.math_calc
+                    v.row("mc-pre", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                        v.button_box("cp0", "x^2 - 4", .Fill, .Hug, if s.math_calc_preset == 0u8 { tab_on_st } else { btn_st }, .PickCalcPreset { preset: 0u8 })
+                        v.button_box("cp1", "sin(x)+0.3*x", .Fill, .Hug, if s.math_calc_preset == 1u8 { tab_on_st } else { btn_st }, .PickCalcPreset { preset: 1u8 })
+                        v.button_box("cp2", "exp(-0.5*x^2)", .Fill, .Hug, if s.math_calc_preset == 2u8 { tab_on_st } else { btn_st }, .PickCalcPreset { preset: 2u8 })
+                    }
+                    v.row("mc-in", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        v.text("fx", "f(x) =", lbl_st)
+                        v.text_field(
+                            "math-calc-in",
+                            "Ör: x^3 - 2*x + sin(x)",
+                            s.math_calc_field,
+                            ui.FieldSpec { w: .Fill, h: .Fixed(26.0), style: field_st },
+                            |move ch| .CalcExprChange { change: move ch },
+                        )
+                        tool_btn_w(mut v, "mc-go", "Hesapla", estimate_btn_w("Hesapla", 11.0, 9.0), cta_st, .RunCalculus)
+                    }
+                    if rep.valid {
+                        let is_dark = s.dark_theme
+                        let xs_c: Vec<f64> = []
+                        for x in rep.xs { xs_c.push(x) }
+                        let ys_c: Vec<f64> = []
+                        for y in rep.ys { ys_c.push(y) }
+                        let rts_c: Vec<f64> = []
+                        for r in rep.roots { rts_c.push(r) }
+                        let ca = rep.a
+                        let cb = rep.b
+                        v.canvas("mc-plot", ui.Size { w: 446.0, h: 152.0 }, |mut c, _t| {
+                            paint_calculus_canvas(mut c, xs_c, ys_c, rts_c, ca, cb, is_dark)
+                        })
+                        let r_str = if rep.roots.len() == 0u64 {
+                            "Aralıkta gerçek kök yok"
+                        } else {
+                            let rb = std.bytes.Bytes.new()
+                            let ri: u64 = 0u64
+                            while ri < rep.roots.len() && ri < 5u64 {
+                                if ri > 0u64 { rb.push_str(", ") }
+                                rb.push_str(fmt_math4(rep.roots[ri]))
+                                ri += 1u64
+                            }
+                            rb.to_str() ?? ""
+                        }
+                        v.col("mc-res", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: box_st }) { mut v =>
+                            v.row("r1", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.text("l", "Belirli İntegral ∫ [${fmt_math2(rep.a)}, ${fmt_math2(rep.b)}]:", lbl_st)
+                                v.text_box("v", fmt_math4(rep.integral), .Fill, .Hug, ok_st)
+                            }
+                            v.row("r2", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.text("l", "Türevler (x₀ = ${fmt_math2(rep.mid_x)}):", sub_st)
+                                v.text_box("v", "f' = ${fmt_math4(rep.mid_dfx)} · f'' = ${fmt_math4(rep.mid_d2fx)}", .Fill, .Hug, mono_st)
+                            }
+                            v.row("r3", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.text("l", "Kökler f(x) = 0:", sub_st)
+                                v.text_box("v", r_str, .Fill, .Hug, mono_st)
+                            }
+                        }
+                        v.button_box("mc-exp", "Kalkülüs Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportCalculusSheet)
+                    } else {
+                        v.text_box("mc-err", "Geçersiz ifade. Desteklenenler: + - * / ^, sin, cos, tan, exp, ln, sqrt, abs, pi, e", .Fill, .Hug, sub_st)
+                    }
+                }
+
+                .Regression => {
+                    let rep = s.math_reg
+                    v.row("mr-cols", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                        v.button_box("mr-x", "X: ${rep.x_header}", .Fill, .Hug, btn_st, .CycleRegXCol)
+                        v.button_box("mr-y", "Y: ${rep.y_header}", .Fill, .Hug, btn_st, .CycleRegYCol)
+                    }
+                    v.row("mr-kinds", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                        v.button_box("mk-lin", "Doğrusal", .Fill, .Hug, if s.math_reg_kind is .Linear { tab_on_st } else { btn_st }, .SetRegKind { kind: .Linear })
+                        v.button_box("mk-p2", "Pol 2°", .Fill, .Hug, if s.math_reg_kind is .Poly2 { tab_on_st } else { btn_st }, .SetRegKind { kind: .Poly2 })
+                        v.button_box("mk-p3", "Pol 3°", .Fill, .Hug, if s.math_reg_kind is .Poly3 { tab_on_st } else { btn_st }, .SetRegKind { kind: .Poly3 })
+                        v.button_box("mk-exp", "Üstel", .Fill, .Hug, if s.math_reg_kind is .Exponential { tab_on_st } else { btn_st }, .SetRegKind { kind: .Exponential })
+                        v.button_box("mk-log", "Log", .Fill, .Hug, if s.math_reg_kind is .Logarithmic { tab_on_st } else { btn_st }, .SetRegKind { kind: .Logarithmic })
+                    }
+                    if rep.valid {
+                        let is_dark = s.dark_theme
+                        let xs_c: Vec<f64> = []
+                        for x in rep.xs { xs_c.push(x) }
+                        let ys_c: Vec<f64> = []
+                        for y in rep.ys { ys_c.push(y) }
+                        let cf_c: Vec<f64> = []
+                        for cf in rep.coeffs { cf_c.push(cf) }
+                        let rkind = rep.kind
+                        v.canvas("mr-plot", ui.Size { w: 446.0, h: 152.0 }, |mut c, _t| {
+                            paint_regression_canvas(mut c, xs_c, ys_c, cf_c, rkind, is_dark)
+                        })
+                        v.col("mr-stat", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: box_st }) { mut v =>
+                            v.text_box("eq", rep.equation.clone(), .Fill, .Hug, mono_l_st)
+                            v.row("r1", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.text("l", "Uygunluk (R² · Pearson r):", lbl_st)
+                                v.text_box("v", "R² = ${fmt_math4(rep.r2)} · r = ${fmt_math4(rep.pearson_r)}", .Fill, .Hug, ok_st)
+                            }
+                            v.row("r2", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.text("l", "Hata (RMSE) · Gözlem:", sub_st)
+                                v.text_box("v", "RMSE = ${fmt_math2(rep.rmse)} · N = ${rep.n}", .Fill, .Hug, mono_st)
+                            }
+                        }
+                        v.button_box("mr-exp", "Regresyon Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportRegSheet)
+                    } else {
+                        v.text_box("mr-empty", "Eğri uydurmak için en az 2 sayısal (X, Y) gözlemi olan sütunlar seçin.", .Fill, .Hug, sub_st)
+                    }
+                }
+
+                .FftOde => {
+                    v.row("mf-sub", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                        v.button_box("mf-fft", "FFT (Fourier Spektrum)", .Fill, .Hug, if !s.math_is_ode { tab_on_st } else { btn_st }, .SetFftOdeSub { is_ode: false })
+                        v.button_box("mf-ode", "ODE (RK4 Çözücü)", .Fill, .Hug, if s.math_is_ode { tab_on_st } else { btn_st }, .SetFftOdeSub { is_ode: true })
+                    }
+                    if !s.math_is_ode {
+                        let rep = s.math_fft
+                        v.row("mf-c", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            v.button_box("mf-col", "Sinyal: ${rep.header}", .Fill, .Hug, btn_st, .CycleFftCol)
+                            v.text("mf-n", "N = ${rep.n_fft}", sub_st)
+                        }
+                        let is_dark = s.dark_theme
+                        let m_copy: Vec<f64> = []
+                        for mv in rep.mags { m_copy.push(mv) }
+                        let pb = rep.peak_bin
+                        v.canvas("mf-plot", ui.Size { w: 446.0, h: 158.0 }, |mut c, _t| {
+                            paint_fft_canvas(mut c, m_copy, pb, is_dark)
+                        })
+                        v.col("mf-st", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: box_st }) { mut v =>
+                            v.row("r1", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.text("l", "Baskın Frekans (k*):", lbl_st)
+                                v.text_box("v", "k = ${rep.peak_bin}  ·  |X(k*)| = ${fmt_math4(rep.peak_mag)}", .Fill, .Hug, ok_st)
+                            }
+                            v.row("r2", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.text("l", "DC Bileşeni (k = 0):", sub_st)
+                                v.text_box("v", fmt_math4(rep.dc_mag), .Fill, .Hug, mono_st)
+                            }
+                            if rep.used_demo {
+                                v.text_box("dm", "Not: Aktif sütunda <8 sayı olduğundan 32-nokta 3Hz+7Hz örnek sinyali çözüldü.", .Fill, .Hug, sub_st)
+                            }
+                        }
+                        v.button_box("mf-exp", "FFT Spektrum Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportFftSheet)
+                    } else {
+                        let rep = s.math_ode
+                        v.row("mo-pre", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                            v.button_box("op0", "Lojistik Büyüme", .Fill, .Hug, if s.math_ode_preset == 0u8 { tab_on_st } else { btn_st }, .PickOdePreset { preset: 0u8 })
+                            v.button_box("op1", "Newton Soğuma", .Fill, .Hug, if s.math_ode_preset == 1u8 { tab_on_st } else { btn_st }, .PickOdePreset { preset: 1u8 })
+                            v.button_box("op2", "Üstel Büyüme", .Fill, .Hug, if s.math_ode_preset == 2u8 { tab_on_st } else { btn_st }, .PickOdePreset { preset: 2u8 })
+                        }
+                        if rep.valid {
+                            let is_dark = s.dark_theme
+                            let ts_c: Vec<f64> = []
+                            for t in rep.ts { ts_c.push(t) }
+                            let ys_c: Vec<f64> = []
+                            for y in rep.ys { ys_c.push(y) }
+                            v.canvas("mo-plot", ui.Size { w: 446.0, h: 158.0 }, |mut c, _t| {
+                                paint_ode_canvas(mut c, ts_c, ys_c, is_dark)
+                            })
+                            v.col("mo-st", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: box_st }) { mut v =>
+                                v.text_box("eq", "dy/dt = ${rep.rhs_expr}", .Fill, .Hug, mono_l_st)
+                                v.row("r1", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                    v.text("l", "Başlangıç y(${fmt_math2(rep.t0)}):", sub_st)
+                                    v.text_box("v", fmt_math4(rep.y0), .Fill, .Hug, mono_st)
+                                }
+                                v.row("r2", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                    v.text("l", "RK4 Sonuç y(${fmt_math2(rep.t1)}):", lbl_st)
+                                    v.text_box("v", fmt_math4(rep.y_end), .Fill, .Hug, ok_st)
+                                }
+                            }
+                            v.button_box("mo-exp", "ODE (RK4) Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportOdeSheet)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

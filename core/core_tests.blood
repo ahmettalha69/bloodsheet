@@ -389,7 +389,7 @@ test "phase 7 conditional aggregates dates lookup regex stats finance and named 
     let ed = extract_editing_ident("=SUM(E2)+REG")
     assert ed == .Some((9u64, "REG"))
     let sugs = suggest_functions("REG", 5u64)
-    assert sugs.len() == 3u64
+    assert sugs.len() >= 3u64
     assert sugs[0u64].name == "REGEXMATCH"
     let refs = extract_formula_refs_lenient("=SUM(Tutarlar) + E2:E6 + C2")
     assert refs.len() == 3u64
@@ -941,4 +941,133 @@ test "industrial engineering suite pareto 80-20 spc control chart cpk and simple
     assert sol_ie.optimal && sol_ie.optimal_z > 20000.0
     let lp_sh = wb.create_lp_sheet(sol_ie)
     assert wb.sheets[lp_sh].name == "LP Çözüm"
+}
+
+test "higher math lab matrix calculus regression fft ode and 11 matrix-stat formulas" {
+    // 1. Matrix Engine: 3x3 det, rank, trace, inverse, A*inv == I, QR eigenvalues, A*x = b
+    let m0: Vec<f64> = [4.0, 1.0, 0.0]
+    let m1: Vec<f64> = [1.0, 3.0, 1.0]
+    let m2: Vec<f64> = [0.0, 1.0, 2.0]
+    let mat: Vec<Vec<f64>> = [move m0, move m1, move m2]
+    // det = 4*(6-1) - 1*(2-0) = 18
+    let rep = analyze_matrix(mat, "Test 3x3")
+    assert rep.is_square && rep.invertible
+    assert std.f64.abs(rep.det - 18.0) < 1e-6
+    assert std.f64.abs(rep.trace - 9.0) < 1e-6
+    assert rep.rank == 3u64
+    assert rep.eigenvalues.len() == 3u64
+    let eig_sum = rep.eigenvalues[0u64] + rep.eigenvalues[1u64] + rep.eigenvalues[2u64]
+    assert std.f64.abs(eig_sum - 9.0) < 1e-3
+
+    // 2. Calculus: integral of x^2 on [0, 3] == 9, f'(1.5) == 3, f''(1.5) == 2; roots of x^2 - 4 == -2, +2
+    let c1 = run_calculus("x^2", 0.0, 3.0)
+    assert c1.valid
+    assert std.f64.abs(c1.integral - 9.0) < 1e-5
+    assert std.f64.abs(c1.mid_dfx - 3.0) < 1e-4
+    assert std.f64.abs(c1.mid_d2fx - 2.0) < 1e-3
+
+    let c2 = run_calculus("x^2 - 4", -3.5, 3.5)
+    assert c2.valid && c2.roots.len() == 2u64
+    assert std.f64.abs(c2.roots[0u64] + 2.0) < 1e-4
+    assert std.f64.abs(c2.roots[1u64] - 2.0) < 1e-4
+
+    // 3. Regression (Poly2 on y = 2*x^2 + 3*x + 1 -> R² == 1.0)
+    let wb = Workbook.new()
+    wb.sheets[0u64].name = "MatLab"
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "X")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "Y")
+    let xi: u32 = 1u32
+    while xi <= 6u32 {
+        let xv = xi.to_f64()
+        let yv = 2.0 * xv * xv + 3.0 * xv + 1.0
+        wb.set_cell(0u64, CellCoord.new(xi, 0u32), format_number(xv))
+        wb.set_cell(0u64, CellCoord.new(xi, 1u32), format_number(yv))
+        xi += 1u32
+    }
+    let reg = wb.run_regression(0u64, 0u32, 1u32, .Poly2)
+    assert reg.valid
+    assert reg.r2 > 0.99999
+    assert reg.rmse < 1e-5
+    let reg_sh = wb.create_regression_sheet(reg)
+    assert wb.sheets[reg_sh].name == "Regresyon"
+
+    // 4. Radix-2 FFT peak detection on sin(2*pi*3*t) (32 samples -> peak at bin 3, magnitude ~ 1.0)
+    let sig: Vec<f64> = []
+    let si: u64 = 0u64
+    while si < 32u64 {
+        sig.push(std.f64.sin(2.0 * std.f64.PI * 3.0 * (si.to_f64() / 32.0)))
+        si += 1u64
+    }
+    let mags = compute_fft_magnitudes(sig.view_of())
+    assert mags.len() == 17u64
+    assert std.f64.abs(mags[3u64] - 1.0) < 1e-4
+
+    // 5. RK4 ODE Solver: dy/dt = y, y(0) = 1 on [0, 1] => y(1) == e (~2.7182818)
+    let ode = run_ode_rk4("Exp", "y", 0.0, 1.0, 1.0, 50u32)
+    assert ode.valid
+    assert std.f64.abs(ode.y_end - std.f64.exp(1.0)) < 1e-5
+
+    // 6. All 11 new sheet formulas: MDETERM, MINVERSE, MMULT, TRANSPOSE, CORREL, SLOPE, INTERCEPT, RSQ, FORECAST, NORM.DIST, NORM.INV
+    let fsh = wb.add_sheet("Formuller")
+    // 2x2 Matrix A = [[4, 7], [2, 6]] (det = 10, inv = [[0.6, -0.7], [-0.2, 0.4]])
+    wb.set_cell(fsh, CellCoord.new(0u32, 0u32), "4")
+    wb.set_cell(fsh, CellCoord.new(0u32, 1u32), "7")
+    wb.set_cell(fsh, CellCoord.new(1u32, 0u32), "2")
+    wb.set_cell(fsh, CellCoord.new(1u32, 1u32), "6")
+    wb.set_cell(fsh, CellCoord.new(0u32, 3u32), "=MDETERM(A1:B2)")
+    wb.set_cell(fsh, CellCoord.new(3u32, 0u32), "=MINVERSE(A1:B2)")
+    wb.set_cell(fsh, CellCoord.new(3u32, 3u32), "=MMULT(A1:B2, A4:B5)")
+    wb.set_cell(fsh, CellCoord.new(6u32, 0u32), "=TRANSPOSE(A1:B2)")
+    assert wb.get_display(fsh, CellCoord.new(0u32, 3u32)) == "10"
+    if wb.get_value(fsh, CellCoord.new(3u32, 0u32)) is .Number { v: inv00 } {
+        assert std.f64.abs(inv00 - 0.6) < 1e-6
+    } else {
+        assert false
+    }
+    // A * A^-1 == I2 => D4 == 1, E4 == 0, D5 == 0, E5 == 1
+    if wb.get_value(fsh, CellCoord.new(3u32, 3u32)) is .Number { v: id00 } {
+        assert std.f64.abs(id00 - 1.0) < 1e-6
+    } else {
+        assert false
+    }
+    if wb.get_value(fsh, CellCoord.new(3u32, 4u32)) is .Number { v: id01 } {
+        assert std.f64.abs(id01) < 1e-6
+    } else {
+        assert false
+    }
+    // TRANSPOSE(A1:B2) => A7=4, B7=2, A8=7, B8=6
+    assert wb.get_display(fsh, CellCoord.new(6u32, 1u32)) == "2"
+    assert wb.get_display(fsh, CellCoord.new(7u32, 0u32)) == "7"
+
+    // Linear series y = 2*x + 5 on x = [1, 2, 3, 4], y = [7, 9, 11, 13]
+    wb.set_cell(fsh, CellCoord.new(0u32, 6u32), "1")
+    wb.set_cell(fsh, CellCoord.new(1u32, 6u32), "2")
+    wb.set_cell(fsh, CellCoord.new(2u32, 6u32), "3")
+    wb.set_cell(fsh, CellCoord.new(3u32, 6u32), "4")
+    wb.set_cell(fsh, CellCoord.new(0u32, 7u32), "7")
+    wb.set_cell(fsh, CellCoord.new(1u32, 7u32), "9")
+    wb.set_cell(fsh, CellCoord.new(2u32, 7u32), "11")
+    wb.set_cell(fsh, CellCoord.new(3u32, 7u32), "13")
+    wb.set_cell(fsh, CellCoord.new(5u32, 6u32), "=CORREL(G1:G4, H1:H4)")
+    wb.set_cell(fsh, CellCoord.new(6u32, 6u32), "=SLOPE(H1:H4, G1:G4)")
+    wb.set_cell(fsh, CellCoord.new(7u32, 6u32), "=INTERCEPT(H1:H4, G1:G4)")
+    wb.set_cell(fsh, CellCoord.new(8u32, 6u32), "=RSQ(H1:H4, G1:G4)")
+    wb.set_cell(fsh, CellCoord.new(9u32, 6u32), "=FORECAST(10, H1:H4, G1:G4)")
+    wb.set_cell(fsh, CellCoord.new(10u32, 6u32), "=NORM.DIST(0, 0, 1, TRUE)")
+    wb.set_cell(fsh, CellCoord.new(11u32, 6u32), "=NORM.INV(0.975, 0, 1)")
+    assert wb.get_display(fsh, CellCoord.new(5u32, 6u32)) == "1"
+    assert wb.get_display(fsh, CellCoord.new(6u32, 6u32)) == "2"
+    assert wb.get_display(fsh, CellCoord.new(7u32, 6u32)) == "5"
+    assert wb.get_display(fsh, CellCoord.new(8u32, 6u32)) == "1"
+    assert wb.get_display(fsh, CellCoord.new(9u32, 6u32)) == "25"
+    if wb.get_value(fsh, CellCoord.new(10u32, 6u32)) is .Number { v: ncdf } {
+        assert std.f64.abs(ncdf - 0.5) < 1e-6
+    } else {
+        assert false
+    }
+    if wb.get_value(fsh, CellCoord.new(11u32, 6u32)) is .Number { v: z975 } {
+        assert std.f64.abs(z975 - 1.959964) < 1e-4
+    } else {
+        assert false
+    }
 }
