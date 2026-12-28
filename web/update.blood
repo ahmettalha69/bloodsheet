@@ -932,6 +932,9 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 }
                 core.CellRange { start: core.CellCoord.new(0u32, 0u32), end: core.CellCoord.new(end_r, end_c) }
             }
+            let prev_sh = s.wb.active_sheet
+            let prev_cnt = s.wb.sheets.len()
+            let undo_before = s.wb.undo_stack.len()
             let p_idx = s.wb.create_pivot_sheet(core.PivotSpec {
                 src_sheet: sh,
                 src_range: src_rng,
@@ -941,6 +944,7 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 agg: s.pivot_agg,
                 target_name: "Özet Tablo",
             })
+            s.wb.record_sheet_created_undo(prev_sh, p_idx, prev_cnt, undo_before)
             s.wb.select_sheet(p_idx)
             s.active = core.CellCoord.new(0u32, 0u32)
             s.anchor = s.active
@@ -1192,24 +1196,12 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             close_all_popovers(mut s)
         }
         .Undo => {
-            s.context_menu = .None
-            s.formula_dirty = false
-            if s.wb.undo() {
-                sync_formula_from_active(mut s)
-                s.status_msg = "Geri alındı"
-            } else {
-                s.status_msg = "Geri alınacak işlem yok"
-            }
+            let _ = s.perform_undo_host()
+            cmds.focus(ui.Id.none())
         }
         .Redo => {
-            s.context_menu = .None
-            s.formula_dirty = false
-            if s.wb.redo() {
-                sync_formula_from_active(mut s)
-                s.status_msg = "İleri alındı"
-            } else {
-                s.status_msg = "İleri alınacak işlem yok"
-            }
+            let _ = s.perform_redo_host()
+            cmds.focus(ui.Id.none())
         }
         .SortCol { ascending } => {
             s.context_menu = .None
@@ -1639,8 +1631,12 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.context_menu = .None
             s.sheet_menu = .None
             commit_formula_if_dirty(mut s)
+            let prev_sh = s.wb.active_sheet
+            let prev_cnt = s.wb.sheets.len()
+            let undo_before = s.wb.undo_stack.len()
             let next_num = s.wb.sheet_count() + 1u64
             let idx = s.wb.add_sheet("Sayfa${next_num}")
+            s.wb.record_sheet_created_undo(prev_sh, idx, prev_cnt, undo_before)
             s.wb.select_sheet(idx)
             s.active = core.CellCoord.new(0u32, 0u32)
             s.anchor = s.active
@@ -2166,7 +2162,11 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .ExportScenarioSheet => {
             if s.whatif_scenarios.len() > 0u64 {
                 whatif_revert_preview(mut s)
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
                 let sh = s.wb.create_scenario_summary_sheet(s.whatif_target_label, s.whatif_base_out, s.whatif_drivers.view_of(), s.whatif_scenarios.view_of())
+                s.wb.record_sheet_created_undo(prev_sh, sh, prev_cnt, undo_before)
                 s.wb.select_sheet(sh)
                 s.active = core.CellCoord.new(0u32, 0u32)
                 s.anchor = s.active
@@ -2190,7 +2190,11 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .ExportMatrixSheet => {
             if s.whatif_matrix.valid {
                 whatif_revert_preview(mut s)
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
                 let sh = s.wb.create_sensitivity_sheet(s.whatif_target_label, s.whatif_matrix)
+                s.wb.record_sheet_created_undo(prev_sh, sh, prev_cnt, undo_before)
                 s.wb.select_sheet(sh)
                 s.active = core.CellCoord.new(0u32, 0u32)
                 s.anchor = s.active
@@ -2232,7 +2236,11 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .ExportParetoSheet => {
             if s.ie_pareto.items.len() > 0u64 {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
                 let sh = s.wb.create_pareto_sheet(s.ie_pareto)
+                s.wb.record_sheet_created_undo(prev_sh, sh, prev_cnt, undo_before)
                 s.wb.select_sheet(sh)
                 s.active = core.CellCoord.new(0u32, 0u32)
                 s.anchor = s.active
@@ -2243,7 +2251,11 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .ExportSpcSheet => {
             if s.ie_spc.n >= 2u32 {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
                 let sh = s.wb.create_spc_sheet(s.ie_spc)
+                s.wb.record_sheet_created_undo(prev_sh, sh, prev_cnt, undo_before)
                 s.wb.select_sheet(sh)
                 s.active = core.CellCoord.new(0u32, 0u32)
                 s.anchor = s.active
@@ -2274,7 +2286,11 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .ExportLpSheet => {
             if s.ie_lp.optimal {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
                 let sh = s.wb.create_lp_sheet(s.ie_lp)
+                s.wb.record_sheet_created_undo(prev_sh, sh, prev_cnt, undo_before)
                 s.wb.select_sheet(sh)
                 s.active = core.CellCoord.new(0u32, 0u32)
                 s.anchor = s.active
@@ -2333,7 +2349,11 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .ExportMathMatrixSheet => {
             if s.math_matrix.rows > 0u64 {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
                 let sh = s.wb.create_matrix_sheet(s.math_matrix)
+                s.wb.record_sheet_created_undo(prev_sh, sh, prev_cnt, undo_before)
                 s.wb.select_sheet(sh)
                 s.active = core.CellCoord.new(0u32, 0u32)
                 s.anchor = s.active
@@ -2390,7 +2410,11 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .ExportCalculusSheet => {
             if s.math_calc.valid {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
                 let sh = s.wb.create_calculus_sheet(s.math_calc)
+                s.wb.record_sheet_created_undo(prev_sh, sh, prev_cnt, undo_before)
                 s.wb.select_sheet(sh)
                 s.active = core.CellCoord.new(0u32, 0u32)
                 s.anchor = s.active
@@ -2418,7 +2442,11 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .ExportRegSheet => {
             if s.math_reg.valid {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
                 let sh = s.wb.create_regression_sheet(s.math_reg)
+                s.wb.record_sheet_created_undo(prev_sh, sh, prev_cnt, undo_before)
                 s.wb.select_sheet(sh)
                 s.active = core.CellCoord.new(0u32, 0u32)
                 s.anchor = s.active
@@ -2440,7 +2468,11 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             }
             let ols = s.wb.run_ols_multi(sh, x_cols.view_of(), s.math_reg_y)
             if ols.valid {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
                 let osh = s.wb.create_ols_sheet(ols)
+                s.wb.record_sheet_created_undo(prev_sh, osh, prev_cnt, undo_before)
                 s.wb.select_sheet(osh)
                 s.active = core.CellCoord.new(0u32, 0u32)
                 s.anchor = s.active
@@ -2498,7 +2530,11 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .ExportFftSheet => {
             if s.math_fft.mags.len() > 0u64 {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
                 let sh = s.wb.create_fft_sheet(s.math_fft)
+                s.wb.record_sheet_created_undo(prev_sh, sh, prev_cnt, undo_before)
                 s.wb.select_sheet(sh)
                 s.active = core.CellCoord.new(0u32, 0u32)
                 s.anchor = s.active
@@ -2509,7 +2545,11 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .ExportOdeSheet => {
             if s.math_ode.valid {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
                 let sh = s.wb.create_ode_sheet(s.math_ode)
+                s.wb.record_sheet_created_undo(prev_sh, sh, prev_cnt, undo_before)
                 s.wb.select_sheet(sh)
                 s.active = core.CellCoord.new(0u32, 0u32)
                 s.anchor = s.active
@@ -3121,10 +3161,42 @@ pub fn AppModel.prepare_export_chart_svg(mut s: AppModel) -> u32 {
     s.svg_cache.len().to_u32()
 }
 
+pub fn AppModel.perform_undo_host(mut s: AppModel) -> u32 {
+    close_all_popovers(mut s)
+    s.in_cell_edit = false
+    s.formula_dirty = false
+    if s.wb.undo() {
+        sync_formula_from_active(mut s)
+        s.status_msg = "Geri alındı"
+        1u32
+    } else {
+        s.status_msg = "Geri alınacak işlem yok"
+        0u32
+    }
+}
+
+pub fn AppModel.perform_redo_host(mut s: AppModel) -> u32 {
+    close_all_popovers(mut s)
+    s.in_cell_edit = false
+    s.formula_dirty = false
+    if s.wb.redo() {
+        sync_formula_from_active(mut s)
+        s.status_msg = "İleri alındı"
+        1u32
+    } else {
+        s.status_msg = "İleri alınacak işlem yok"
+        0u32
+    }
+}
+
 pub fn AppModel.run_sql_host(mut s: AppModel, query: str) -> u32 {
+    let prev_sh = s.wb.active_sheet
+    let prev_cnt = s.wb.sheets.len()
+    let undo_before = s.wb.undo_stack.len()
     let res = try s.wb.run_sql(query)
     match res {
         .Ok(sr) => {
+            s.wb.record_sheet_created_undo(prev_sh, sr.sheet_idx, prev_cnt, undo_before)
             s.wb.select_sheet(sr.sheet_idx)
             s.active = core.CellCoord.new(0u32, 0u32)
             s.anchor = s.active

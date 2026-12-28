@@ -1468,4 +1468,45 @@ test "tur 3 p1 econometrics multiple ols and 12 statistical inference formulas" 
     if wb.get_value(st, CellCoord.new(9u32, 3u32)) is .Number { v: syx } { assert std.f64.abs(syx) < 1e-6 } else { assert false }
     if wb.get_value(st, CellCoord.new(10u32, 3u32)) is .Number { v: sk } { assert sk > 1.8 && sk < 2.2 } else { assert false }
     if wb.get_value(st, CellCoord.new(11u32, 3u32)) is .Number { v: ku } { assert ku > 3.5 && ku < 4.5 } else { assert false }
+
+    // Comprehensive Undo/Redo: TableFormat (styles + col widths), CondRules, SheetCreated (Pivot)
+    let wb_u = Workbook.with_sample_data()
+    let w_before = wb_u.get_col_width(0u64, 0u32)
+    let st_before = wb_u.get_cell_style(0u64, CellCoord.new(0u32, 0u32))
+    wb_u.format_as_table(0u64, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(5u32, 5u32) }, 1u8)
+    assert wb_u.get_cell_style(0u64, CellCoord.new(0u32, 0u32)) != st_before
+    assert wb_u.undo()
+    assert wb_u.get_cell_style(0u64, CellCoord.new(0u32, 0u32)) == st_before
+    assert std.f32.abs(wb_u.get_col_width(0u64, 0u32) - w_before) < 0.01
+    assert wb_u.redo()
+    assert wb_u.get_cell_style(0u64, CellCoord.new(0u32, 0u32)) != st_before
+
+    // CondRules undo
+    let c_before = wb_u.sheets[0u64].cond_rules.len()
+    wb_u.add_cond_rule(0u64, CondFormatRule { range: CellRange { start: CellCoord.new(1u32, 4u32), end: CellCoord.new(5u32, 4u32) }, op: .ColorScale })
+    assert wb_u.sheets[0u64].cond_rules.len() == c_before + 1u64
+    assert wb_u.undo()
+    assert wb_u.sheets[0u64].cond_rules.len() == c_before
+
+    // SheetCreated undo (Pivot Table disappears in one Ctrl+Z and returns to sheet 0!)
+    let sh_cnt0 = wb_u.sheets.len()
+    let u_len0 = wb_u.undo_stack.len()
+    let psh = wb_u.create_pivot_sheet(PivotSpec {
+        src_sheet: 0u64,
+        src_range: CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(5u32, 5u32) },
+        row_col: 5u32,
+        col_col: .None,
+        val_col: 4u32,
+        agg: .Sum,
+        target_name: "Özet Tablo",
+    })
+    wb_u.record_sheet_created_undo(0u64, psh, sh_cnt0, u_len0)
+    wb_u.select_sheet(psh)
+    assert wb_u.sheets.len() == sh_cnt0 + 1u64
+    assert wb_u.undo()
+    assert wb_u.sheets.len() == sh_cnt0
+    assert wb_u.active_sheet == 0u64
+    assert wb_u.redo()
+    assert wb_u.sheets.len() == sh_cnt0 + 1u64
+    assert wb_u.active_sheet == psh
 }

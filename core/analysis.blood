@@ -461,6 +461,7 @@ pub fn Workbook.remove_cond_rule_at(mut wb: Workbook, sheet_idx: u64, rule_idx: 
     if sheet_idx >= wb.sheets.len() || rule_idx >= wb.sheets[sheet_idx].cond_rules.len() {
         return
     }
+    let old_rules = clone_cond_rules_vec(wb.sheets[sheet_idx].cond_rules.view_of())
     let next: Vec<CondFormatRule> = []
     let i: u64 = 0u64
     for r in move std.mem.take(mut wb.sheets[sheet_idx].cond_rules) {
@@ -470,5 +471,8 @@ pub fn Workbook.remove_cond_rule_at(mut wb: Workbook, sheet_idx: u64, rule_idx: 
         i += 1u64
     }
     wb.sheets[sheet_idx].cond_rules = move next
+    let new_rules = clone_cond_rules_vec(wb.sheets[sheet_idx].cond_rules.view_of())
+    wb.undo_stack.push(UndoEntry { op: .CondRules { sheet_idx, old_rules: move old_rules, new_rules: move new_rules } })
+    wb.redo_stack.clear()
     wb.edit_rev += 1u64
 }

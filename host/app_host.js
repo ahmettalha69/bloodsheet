@@ -463,6 +463,16 @@ async function openWindow(bytes, width, height, reduced) {
       if (typeof fn !== 'function') return 0
       return guard(() => fn(handle, keyCode) >>> 0)
     },
+    undo() {
+      const fn = e.sheet_undo
+      if (typeof fn !== 'function') return 0
+      return guard(() => fn(handle) >>> 0)
+    },
+    redo() {
+      const fn = e.sheet_redo
+      if (typeof fn !== 'function') return 0
+      return guard(() => fn(handle) >>> 0)
+    },
     edit(now, id, command, anchor, caret, data = '', basis = undefined) {
       const payload = encoder.encode(data)
       if (payload.length > MAX_EDIT_BYTES) return false
@@ -2018,6 +2028,8 @@ export async function start(opts = {}) {
     && (node === surface || surface.contains(node) || access.contains(node) || accessOverlay.contains(node))
   const isSheetInput = node => isInputElement(node) && !node.hidden && node.id !== 'csv-file-input'
   const modsFor = e => ((e.ctrlKey || e.metaKey) ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0)
+  let inputDirty = false
+  let lastFocusedInput = null
 
   function onWindowKeyDown(e) {
     if (tornDown || ui.dead) return
@@ -2028,7 +2040,25 @@ export async function start(opts = {}) {
     const active = document.activeElement
     const inInput = isSheetInput(e.target) || isSheetInput(active)
     const mods = modsFor(e)
+    const primary = e.ctrlKey || e.metaKey
+    const keyName = typeof e.key === 'string' ? e.key : ''
+    const lower = keyName.length === 1 ? keyName.toLowerCase() : ''
+    const isZKey = lower === 'z' || e.code === 'KeyZ'
+    const isYKey = lower === 'y' || e.code === 'KeyY'
+
     if (inInput) {
+      // Allow Ctrl+Z / Ctrl+Y to undo/redo workbook actions when the user isn't mid-typing in the input!
+      if (primary && !e.altKey && (isZKey || isYKey) && !inputDirty) {
+        e.preventDefault()
+        e.stopPropagation()
+        clearPointerFocus()
+        const isRedoAct = isYKey || (isZKey && e.shiftKey)
+        if (isRedoAct && ui.hasExport('sheet_redo')) { ui.redo(); send() }
+        else if (!isRedoAct && ui.hasExport('sheet_undo')) { ui.undo(); send() }
+        else send(ev.key, mods, isZKey ? 122 : 121)
+        surface.focus?.({ preventScroll: true })
+        return
+      }
       if ((e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Tab') && ui.hasExport('sheet_autocomplete_key')) {
         const acCode = e.key === 'ArrowDown' ? 63233 : e.key === 'ArrowUp' ? 63232 : 9
         if (ui.autocompleteKey(acCode)) {
@@ -2044,6 +2074,7 @@ export async function start(opts = {}) {
       }
       if (e.key === 'Escape') {
         e.preventDefault()
+        inputDirty = false
         clearPointerFocus()
         send(ev.key, mods, 27)
         surface.focus?.({ preventScroll: true })
@@ -2051,6 +2082,7 @@ export async function start(opts = {}) {
       }
       if (e.key === 'Enter') {
         e.preventDefault()
+        inputDirty = false
         clearPointerFocus()
         send(ev.key, mods, 13)
         surface.focus?.({ preventScroll: true })
@@ -2062,19 +2094,25 @@ export async function start(opts = {}) {
     const targetOk = inSurface(e.target) || isRootTarget(e.target)
     if (!activeOk || !targetOk) return
 
-    const primary = e.ctrlKey || e.metaKey
-    const keyName = typeof e.key === 'string' ? e.key : ''
-    const lower = keyName.length === 1 ? keyName.toLowerCase() : ''
-    if (primary && !e.altKey && !e.shiftKey && lower === 'c') {
+    if (primary && !e.altKey && !e.shiftKey && (lower === 'c' || e.code === 'KeyC')) {
       e.preventDefault()
       clearPointerFocus()
       if (!e.repeat) void copySelectionToClipboard()
       return
     }
-    if (primary && !e.altKey && !e.shiftKey && lower === 'v') {
+    if (primary && !e.altKey && !e.shiftKey && (lower === 'v' || e.code === 'KeyV')) {
       e.preventDefault()
       clearPointerFocus()
       if (!e.repeat) void pasteClipboardToSheet()
+      return
+    }
+    if (primary && !e.altKey && (isZKey || isYKey)) {
+      e.preventDefault()
+      clearPointerFocus()
+      const isRedoAct = isYKey || (isZKey && e.shiftKey)
+      if (isRedoAct && ui.hasExport('sheet_redo')) { ui.redo(); send() }
+      else if (!isRedoAct && ui.hasExport('sheet_undo')) { ui.undo(); send() }
+      else send(ev.key, mods, isZKey ? 122 : 121)
       return
     }
 
@@ -2233,8 +2271,23 @@ export async function start(opts = {}) {
       if (dispatchScroll(readPoint(e), sx, sy)) e.preventDefault()
     }, { passive: false })
 
-    listen(window, 'keydown', onWindowKeyDown)
-    listen(window, 'blur', () => { releasePointer(); send(ev.cancel) })
+    listen(window, 'keydown', onWindowKeyDown, { capture: true })
+    listen(document, 'focusin', e => {
+      if (isSheetInput(e.target) && e.target !== lastFocusedInput) {
+        lastFocusedInput = e.target
+        inputDirty = false
+      }
+    })
+    listen(document, 'input', e => {
+      if (isSheetInput(e.target)) inputDirty = true
+    })
+    listen(document, 'focusout', e => {
+      if (isSheetInput(e.target)) {
+        inputDirty = false
+        lastFocusedInput = null
+      }
+    })
+    listen(window, 'blur', () => { inputDirty = false; releasePointer(); send(ev.cancel) })
 
     const fileInput = el('csv-file-input')
     listen(fileInput, 'change', () => {

@@ -189,15 +189,18 @@ pub fn Workbook.format_as_table(mut wb: Workbook, sheet_idx: u64, range: CellRan
         }
         r += 1u32
     }
-    if edits.len() > 0u64 {
-        wb.undo_stack.push(UndoEntry { op: .Styles { sheet_idx, edits: move edits } })
-        wb.redo_stack.clear()
-        wb.edit_rev += 1u64
-    }
+    let width_edits: Vec<ColWidthEdit> = []
     let fc = norm.start.col
     while fc <= norm.end.col {
-        let _ = wb.auto_fit_col(sheet_idx, fc)
+        let old_w = wb.sheets[sheet_idx].col_widths.get_cloned(fc)
+        let new_w = wb.auto_fit_col(sheet_idx, fc)
+        width_edits.push(ColWidthEdit { col: fc, old_w, new_w })
         fc += 1u32
+    }
+    if edits.len() > 0u64 || width_edits.len() > 0u64 {
+        wb.undo_stack.push(UndoEntry { op: .TableFormat { sheet_idx, style_edits: move edits, width_edits: move width_edits } })
+        wb.redo_stack.clear()
+        wb.edit_rev += 1u64
     }
 }
 

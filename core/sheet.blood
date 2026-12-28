@@ -71,6 +71,13 @@ pub struct StyleEdit {
     pub new_sid: u32
 }
 
+@derive(Copy)
+pub struct ColWidthEdit {
+    pub col: u32
+    pub old_w: Option<f32>
+    pub new_w: f32
+}
+
 pub struct SheetRawSnap {
     pub sheet_idx: u64
     pub cells: Vec<(CellCoord, str)>
@@ -79,8 +86,11 @@ pub struct SheetRawSnap {
 pub enum UndoOp {
     Cells { sheet_idx: u64, edits: Vec<CellEdit> },
     Styles { sheet_idx: u64, edits: Vec<StyleEdit> },
+    TableFormat { sheet_idx: u64, style_edits: Vec<StyleEdit>, width_edits: Vec<ColWidthEdit> },
+    CondRules { sheet_idx: u64, old_rules: Vec<CondFormatRule>, new_rules: Vec<CondFormatRule> },
     Merges { sheet_idx: u64, old_merges: Vec<CellRange>, new_merges: Vec<CellRange> },
     Structural { before: Vec<SheetRawSnap>, after: Vec<SheetRawSnap> },
+    SheetCreated { sheet_idx: u64, prev_active: u64, saved_sheet: Option<Sheet> },
 }
 
 pub struct UndoEntry {
@@ -477,11 +487,31 @@ pub fn Workbook.merge_covering(wb: Workbook, sheet_idx: u64, coord: CellCoord) -
     .None
 }
 
+pub fn clone_cond_rules_vec(src: [CondFormatRule]) -> Vec<CondFormatRule> {
+    let out: Vec<CondFormatRule> = []
+    for r in src {
+        out.push(CondFormatRule {
+            range: r.range,
+            op: r.op,
+            threshold1: r.threshold1,
+            threshold2: r.threshold2,
+            text_query: r.text_query.clone(),
+            bg_rgb: r.bg_rgb,
+            fg_rgb: r.fg_rgb,
+            bar_rgb: r.bar_rgb,
+        })
+    }
+    out
+}
+
 pub fn Workbook.add_cond_rule(mut wb: Workbook, sheet_idx: u64, move rule: CondFormatRule) {
     if sheet_idx >= wb.sheets.len() {
         return
     }
+    let old_rules = clone_cond_rules_vec(wb.sheets[sheet_idx].cond_rules.view_of())
     wb.sheets[sheet_idx].cond_rules.push(move rule)
+    let new_rules = clone_cond_rules_vec(wb.sheets[sheet_idx].cond_rules.view_of())
+    push_undo(mut wb, UndoEntry { op: .CondRules { sheet_idx, old_rules: move old_rules, new_rules: move new_rules } })
     wb.edit_rev += 1u64
 }
 
@@ -489,6 +519,7 @@ pub fn Workbook.clear_cond_rules_in(mut wb: Workbook, sheet_idx: u64, range: Cel
     if sheet_idx >= wb.sheets.len() {
         return
     }
+    let old_rules = clone_cond_rules_vec(wb.sheets[sheet_idx].cond_rules.view_of())
     let norm = range.normalized()
     let kept: Vec<CondFormatRule> = []
     for r in move std.mem.take(mut wb.sheets[sheet_idx].cond_rules) {
@@ -496,7 +527,12 @@ pub fn Workbook.clear_cond_rules_in(mut wb: Workbook, sheet_idx: u64, range: Cel
             kept.push(move r)
         }
     }
+    let changed = kept.len() != old_rules.len()
     wb.sheets[sheet_idx].cond_rules = move kept
+    if changed {
+        let new_rules = clone_cond_rules_vec(wb.sheets[sheet_idx].cond_rules.view_of())
+        push_undo(mut wb, UndoEntry { op: .CondRules { sheet_idx, old_rules: move old_rules, new_rules: move new_rules } })
+    }
     wb.edit_rev += 1u64
 }
 
@@ -1704,6 +1740,29 @@ pub fn Workbook.clear_range(mut wb: Workbook, sheet_idx: u64, range: CellRange) 
     }
 }
 
+/// Wraps a newly created sheet (e.g. Pivot Table, SQL Result, OLS/Pareto/Regression/AddSheet) as a single Undo step
+/// so pressing Ctrl+Z removes the generated sheet and returns straight to `prev_active`.
+pub fn Workbook.record_sheet_created_undo(
+    mut wb: Workbook,
+    prev_active: u64,
+    new_sheet_idx: u64,
+    prev_sheet_count: u64,
+    undo_len_before: u64,
+) {
+    if wb.sheets.len() <= prev_sheet_count || new_sheet_idx >= wb.sheets.len() {
+        return
+    }
+    while wb.undo_stack.len() > undo_len_before {
+        match try wb.undo_stack.pop() {
+            .Ok(_) => (),
+            .Err(_) => break,
+        }
+    }
+    push_undo(mut wb, UndoEntry {
+        op: .SheetCreated { sheet_idx: new_sheet_idx, prev_active, saved_sheet: .None },
+    })
+}
+
 pub fn Workbook.can_undo(wb: Workbook) -> bool {
     wb.undo_stack.len() > 0u64
 }
@@ -1724,6 +1783,7 @@ pub fn Workbook.undo(mut wb: Workbook) -> bool {
                 let seed = apply_raw_without_recalc(mut wb, sheet_idx, edits[i].coord, edits[i].old_raw)
                 seeds.push(seed)
             }
+            wb.active_sheet = sheet_idx
             wb.redo_stack.push(UndoEntry { op: .Cells { sheet_idx, edits: move edits } })
             recalc_from_seeds(mut wb, seeds.view_of())
         }
@@ -1739,18 +1799,65 @@ pub fn Workbook.undo(mut wb: Workbook) -> bool {
                     wb.sheets[sheet_idx].cell_styles.insert(e.coord.pack(), e.old_sid)
                 }
             }
+            wb.active_sheet = sheet_idx
             wb.redo_stack.push(UndoEntry { op: .Styles { sheet_idx, edits: move edits } })
+        }
+        .TableFormat { sheet_idx, style_edits, width_edits } => {
+            if sheet_idx >= wb.sheets.len() { return false }
+            let i = style_edits.len()
+            while i > 0u64 {
+                i -= 1u64
+                let e = style_edits[i]
+                if e.old_sid == 0u32 {
+                    let _ = wb.sheets[sheet_idx].cell_styles.remove(e.coord.pack())
+                } else {
+                    wb.sheets[sheet_idx].cell_styles.insert(e.coord.pack(), e.old_sid)
+                }
+            }
+            for we in width_edits {
+                match we.old_w {
+                    .Some(ow) => wb.sheets[sheet_idx].col_widths.insert(we.col, ow),
+                    .None => { let _ = wb.sheets[sheet_idx].col_widths.remove(we.col) },
+                }
+            }
+            wb.active_sheet = sheet_idx
+            wb.redo_stack.push(UndoEntry { op: .TableFormat { sheet_idx, style_edits: move style_edits, width_edits: move width_edits } })
+        }
+        .CondRules { sheet_idx, old_rules, new_rules } => {
+            if sheet_idx >= wb.sheets.len() { return false }
+            wb.sheets[sheet_idx].cond_rules = clone_cond_rules_vec(old_rules.view_of())
+            wb.active_sheet = sheet_idx
+            wb.redo_stack.push(UndoEntry { op: .CondRules { sheet_idx, old_rules: move old_rules, new_rules: move new_rules } })
         }
         .Merges { sheet_idx, old_merges, new_merges } => {
             if sheet_idx >= wb.sheets.len() { return false }
             let restored: Vec<CellRange> = []
             for m in old_merges { restored.push(m) }
             wb.sheets[sheet_idx].merges = move restored
+            wb.active_sheet = sheet_idx
             wb.redo_stack.push(UndoEntry { op: .Merges { sheet_idx, old_merges: move old_merges, new_merges: move new_merges } })
         }
         .Structural { before, after } => {
             restore_sheets_raw(mut wb, before.view_of())
             wb.redo_stack.push(UndoEntry { op: .Structural { before: move before, after: move after } })
+        }
+        .SheetCreated { sheet_idx, prev_active, saved_sheet: _ } => {
+            if wb.sheets.len() <= 1u64 || sheet_idx >= wb.sheets.len() { return false }
+            let next_sheets: Vec<Sheet> = []
+            let removed: Option<Sheet> = .None
+            let si: u64 = 0u64
+            for sh in move std.mem.take(mut wb.sheets) {
+                if si == sheet_idx {
+                    removed = .Some(move sh)
+                } else {
+                    next_sheets.push(move sh)
+                }
+                si += 1u64
+            }
+            wb.sheets = move next_sheets
+            wb.active_sheet = if prev_active < wb.sheets.len() { prev_active } else { 0u64 }
+            wb.redo_stack.push(UndoEntry { op: .SheetCreated { sheet_idx, prev_active, saved_sheet: move removed } })
+            wb.rebuild_graph_and_recalc()
         }
     }
     wb.edit_rev += 1u64
@@ -1769,6 +1876,7 @@ pub fn Workbook.redo(mut wb: Workbook) -> bool {
                 seeds.push(seed)
                 i += 1u64
             }
+            wb.active_sheet = sheet_idx
             wb.undo_stack.push(UndoEntry { op: .Cells { sheet_idx, edits: move edits } })
             recalc_from_seeds(mut wb, seeds.view_of())
         }
@@ -1784,18 +1892,70 @@ pub fn Workbook.redo(mut wb: Workbook) -> bool {
                 }
                 i += 1u64
             }
+            wb.active_sheet = sheet_idx
             wb.undo_stack.push(UndoEntry { op: .Styles { sheet_idx, edits: move edits } })
+        }
+        .TableFormat { sheet_idx, style_edits, width_edits } => {
+            if sheet_idx >= wb.sheets.len() { return false }
+            let i: u64 = 0u64
+            while i < style_edits.len() {
+                let e = style_edits[i]
+                if e.new_sid == 0u32 {
+                    let _ = wb.sheets[sheet_idx].cell_styles.remove(e.coord.pack())
+                } else {
+                    wb.sheets[sheet_idx].cell_styles.insert(e.coord.pack(), e.new_sid)
+                }
+                i += 1u64
+            }
+            for we in width_edits {
+                wb.sheets[sheet_idx].col_widths.insert(we.col, we.new_w)
+            }
+            wb.active_sheet = sheet_idx
+            wb.undo_stack.push(UndoEntry { op: .TableFormat { sheet_idx, style_edits: move style_edits, width_edits: move width_edits } })
+        }
+        .CondRules { sheet_idx, old_rules, new_rules } => {
+            if sheet_idx >= wb.sheets.len() { return false }
+            wb.sheets[sheet_idx].cond_rules = clone_cond_rules_vec(new_rules.view_of())
+            wb.active_sheet = sheet_idx
+            wb.undo_stack.push(UndoEntry { op: .CondRules { sheet_idx, old_rules: move old_rules, new_rules: move new_rules } })
         }
         .Merges { sheet_idx, old_merges, new_merges } => {
             if sheet_idx >= wb.sheets.len() { return false }
             let applied: Vec<CellRange> = []
             for m in new_merges { applied.push(m) }
             wb.sheets[sheet_idx].merges = move applied
+            wb.active_sheet = sheet_idx
             wb.undo_stack.push(UndoEntry { op: .Merges { sheet_idx, old_merges: move old_merges, new_merges: move new_merges } })
         }
         .Structural { before, after } => {
             restore_sheets_raw(mut wb, after.view_of())
             wb.undo_stack.push(UndoEntry { op: .Structural { before: move before, after: move after } })
+        }
+        .SheetCreated { sheet_idx, prev_active, saved_sheet } => {
+            if saved_sheet is .Some(restored) {
+                let ins_idx = if sheet_idx <= wb.sheets.len() { sheet_idx } else { wb.sheets.len() }
+                let next_sheets: Vec<Sheet> = []
+                let pending: Option<Sheet> = .Some(move restored)
+                let si: u64 = 0u64
+                for sh in move std.mem.take(mut wb.sheets) {
+                    if si == ins_idx {
+                        if std.mem.take(mut pending) is .Some(rs) {
+                            next_sheets.push(move rs)
+                        }
+                    }
+                    next_sheets.push(move sh)
+                    si += 1u64
+                }
+                if std.mem.take(mut pending) is .Some(rs) {
+                    next_sheets.push(move rs)
+                }
+                wb.sheets = move next_sheets
+                wb.active_sheet = ins_idx
+                wb.undo_stack.push(UndoEntry { op: .SheetCreated { sheet_idx: ins_idx, prev_active, saved_sheet: .None } })
+                wb.rebuild_graph_and_recalc()
+            } else {
+                return false
+            }
         }
     }
     wb.edit_rev += 1u64
