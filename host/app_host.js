@@ -17,6 +17,10 @@ export function clampTimeoutMs(delayMs) {
   return Math.ceil(delayMs)
 }
 
+const BSHEET_DEFAULT_ITERS = 600_000
+const BSHEET_MIN_ITERS = 10_000
+const BSHEET_MAX_ITERS = 1_000_000
+
 const MAX_I32 = 0x7fffffff
 const MAX_U64 = 0xffffffffffffffffn
 const MAX_U64_MS = Number(MAX_U64) / 1e6
@@ -406,6 +410,56 @@ async function openWindow(bytes, width, height, reduced) {
           return fn(handle, dPtr, dLen, pPtr, pLen) >>> 0
         } finally {
           e.blood_free(pPtr, pLen)
+          e.blood_free(dPtr, dLen)
+        }
+      })
+    },
+    exportBsheetWithKey(keyBytes, saltNonceBytes, iters) {
+      const lenFn = e.sheet_export_bsheet_with_key_len
+      const copyFn = e.sheet_export_bsheet_copy
+      if (typeof lenFn !== 'function' || typeof copyFn !== 'function') return null
+      return guard(() => {
+        const kLen = keyBytes.length
+        const snLen = saltNonceBytes.length
+        if (kLen !== 32 || snLen !== 28) return null
+        const kPtr = alloc(kLen)
+        const snPtr = alloc(snLen)
+        let outLen = 0
+        try {
+          new Uint8Array(e.memory.buffer, kPtr, kLen).set(keyBytes)
+          new Uint8Array(e.memory.buffer, snPtr, snLen).set(saltNonceBytes)
+          outLen = lenFn(handle, kPtr, kLen, snPtr, snLen, iters) >>> 0
+        } finally {
+          new Uint8Array(e.memory.buffer, kPtr, kLen).fill(0)
+          e.blood_free(snPtr, snLen)
+          e.blood_free(kPtr, kLen)
+        }
+        if (outLen === 0) return null
+        const outPtr = alloc(outLen)
+        try {
+          const got = copyFn(handle, outPtr, outLen) >>> 0
+          return new Uint8Array(e.memory.buffer, outPtr, Math.min(got, outLen)).slice()
+        } finally {
+          e.blood_free(outPtr, outLen)
+        }
+      })
+    },
+    importBsheetWithKey(dataBytes, keyBytes) {
+      const fn = e.sheet_import_bsheet_with_key
+      if (typeof fn !== 'function') return null
+      return guard(() => {
+        const dLen = dataBytes.length
+        const kLen = keyBytes.length
+        if (dLen === 0 || kLen !== 32) return 0xffffffff
+        const dPtr = alloc(dLen)
+        const kPtr = alloc(kLen)
+        try {
+          new Uint8Array(e.memory.buffer, dPtr, dLen).set(dataBytes)
+          new Uint8Array(e.memory.buffer, kPtr, kLen).set(keyBytes)
+          return fn(handle, dPtr, dLen, kPtr, kLen) >>> 0
+        } finally {
+          new Uint8Array(e.memory.buffer, kPtr, kLen).fill(0)
+          e.blood_free(kPtr, kLen)
           e.blood_free(dPtr, dLen)
         }
       })
@@ -1641,14 +1695,40 @@ export async function start(opts = {}) {
     })
   }
 
+  async function deriveBsheetKey(passwordBytes, salt, iters) {
+    const subtle = globalThis.crypto?.subtle
+    if (!subtle) throw Error('WebCrypto PBKDF2 kullanılamıyor')
+    const baseKey = await subtle.importKey('raw', passwordBytes, 'PBKDF2', false, ['deriveBits'])
+    const bits = await subtle.deriveBits(
+      { name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iters },
+      baseKey,
+      256,
+    )
+    return new Uint8Array(bits)
+  }
+
   async function saveBsheet() {
     if (tornDown || ui.dead) return
     const pwd = await askPassword('Şifreli Kaydet (.bsheet)', 'Bu çalışma kitabı yerel olarak ChaCha20-Poly1305 ile şifrelenir. Parolanızı unutmayın:')
     if (!pwd) return
+    let key
     try {
       const saltNonce = new Uint8Array(28)
       crypto.getRandomValues(saltNonce)
-      const bytes = ui.exportBsheet(encoder.encode(pwd), saltNonce)
+      let bytes
+      if (globalThis.crypto?.subtle && ui.hasExport('sheet_export_bsheet_with_key_len')) {
+        showSaveStatus('Şifreleniyor (PBKDF2 600.000 tur)…', 'info', false)
+        try {
+          key = await deriveBsheetKey(encoder.encode(pwd), saltNonce.subarray(0, 16), BSHEET_DEFAULT_ITERS)
+          if (tornDown || ui.dead) return
+          bytes = ui.exportBsheetWithKey(key, saltNonce, BSHEET_DEFAULT_ITERS)
+        } finally {
+          if (key) key.fill(0)
+          hideSaveStatus()
+        }
+      } else {
+        bytes = ui.exportBsheet(encoder.encode(pwd), saltNonce)
+      }
       if (!bytes || bytes.length === 0) {
         showError('Şifreli .bsheet oluşturulamadı.')
         return
@@ -1714,11 +1794,37 @@ export async function start(opts = {}) {
     const wantsJson = !wantsBsheet && !wantsParquet && !wantsSqlite && !wantsOds && !wantsXlsx && (/\.(json|ndjson)$/i.test(fname) || isJsonMagic(bytes))
     try {
       if (wantsBsheet) {
+        if (!isBsheetMagic(bytes)) {
+          showError('Geçersiz .bsheet dosya başlığı.')
+          return
+        }
+        const iters = ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0
+        if (iters < BSHEET_MIN_ITERS || iters > BSHEET_MAX_ITERS) {
+          showError(`Geçersiz veya güvensiz .bsheet KDF iterasyon sayısı (${iters}).`)
+          return
+        }
         const pwd = await askPassword('Şifreli Dosya Aç (.bsheet)', `"${fname}" dosyasının parolasını girin:`)
         if (!pwd || tornDown || ui.dead) return
-        const r = ui.importBsheet(bytes, encoder.encode(pwd))
+        let r
+        let key
+        if (globalThis.crypto?.subtle && ui.hasExport('sheet_import_bsheet_with_key')) {
+          const salt = bytes.subarray(12, 28)
+          showSaveStatus('Şifre çözülüyor (PBKDF2)…', 'info', false)
+          try {
+            key = await deriveBsheetKey(encoder.encode(pwd), salt, iters)
+            if (tornDown || ui.dead) return
+            r = ui.importBsheetWithKey(bytes, key)
+          } finally {
+            if (key) key.fill(0)
+            hideSaveStatus()
+          }
+        } else {
+          r = ui.importBsheet(bytes, encoder.encode(pwd))
+        }
         if (r === 0xfffffffe) {
           showError('Hatalı parola veya değiştirilmiş .bsheet dosyası.')
+        } else if (r === 0xffffffff || r === null) {
+          showError('Şifreli .bsheet dosyası açılamadı.')
         }
       } else if (wantsParquet) {
         if (!ui.hasExport('sheet_import_parquet')) {

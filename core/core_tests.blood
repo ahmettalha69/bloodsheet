@@ -1510,3 +1510,234 @@ test "tur 3 p1 econometrics multiple ols and 12 statistical inference formulas" 
     assert wb_u.sheets.len() == sh_cnt0 + 1u64
     assert wb_u.active_sheet == psh
 }
+
+test "sparse streaming aggregates on 50k and 200k ranges with error propagation and spills" {
+    let wb = Workbook.new()
+    // Empty large range behavior first
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "=SUM(A1:A50000)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "=AVERAGE(A1:A50000)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 2u32), "=MIN(A1:A50000)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 2u32), "=MAX(A1:A50000)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 2u32), "=COUNT(A1:A50000)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 2u32), "=COUNTA(A1:A50000)")
+    wb.set_cell(0u64, CellCoord.new(6u32, 2u32), "=SUM(A1:A200000)")
+
+    assert wb.sheets[0u64].large_range_cells.len() == 7u64
+    assert wb.get_value(0u64, CellCoord.new(0u32, 2u32)) == .Number { v: 0.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 2u32)) == .Error { e: .DivZero }
+    assert wb.get_value(0u64, CellCoord.new(2u32, 2u32)) == .Number { v: 0.0 }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 2u32)) == .Number { v: 0.0 }
+    assert wb.get_value(0u64, CellCoord.new(4u32, 2u32)) == .Number { v: 0.0 }
+    assert wb.get_value(0u64, CellCoord.new(5u32, 2u32)) == .Number { v: 0.0 }
+    assert wb.get_value(0u64, CellCoord.new(6u32, 2u32)) == .Number { v: 0.0 }
+
+    // Sparse populated cells at rows 0, 1000, 15000, 49999 (sum = 10 + (-20) + 30 + 80 = 100, avg = 25)
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "10")
+    wb.set_cell(0u64, CellCoord.new(1000u32, 0u32), "-20")
+    wb.set_cell(0u64, CellCoord.new(15000u32, 0u32), "30")
+    wb.set_cell(0u64, CellCoord.new(49999u32, 0u32), "80")
+
+    assert wb.get_value(0u64, CellCoord.new(0u32, 2u32)) == .Number { v: 100.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 2u32)) == .Number { v: 25.0 }
+    assert wb.get_value(0u64, CellCoord.new(2u32, 2u32)) == .Number { v: -20.0 }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 2u32)) == .Number { v: 80.0 }
+    assert wb.get_value(0u64, CellCoord.new(4u32, 2u32)) == .Number { v: 4.0 }
+    assert wb.get_value(0u64, CellCoord.new(5u32, 2u32)) == .Number { v: 4.0 }
+    assert wb.get_value(0u64, CellCoord.new(6u32, 2u32)) == .Number { v: 100.0 }
+
+    // Non-numeric text counts in COUNTA only
+    wb.set_cell(0u64, CellCoord.new(25000u32, 0u32), "note")
+    assert wb.get_value(0u64, CellCoord.new(4u32, 2u32)) == .Number { v: 4.0 }
+    assert wb.get_value(0u64, CellCoord.new(5u32, 2u32)) == .Number { v: 5.0 }
+
+    // Spill cells inside A1:A50000 (A2001:A2003 = 1, 2, 3 -> +6 to sum, +3 to count)
+    wb.set_cell(0u64, CellCoord.new(2000u32, 0u32), "=SEQUENCE(3)")
+    assert wb.get_value(0u64, CellCoord.new(0u32, 2u32)) == .Number { v: 106.0 }
+    assert wb.get_value(0u64, CellCoord.new(4u32, 2u32)) == .Number { v: 7.0 }
+    assert wb.get_value(0u64, CellCoord.new(5u32, 2u32)) == .Number { v: 8.0 }
+
+    // Error propagation in SUM/AVERAGE/MIN/MAX/COUNT; COUNTA counts the error without failing
+    wb.set_cell(0u64, CellCoord.new(30000u32, 0u32), "=1/0")
+    assert wb.get_value(0u64, CellCoord.new(0u32, 2u32)) == .Error { e: .DivZero }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 2u32)) == .Error { e: .DivZero }
+    assert wb.get_value(0u64, CellCoord.new(2u32, 2u32)) == .Error { e: .DivZero }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 2u32)) == .Error { e: .DivZero }
+    assert wb.get_value(0u64, CellCoord.new(4u32, 2u32)) == .Error { e: .DivZero }
+    assert wb.get_value(0u64, CellCoord.new(5u32, 2u32)) == .Number { v: 9.0 }
+    assert wb.get_value(0u64, CellCoord.new(6u32, 2u32)) == .Error { e: .DivZero }
+
+    // Clear error cell & update row 49999 -> live recalc
+    wb.set_cell(0u64, CellCoord.new(30000u32, 0u32), "")
+    wb.set_cell(0u64, CellCoord.new(49999u32, 0u32), "100")
+    wb.set_cell(0u64, CellCoord.new(199999u32, 0u32), "50")
+    assert wb.get_value(0u64, CellCoord.new(0u32, 2u32)) == .Number { v: 126.0 }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 2u32)) == .Number { v: 100.0 }
+    assert wb.get_value(0u64, CellCoord.new(6u32, 2u32)) == .Number { v: 176.0 }
+}
+
+test "sparse conditional aggregates and lookups on 50k ranges" {
+    let wb = Workbook.new()
+    // Sparse dataset across rows 0, 1000, 15000, 49999
+    // Col A = category/key, Col B = value, Col C = tag
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "Alpha")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "10")
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "X")
+
+    wb.set_cell(0u64, CellCoord.new(1000u32, 0u32), "Beta")
+    wb.set_cell(0u64, CellCoord.new(1000u32, 1u32), "25")
+    wb.set_cell(0u64, CellCoord.new(1000u32, 2u32), "X")
+
+    wb.set_cell(0u64, CellCoord.new(15000u32, 0u32), "Alpha")
+    wb.set_cell(0u64, CellCoord.new(15000u32, 1u32), "40")
+    wb.set_cell(0u64, CellCoord.new(15000u32, 2u32), "Y")
+
+    wb.set_cell(0u64, CellCoord.new(49999u32, 0u32), "Gamma")
+    wb.set_cell(0u64, CellCoord.new(49999u32, 1u32), "99")
+    wb.set_cell(0u64, CellCoord.new(49999u32, 2u32), "X")
+
+    // Formulas in col E
+    wb.set_cell(0u64, CellCoord.new(0u32, 4u32), "=SUMIF(A1:A50000, \"Alpha\", B1:B50000)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 4u32), "=COUNTIF(A1:A50000, \"Alpha\")")
+    wb.set_cell(0u64, CellCoord.new(2u32, 4u32), "=COUNTIF(A1:A50000, \"\")")
+    wb.set_cell(0u64, CellCoord.new(3u32, 4u32), "=COUNTIF(A1:A50000, \"<>\")")
+    wb.set_cell(0u64, CellCoord.new(4u32, 4u32), "=AVERAGEIF(A1:A50000, \"Alpha\", B1:B50000)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 4u32), "=SUMIFS(B1:B50000, C1:C50000, \"X\", B1:B50000, \">20\")")
+    wb.set_cell(0u64, CellCoord.new(6u32, 4u32), "=COUNTIFS(A1:A50000, \"\", C1:C50000, \"\")")
+    wb.set_cell(0u64, CellCoord.new(7u32, 4u32), "=AVERAGEIFS(B1:B50000, C1:C50000, \"X\", B1:B50000, \">=10\")")
+    wb.set_cell(0u64, CellCoord.new(8u32, 4u32), "=MAXIFS(B1:B50000, C1:C50000, \"X\")")
+    wb.set_cell(0u64, CellCoord.new(9u32, 4u32), "=MINIFS(B1:B50000, C1:C50000, \"X\")")
+    wb.set_cell(0u64, CellCoord.new(10u32, 4u32), "=SUMIF(A1:A50000, \"Alpha\", B1:B10)")
+
+    assert wb.get_value(0u64, CellCoord.new(0u32, 4u32)) == .Number { v: 50.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 4u32)) == .Number { v: 2.0 }
+    assert wb.get_value(0u64, CellCoord.new(2u32, 4u32)) == .Number { v: 49996.0 }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 4u32)) == .Number { v: 4.0 }
+    assert wb.get_value(0u64, CellCoord.new(4u32, 4u32)) == .Number { v: 25.0 }
+    assert wb.get_value(0u64, CellCoord.new(5u32, 4u32)) == .Number { v: 124.0 }
+    assert wb.get_value(0u64, CellCoord.new(6u32, 4u32)) == .Number { v: 49996.0 }
+    // AVERAGEIFS on X: (10 + 25 + 99) / 3 = 134 / 3
+    if wb.get_value(0u64, CellCoord.new(7u32, 4u32)) is .Number { v: avg_x } {
+        assert std.f64.abs(avg_x - (134.0 / 3.0)) < 1e-9
+    } else {
+        assert false
+    }
+    assert wb.get_value(0u64, CellCoord.new(8u32, 4u32)) == .Number { v: 99.0 }
+    assert wb.get_value(0u64, CellCoord.new(9u32, 4u32)) == .Number { v: 10.0 }
+    assert wb.get_value(0u64, CellCoord.new(10u32, 4u32)) == .Error { e: .Value }
+
+    // VLOOKUP and XLOOKUP over 50k rows matching row 49999 (A50000), first-match order, missing key, and spill cell
+    wb.set_cell(0u64, CellCoord.new(11u32, 4u32), "=VLOOKUP(\"Gamma\", A1:B50000, 2, FALSE)")
+    wb.set_cell(0u64, CellCoord.new(12u32, 4u32), "=VLOOKUP(\"Alpha\", A1:B50000, 2, FALSE)")
+    wb.set_cell(0u64, CellCoord.new(13u32, 4u32), "=VLOOKUP(\"Missing\", A1:B50000, 2, FALSE)")
+    wb.set_cell(0u64, CellCoord.new(14u32, 4u32), "=XLOOKUP(\"Gamma\", A1:A50000, B1:B50000)")
+    wb.set_cell(0u64, CellCoord.new(15u32, 4u32), "=XLOOKUP(\"Alpha\", A1:A50000, B1:B50000)")
+    wb.set_cell(0u64, CellCoord.new(16u32, 4u32), "=XLOOKUP(\"Missing\", A1:A50000, B1:B50000, -1)")
+
+    assert wb.get_value(0u64, CellCoord.new(11u32, 4u32)) == .Number { v: 99.0 }
+    assert wb.get_value(0u64, CellCoord.new(12u32, 4u32)) == .Number { v: 10.0 }
+    assert wb.get_value(0u64, CellCoord.new(13u32, 4u32)) == .Error { e: .Na }
+    assert wb.get_value(0u64, CellCoord.new(14u32, 4u32)) == .Number { v: 99.0 }
+    assert wb.get_value(0u64, CellCoord.new(15u32, 4u32)) == .Number { v: 10.0 }
+    assert wb.get_value(0u64, CellCoord.new(16u32, 4u32)) == .Number { v: -1.0 }
+
+    // Explicit empty string formula cell counts in COUNTIF(A1:A50000, "")
+    wb.set_cell(0u64, CellCoord.new(2000u32, 0u32), "=\"\"")
+    assert wb.get_value(0u64, CellCoord.new(2u32, 4u32)) == .Number { v: 49996.0 }
+
+    // Spill-populated row inside 50k lookup & COUNTIF range
+    wb.set_cell(0u64, CellCoord.new(3000u32, 0u32), "=SEQUENCE(2)")
+    wb.set_cell(0u64, CellCoord.new(3001u32, 1u32), "777")
+    wb.set_cell(0u64, CellCoord.new(17u32, 4u32), "=VLOOKUP(2, A1:B50000, 2, FALSE)")
+    wb.set_cell(0u64, CellCoord.new(18u32, 4u32), "=XLOOKUP(2, A1:A50000, B1:B50000)")
+    assert wb.get_value(0u64, CellCoord.new(17u32, 4u32)) == .Number { v: 777.0 }
+    assert wb.get_value(0u64, CellCoord.new(18u32, 4u32)) == .Number { v: 777.0 }
+}
+
+test "spill_anchors and dynamic_ref_cells live recalc cleanup and structural undo" {
+    let wb = Workbook.new()
+    assert wb.sheets[0u64].spill_anchors.len() == 0u64
+    assert wb.sheets[0u64].dynamic_ref_cells.len() == 0u64
+
+    // 1. SEQUENCE spill anchor tracking and clearing
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "3")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "=SEQUENCE(A1)")
+    assert wb.sheets[0u64].spill_anchors.len() == 1u64
+    assert wb.sheets[0u64].spill_anchors.contains(CellCoord.new(0u32, 1u32).pack())
+    assert wb.get_value(0u64, CellCoord.new(2u32, 1u32)) == .Number { v: 3.0 }
+
+    // Live recalc when anchor dependency changes
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "4")
+    assert wb.get_value(0u64, CellCoord.new(3u32, 1u32)) == .Number { v: 4.0 }
+
+    // Replacing anchor with scalar removes from spill_anchors and clears stale spill_cells
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "99")
+    assert wb.sheets[0u64].spill_anchors.len() == 0u64
+    assert wb.sheets[0u64].spill_cells.len() == 0u64
+    assert wb.sheets[0u64].spill_owners.len() == 0u64
+    assert wb.get_value(0u64, CellCoord.new(1u32, 1u32)) == .Empty
+
+    // 2. FILTER spill anchor tracking and live recalc
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "5")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "15")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "25")
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "=FILTER(A1:A3, A1:A3, \">10\")")
+    assert wb.sheets[0u64].spill_anchors.len() == 1u64
+    assert wb.get_value(0u64, CellCoord.new(0u32, 2u32)) == .Number { v: 15.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 2u32)) == .Number { v: 25.0 }
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "20")
+    assert wb.get_value(0u64, CellCoord.new(0u32, 2u32)) == .Number { v: 20.0 }
+    assert wb.get_value(0u64, CellCoord.new(2u32, 2u32)) == .Number { v: 25.0 }
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "")
+    assert wb.sheets[0u64].spill_anchors.len() == 0u64
+    assert wb.sheets[0u64].spill_cells.len() == 0u64
+
+    // 3. Chained dynamic arrays: G1 = MMULT(D1:E2, A1:B2), D1 = MINVERSE(A1:B2) -> I_2 identity matrix
+    // Put G1 before D1 so two-pass spill recalculation is exercised!
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "2")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "1")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "1")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "1")
+    wb.set_cell(0u64, CellCoord.new(0u32, 6u32), "=MMULT(D1:E2, A1:B2)")
+    wb.set_cell(0u64, CellCoord.new(0u32, 3u32), "=MINVERSE(A1:B2)")
+    assert wb.sheets[0u64].spill_anchors.len() == 2u64
+    if wb.get_value(0u64, CellCoord.new(0u32, 6u32)) is .Number { v: m00 } { assert std.f64.abs(m00 - 1.0) < 1e-6 } else { assert false }
+    if wb.get_value(0u64, CellCoord.new(0u32, 7u32)) is .Number { v: m01 } { assert std.f64.abs(m01) < 1e-6 } else { assert false }
+    if wb.get_value(0u64, CellCoord.new(1u32, 6u32)) is .Number { v: m10 } { assert std.f64.abs(m10) < 1e-6 } else { assert false }
+    if wb.get_value(0u64, CellCoord.new(1u32, 7u32)) is .Number { v: m11 } { assert std.f64.abs(m11 - 1.0) < 1e-6 } else { assert false }
+
+    // 4. dynamic_ref_cells tracking for INDIRECT + downstream dependent formula
+    wb.set_cell(0u64, CellCoord.new(4u32, 0u32), "12")
+    wb.set_cell(0u64, CellCoord.new(4u32, 1u32), "=INDIRECT(\"A5\")")
+    wb.set_cell(0u64, CellCoord.new(4u32, 2u32), "=B5*3")
+    assert wb.sheets[0u64].dynamic_ref_cells.len() == 1u64
+    assert wb.sheets[0u64].dynamic_ref_cells.contains(CellCoord.new(4u32, 1u32).pack())
+    assert wb.get_value(0u64, CellCoord.new(4u32, 1u32)) == .Number { v: 12.0 }
+    assert wb.get_value(0u64, CellCoord.new(4u32, 2u32)) == .Number { v: 36.0 }
+
+    wb.set_cell(0u64, CellCoord.new(4u32, 0u32), "20")
+    assert wb.get_value(0u64, CellCoord.new(4u32, 1u32)) == .Number { v: 20.0 }
+    assert wb.get_value(0u64, CellCoord.new(4u32, 2u32)) == .Number { v: 60.0 }
+
+    // 5. Structural delete_row / undo preserves tracking cleanly
+    wb.delete_row(0u64, 2u32)
+    assert wb.sheets[0u64].dynamic_ref_cells.len() == 1u64
+    assert wb.sheets[0u64].dynamic_ref_cells.contains(CellCoord.new(3u32, 1u32).pack())
+    assert wb.undo()
+    assert wb.sheets[0u64].dynamic_ref_cells.len() == 1u64
+    assert wb.sheets[0u64].dynamic_ref_cells.contains(CellCoord.new(4u32, 1u32).pack())
+    assert wb.sheets[0u64].spill_anchors.len() == 2u64
+
+    // 6. rebuild_graph_and_recalc restores exact tracking maps
+    wb.rebuild_graph_and_recalc()
+    assert wb.sheets[0u64].spill_anchors.len() == 2u64
+    assert wb.sheets[0u64].dynamic_ref_cells.len() == 1u64
+
+    // 7. Clearing removes from both spill_anchors and dynamic_ref_cells
+    wb.clear_range(0u64, CellRange { start: CellCoord.new(0u32, 3u32), end: CellCoord.new(1u32, 6u32) })
+    assert wb.sheets[0u64].spill_anchors.len() == 0u64
+    assert wb.sheets[0u64].spill_cells.len() == 0u64
+    assert wb.sheets[0u64].spill_owners.len() == 0u64
+    assert wb.sheets[0u64].dynamic_ref_cells.len() == 1u64
+    wb.set_cell(0u64, CellCoord.new(4u32, 1u32), "")
+    assert wb.sheets[0u64].dynamic_ref_cells.len() == 0u64
+}

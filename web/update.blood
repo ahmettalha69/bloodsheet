@@ -3144,6 +3144,88 @@ pub fn AppModel.import_bsheet_host(mut s: AppModel, data: [u8], password: [u8]) 
     }
 }
 
+/// Exports a `.bsheet` container with an externally derived 32-byte key (WebCrypto PBKDF2 path).
+pub fn AppModel.prepare_export_bsheet_with_key(
+    mut s: AppModel,
+    key: [u8],
+    salt_and_nonce: [u8],
+    iters: u32,
+) -> u32 {
+    commit_formula_if_dirty(mut s)
+    if key.len() != 32u64 || salt_and_nonce.len() != 28u64 {
+        s.bsheet_cache.clear()
+        s.status_msg = "Şifreleme entropi hatası"
+        return 0u32
+    }
+    let key_arr: [u8; 32] = [
+        key[0u64], key[1u64], key[2u64], key[3u64],
+        key[4u64], key[5u64], key[6u64], key[7u64],
+        key[8u64], key[9u64], key[10u64], key[11u64],
+        key[12u64], key[13u64], key[14u64], key[15u64],
+        key[16u64], key[17u64], key[18u64], key[19u64],
+        key[20u64], key[21u64], key[22u64], key[23u64],
+        key[24u64], key[25u64], key[26u64], key[27u64],
+        key[28u64], key[29u64], key[30u64], key[31u64],
+    ]
+    defer std.mem.volatile_zero(mut key_arr)
+    let salt = salt_and_nonce[0u64..16u64]
+    let nonce = salt_and_nonce[16u64..28u64]
+    let res = try io.export_bsheet_bytes_with_key(s.wb, key_arr, salt, nonce, iters)
+    match res {
+        .Ok(bytes) => {
+            let n = bytes.len().to_u32()
+            s.bsheet_cache = move bytes
+            s.status_msg = "Şifreli .bsheet oluşturuldu (${n} bayt · ${iters} tur · ChaCha20-Poly1305)"
+            n
+        }
+        .Err(_) => {
+            s.bsheet_cache.clear()
+            s.status_msg = "Şifreli .bsheet oluşturma hatası"
+            0u32
+        }
+    }
+}
+
+/// Imports a `.bsheet` container with an externally derived 32-byte key (WebCrypto PBKDF2 path).
+pub fn AppModel.import_bsheet_with_key_host(mut s: AppModel, data: [u8], key: [u8]) -> u32 {
+    if key.len() != 32u64 {
+        s.status_msg = "Şifreleme anahtarı hatası"
+        return 0xffff_ffffu32
+    }
+    let key_arr: [u8; 32] = [
+        key[0u64], key[1u64], key[2u64], key[3u64],
+        key[4u64], key[5u64], key[6u64], key[7u64],
+        key[8u64], key[9u64], key[10u64], key[11u64],
+        key[12u64], key[13u64], key[14u64], key[15u64],
+        key[16u64], key[17u64], key[18u64], key[19u64],
+        key[20u64], key[21u64], key[22u64], key[23u64],
+        key[24u64], key[25u64], key[26u64], key[27u64],
+        key[28u64], key[29u64], key[30u64], key[31u64],
+    ]
+    defer std.mem.volatile_zero(mut key_arr)
+    let res = try io.import_bsheet_bytes_with_key(mut s.wb, data, key_arr)
+    match res {
+        .Ok(stats) => {
+            s.active = core.CellCoord.new(0u32, 0u32)
+            s.anchor = s.active
+            s.scroll_row = 0u32
+            s.scroll_col = 0u32
+            s.wb.edit_rev += 1u64
+            sync_formula_from_active(mut s)
+            s.status_msg = "Şifreli .bsheet açıldı: ${stats.sheets} sayfa · ${stats.cells} hücre"
+            stats.rows
+        }
+        .Err(.WrongPassword) => {
+            s.status_msg = "Hatalı parola veya bozuk şifreli dosya (.bsheet)"
+            0xffff_fffeu32
+        }
+        .Err(_) => {
+            s.status_msg = "Geçersiz .bsheet dosyası"
+            0xffff_ffffu32
+        }
+    }
+}
+
 pub fn AppModel.prepare_copy_markdown(mut s: AppModel) -> u32 {
     commit_formula_if_dirty(mut s)
     let rng = table_range_for_action(s)

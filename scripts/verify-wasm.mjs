@@ -372,56 +372,111 @@ try {
   }
   assert(mdStr.includes('|') && mdStr.includes('---'), 'markdown table missing delimiters')
 
-  // Real 100,000-iteration PBKDF2 + ChaCha20-Poly1305 encrypted .bsheet round-trip + wrong password check
+  // Real 600,000-iteration WebCrypto PBKDF2 + ChaCha20-Poly1305 encrypted .bsheet round-trip
+  const subtle = globalThis.crypto?.subtle
+  assert(subtle, 'WebCrypto subtle is required for 600k PBKDF2 verification')
+  const BSHEET_DEFAULT_ITERS = 600_000
   const pwdEnc = encoder.encode('BloodSheet#2026!')
   const saltNonce = new Uint8Array(28)
   for (let i = 0; i < 28; i++) saltNonce[i] = (i * 7 + 3) & 0xff
-  const pPtr = alloc(pwdEnc.length)
-  const snPtr = alloc(28)
-  let bsLen = 0
-  try {
-    new Uint8Array(e.memory.buffer, pPtr, pwdEnc.length).set(pwdEnc)
-    new Uint8Array(e.memory.buffer, snPtr, 28).set(saltNonce)
-    bsLen = e.sheet_export_bsheet_len(handle, pPtr, pwdEnc.length, snPtr, 28) >>> 0
-  } finally {
-    e.blood_free(snPtr, 28)
-    e.blood_free(pPtr, pwdEnc.length)
+
+  async function deriveBsheetKey(passwordBytes, salt, iters) {
+    const baseKey = await subtle.importKey('raw', passwordBytes, 'PBKDF2', false, ['deriveBits'])
+    const bits = await subtle.deriveBits(
+      { name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iters },
+      baseKey,
+      256,
+    )
+    return new Uint8Array(bits)
   }
-  assert(bsLen > 500, `expected valid encrypted .bsheet, got ${bsLen}`)
-  const bsPtr = alloc(bsLen)
-  let bsBytes
-  try {
-    const got = e.sheet_export_bsheet_copy(handle, bsPtr, bsLen) >>> 0
-    bsBytes = new Uint8Array(e.memory.buffer, bsPtr, got).slice()
-  } finally {
-    e.blood_free(bsPtr, bsLen)
+
+  function exportBsheetWithKey(key, sn, iters) {
+    const kPtr = alloc(key.length)
+    const snPtr = alloc(sn.length)
+    let outLen = 0
+    try {
+      new Uint8Array(e.memory.buffer, kPtr, key.length).set(key)
+      new Uint8Array(e.memory.buffer, snPtr, sn.length).set(sn)
+      outLen = e.sheet_export_bsheet_with_key_len(handle, kPtr, key.length, snPtr, sn.length, iters) >>> 0
+    } finally {
+      new Uint8Array(e.memory.buffer, kPtr, key.length).fill(0)
+      e.blood_free(snPtr, sn.length)
+      e.blood_free(kPtr, key.length)
+    }
+    assert(outLen > 500, `expected valid encrypted .bsheet, got ${outLen}`)
+    const outPtr = alloc(outLen)
+    try {
+      const got = e.sheet_export_bsheet_copy(handle, outPtr, outLen) >>> 0
+      return new Uint8Array(e.memory.buffer, outPtr, Math.min(got, outLen)).slice()
+    } finally {
+      e.blood_free(outPtr, outLen)
+    }
   }
+
+  function importBsheetWithKey(data, key) {
+    const dPtr = alloc(data.length)
+    const kPtr = alloc(key.length)
+    try {
+      new Uint8Array(e.memory.buffer, dPtr, data.length).set(data)
+      new Uint8Array(e.memory.buffer, kPtr, key.length).set(key)
+      return e.sheet_import_bsheet_with_key(handle, dPtr, data.length, kPtr, key.length) >>> 0
+    } finally {
+      new Uint8Array(e.memory.buffer, kPtr, key.length).fill(0)
+      e.blood_free(kPtr, key.length)
+      e.blood_free(dPtr, data.length)
+    }
+  }
+
+  function importBsheetPwd(data, pwd) {
+    const dPtr = alloc(data.length)
+    const pPtr = alloc(pwd.length)
+    try {
+      new Uint8Array(e.memory.buffer, dPtr, data.length).set(data)
+      new Uint8Array(e.memory.buffer, pPtr, pwd.length).set(pwd)
+      return e.sheet_import_bsheet(handle, dPtr, data.length, pPtr, pwd.length) >>> 0
+    } finally {
+      e.blood_free(pPtr, pwd.length)
+      e.blood_free(dPtr, data.length)
+    }
+  }
+
+  const key600 = await deriveBsheetKey(pwdEnc, saltNonce.subarray(0, 16), BSHEET_DEFAULT_ITERS)
+  const bsBytes = exportBsheetWithKey(key600, saltNonce, BSHEET_DEFAULT_ITERS)
   assert.equal(decoder.decode(bsBytes.subarray(0, 7)), 'BSHEET1', 'bsheet magic mismatch')
-  // Wrong password must fail with 0xfffffffe
-  const badPwd = encoder.encode('WrongPass!')
-  const dPtr1 = alloc(bsBytes.length)
-  const bpPtr = alloc(badPwd.length)
-  try {
-    new Uint8Array(e.memory.buffer, dPtr1, bsBytes.length).set(bsBytes)
-    new Uint8Array(e.memory.buffer, bpPtr, badPwd.length).set(badPwd)
-    const badRes = e.sheet_import_bsheet(handle, dPtr1, bsBytes.length, bpPtr, badPwd.length) >>> 0
-    assert.equal(badRes, 0xfffffffe, 'wrong password must return 0xfffffffe')
-  } finally {
-    e.blood_free(bpPtr, badPwd.length)
-    e.blood_free(dPtr1, bsBytes.length)
+  assert.equal(bsBytes[7], 0, 'bsheet magic NUL mismatch')
+  const itersHeader = ((bsBytes[8] << 24) | (bsBytes[9] << 16) | (bsBytes[10] << 8) | bsBytes[11]) >>> 0
+  assert.equal(itersHeader, BSHEET_DEFAULT_ITERS, 'bsheet header iters mismatch')
+  const okRes = importBsheetWithKey(bsBytes, key600)
+  assert(okRes > 0 && okRes < 0xfffffff0, `valid 600k .bsheet decrypt failed: ${okRes}`)
+
+  // Wrong 32-byte key must return 0xfffffffe
+  const wrongKey = new Uint8Array(32).fill(0x5a)
+  assert.equal(importBsheetWithKey(bsBytes, wrongKey), 0xfffffffe, 'wrong key must return 0xfffffffe')
+
+  // Single-byte header / ciphertext tamper must return 0xfffffffe
+  for (const idx of [8, 9, 12, 28, 40]) {
+    const tampered = bsBytes.slice()
+    tampered[idx] ^= 1
+    assert.equal(importBsheetWithKey(tampered, key600), 0xfffffffe, `byte ${idx} tamper must return 0xfffffffe`)
   }
-  // Correct password decrypts cleanly
-  const dPtr2 = alloc(bsBytes.length)
-  const gpPtr = alloc(pwdEnc.length)
-  try {
-    new Uint8Array(e.memory.buffer, dPtr2, bsBytes.length).set(bsBytes)
-    new Uint8Array(e.memory.buffer, gpPtr, pwdEnc.length).set(pwdEnc)
-    const okRes = e.sheet_import_bsheet(handle, dPtr2, bsBytes.length, gpPtr, pwdEnc.length) >>> 0
-    assert(okRes > 0 && okRes < 0xfffffff0, `valid .bsheet decrypt failed: ${okRes}`)
-  } finally {
-    e.blood_free(gpPtr, pwdEnc.length)
-    e.blood_free(dPtr2, bsBytes.length)
+
+  // Out-of-bounds untrusted header iteration counts must return 0xfffffffe
+  for (const badIters of [1, 2_000_000]) {
+    const tampered = bsBytes.slice()
+    tampered[8] = (badIters >>> 24) & 0xff
+    tampered[9] = (badIters >>> 16) & 0xff
+    tampered[10] = (badIters >>> 8) & 0xff
+    tampered[11] = badIters & 0xff
+    assert.equal(importBsheetWithKey(tampered, key600), 0xfffffffe, `iters ${badIters} must return 0xfffffffe`)
   }
+  key600.fill(0)
+
+  // Cross-compatibility: WebCrypto seal at 10,000 iters opens via pure-Wasm PBKDF2 + raw password
+  const key10k = await deriveBsheetKey(pwdEnc, saltNonce.subarray(0, 16), 10_000)
+  const bs10k = exportBsheetWithKey(key10k, saltNonce, 10_000)
+  const crossRes = importBsheetPwd(bs10k, pwdEnc)
+  assert(crossRes > 0 && crossRes < 0xfffffff0, `WebCrypto -> pure-Wasm PBKDF2 cross-compat failed: ${crossRes}`)
+  key10k.fill(0)
 
   // Local SQL query execution over active sheet
   const sqlRes = withBytes('SELECT * FROM Satışlar LIMIT 3', (ptr, len) => e.sheet_run_sql(handle, ptr, len) >>> 0)

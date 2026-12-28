@@ -40,6 +40,9 @@ pub struct Sheet {
     pub validations: Vec<ValidationRule>
     pub spill_cells: std.SecureMap<u64, CellValue>
     pub spill_owners: std.SecureMap<u64, u64>
+    pub spill_anchors: std.SecureMap<u64, bool>
+    pub dynamic_ref_cells: std.SecureMap<u64, bool>
+    pub large_range_cells: std.SecureMap<u64, bool>
     pub notes: std.SecureMap<u64, str>
     pub tab_rgb: u32 = COLOR_UNSET
     pub freeze_rows: u32 = 0u32
@@ -135,6 +138,9 @@ pub fn Sheet.new(name: str, salt: u64) -> Sheet {
         validations: [],
         spill_cells: std.SecureMap.with_key<u64, CellValue>(make_sip_key(salt ^ 0xaabb_8844u64)),
         spill_owners: std.SecureMap.with_key<u64, u64>(make_sip_key(salt ^ 0xbbcc_9955u64)),
+        spill_anchors: std.SecureMap.with_key<u64, bool>(make_sip_key(salt ^ 0xaaaa_1111u64)),
+        dynamic_ref_cells: std.SecureMap.with_key<u64, bool>(make_sip_key(salt ^ 0xbbbb_2222u64)),
+        large_range_cells: std.SecureMap.with_key<u64, bool>(make_sip_key(salt ^ 0xcccc_3333u64)),
         notes: std.SecureMap.with_key<u64, str>(make_sip_key(salt ^ 0xccdd_aa66u64)),
         tab_rgb: COLOR_UNSET,
         freeze_rows: 0u32,
@@ -992,6 +998,9 @@ priv fn recompute_sheet_bounds(mut sh: Sheet) {
 priv fn apply_raw_without_recalc(mut wb: Workbook, sheet_idx: u64, coord: CellCoord, raw: str) -> u64 {
     let cell_key = pack_sheet_cell(sheet_idx.to_u32(), coord)
     let packed = coord.pack()
+    let _ = wb.sheets[sheet_idx].spill_anchors.remove(packed)
+    let _ = wb.sheets[sheet_idx].dynamic_ref_cells.remove(packed)
+    let _ = wb.sheets[sheet_idx].large_range_cells.remove(packed)
     if raw.is_empty() {
         let _ = wb.sheets[sheet_idx].cells.remove(packed)
         wb.graph.remove_cell(cell_key)
@@ -1009,6 +1018,18 @@ priv fn apply_raw_without_recalc(mut wb: Workbook, sheet_idx: u64, coord: CellCo
             .Ok(ast) => {
                 let dep_keys = expand_dep_keys(wb, sheet_idx, ast)
                 wb.graph.set_deps(cell_key, move dep_keys)
+                let is_spill_anchor = is_dynamic_array_ast(ast)
+                let has_dynamic_ref = ast_has_dynamic_ref(ast)
+                let has_large_range = ast_has_large_range(wb, sheet_idx, ast)
+                if is_spill_anchor {
+                    wb.sheets[sheet_idx].spill_anchors.insert(packed, true)
+                }
+                if has_dynamic_ref {
+                    wb.sheets[sheet_idx].dynamic_ref_cells.insert(packed, true)
+                }
+                if has_large_range {
+                    wb.sheets[sheet_idx].large_range_cells.insert(packed, true)
+                }
                 wb.sheets[sheet_idx].cells.insert(packed, Cell {
                     raw: raw.clone(),
                     ast: .Some(move ast),
@@ -1105,6 +1126,174 @@ pub fn collect_arg_values(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, a
         }
     }
     out
+}
+
+@derive(Copy)
+priv struct StreamAggAcc {
+    sum: f64 = 0.0
+    count: u64 = 0u64
+    non_empty: u64 = 0u64
+    min_v: f64 = 0.0
+    max_v: f64 = 0.0
+}
+
+priv fn StreamAggAcc.push(mut acc: StreamAggAcc, v: CellValue) -> Option<CellError> {
+    if !(v is .Empty) {
+        acc.non_empty += 1u64
+    }
+    match v {
+        .Error { e } => .Some(e),
+        .Number { v: x } => {
+            acc.sum += x
+            if acc.count == 0u64 {
+                acc.min_v = x
+                acc.max_v = x
+            } else {
+                if x < acc.min_v { acc.min_v = x }
+                if x > acc.max_v { acc.max_v = x }
+            }
+            acc.count += 1u64
+            .None
+        }
+        _ => .None,
+    }
+}
+
+priv fn eval_aggregate_stream(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    fn_name: str,
+    args: [u32],
+    depth: u32,
+) -> CellValue {
+    let acc = StreamAggAcc {}
+    for arg_id in args {
+        let node = ast.nodes[arg_id.to_u64()]
+        let resolved: Option<(u64, CellRange)> = match node {
+            .Range { target } => {
+                if resolve_sheet_idx(wb, sheet_idx, target.sheet) is .Some(sh) {
+                    .Some((sh, target.range.normalized()))
+                } else {
+                    return .Error { e: .Ref }
+                }
+            }
+            .Named { name } => {
+                if wb.resolve_name(name) is .Some(nt) {
+                    .Some((nt.sheet_idx, nt.range.normalized()))
+                } else {
+                    return .Error { e: .Name }
+                }
+            }
+            _ => resolve_dynamic_ref_call(wb, sheet_idx, eval_coord, ast, arg_id, depth),
+        }
+        if resolved is .Some((rsh, rng)) {
+            if rsh >= wb.sheets.len() {
+                return .Error { e: .Ref }
+            }
+            let norm = rng.normalized()
+            if norm.cell_count() > 4096u64 {
+                let ckeys = wb.sheets[rsh].cells.keys_view()
+                for pk in ckeys {
+                    let co = CellCoord.unpack(pk)
+                    if norm.contains(co) {
+                        let v = wb.get_value(rsh, co)
+                        let er = acc.push(v)
+                        if fn_name != "COUNTA" {
+                            if er is .Some(e) {
+                                return .Error { e }
+                            }
+                        }
+                    }
+                }
+                let skeys = wb.sheets[rsh].spill_cells.keys_view()
+                for pk in skeys {
+                    if wb.sheets[rsh].cells.contains(pk) {
+                        continue
+                    }
+                    let co = CellCoord.unpack(pk)
+                    if norm.contains(co) {
+                        let v = wb.get_value(rsh, co)
+                        let er = acc.push(v)
+                        if fn_name != "COUNTA" {
+                            if er is .Some(e) {
+                                return .Error { e }
+                            }
+                        }
+                    }
+                }
+            } else {
+                let r = norm.start.row
+                while r <= norm.end.row {
+                    let c = norm.start.col
+                    while c <= norm.end.col {
+                        let v = wb.get_value(rsh, CellCoord.new(r, c))
+                        let er = acc.push(v)
+                        if fn_name != "COUNTA" {
+                            if er is .Some(e) {
+                                return .Error { e }
+                            }
+                        }
+                        c += 1u32
+                    }
+                    r += 1u32
+                }
+            }
+        } else {
+            let v = eval_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32)
+            let er = acc.push(v)
+            if fn_name != "COUNTA" {
+                if er is .Some(e) {
+                    return .Error { e }
+                }
+            }
+        }
+    }
+    if fn_name == "COUNTA" { return .Number { v: acc.non_empty.to_f64() } }
+    if fn_name == "SUM" { return .Number { v: acc.sum } }
+    if fn_name == "COUNT" { return .Number { v: acc.count.to_f64() } }
+    if fn_name == "AVERAGE" {
+        if acc.count == 0u64 { return .Error { e: .DivZero } }
+        return .Number { v: acc.sum / acc.count.to_f64() }
+    }
+    if fn_name == "MIN" {
+        return .Number { v: if acc.count == 0u64 { 0.0 } else { acc.min_v } }
+    }
+    .Number { v: if acc.count == 0u64 { 0.0 } else { acc.max_v } }
+}
+
+priv fn resolve_lookup_range(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    arg_id: u32,
+    depth: u32,
+) -> Option<(u64, CellRange)> {
+    let idx = arg_id.to_u64()
+    if idx >= ast.nodes.len() {
+        return .None
+    }
+    let node = ast.nodes[idx]
+    match node {
+        .Range { target } => {
+            if resolve_sheet_idx(wb, sheet_idx, target.sheet) is .Some(sh) {
+                .Some((sh, target.range.normalized()))
+            } else {
+                .None
+            }
+        }
+        .Named { name } => {
+            if wb.resolve_name(name) is .Some(nt) {
+                .Some((nt.sheet_idx, nt.range.normalized()))
+            } else {
+                .None
+            }
+        }
+        .Call { .. } => resolve_dynamic_ref_call(wb, sheet_idx, eval_coord, ast, arg_id, depth),
+        _ => .None,
+    }
 }
 
 priv fn eval_binary(op: BinOp, lv: CellValue, rv: CellValue) -> CellValue {
@@ -1212,8 +1401,62 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: Form
         }
         let ret_col = norm.start.col + (col_idx_i - 1i64).to_u32()
         let best_row: Option<u32> = .None
+        let clamp_exact = !approx && !values_equal(.Empty, needle)
+        if clamp_exact && (norm.end.row - norm.start.row) > 4096u32 {
+            let best_match_row: Option<u32> = .None
+            let ckeys = wb.sheets[sh_idx].cells.keys_view()
+            for pk in ckeys {
+                let co = CellCoord.unpack(pk)
+                if co.col == norm.start.col && co.row >= norm.start.row && co.row <= norm.end.row {
+                    let earlier = match best_match_row {
+                        .None => true,
+                        .Some(br) => co.row < br,
+                    }
+                    if earlier {
+                        let k = wb.get_value(sh_idx, co)
+                        if values_equal(k, needle) {
+                            best_match_row = .Some(co.row)
+                        }
+                    }
+                }
+            }
+            let skeys = wb.sheets[sh_idx].spill_cells.keys_view()
+            for pk in skeys {
+                if wb.sheets[sh_idx].cells.contains(pk) {
+                    continue
+                }
+                let co = CellCoord.unpack(pk)
+                if co.col == norm.start.col && co.row >= norm.start.row && co.row <= norm.end.row {
+                    let earlier = match best_match_row {
+                        .None => true,
+                        .Some(br) => co.row < br,
+                    }
+                    if earlier {
+                        let k = wb.get_value(sh_idx, co)
+                        if values_equal(k, needle) {
+                            best_match_row = .Some(co.row)
+                        }
+                    }
+                }
+            }
+            if best_match_row is .Some(mr) {
+                return wb.get_value(sh_idx, CellCoord { row: mr, col: ret_col })
+            }
+            return .Error { e: .Na }
+        }
+        let scan_end_i: i64 = if clamp_exact {
+            if wb.sheets[sh_idx].max_row > 0u32 {
+                let last_row = (wb.sheets[sh_idx].max_row - 1u32).to_i64()
+                let range_end = norm.end.row.to_i64()
+                if last_row < range_end { last_row } else { range_end }
+            } else {
+                -1i64
+            }
+        } else {
+            norm.end.row.to_i64()
+        }
         let r = norm.start.row
-        while r <= norm.end.row {
+        while r.to_i64() <= scan_end_i {
             let k = wb.get_value(sh_idx, CellCoord { row: r, col: norm.start.col })
             if values_equal(k, needle) {
                 return wb.get_value(sh_idx, CellCoord { row: r, col: ret_col })
@@ -1240,19 +1483,95 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: Form
             .Error { e } => return .Error { e },
             _ => (),
         }
-        let l_one: Vec<u32> = [args[1u64]]
-        let r_one: Vec<u32> = [args[2u64]]
-        let l_vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, l_one.view_of(), depth)? } catch { e => return .Error { e } }
-        let r_vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, r_one.view_of(), depth)? } catch { e => return .Error { e } }
-        if l_vals.len() != r_vals.len() {
-            return .Error { e: .Value }
-        }
-        let i: u64 = 0u64
-        while i < l_vals.len() {
-            if values_equal(l_vals[i], needle) {
-                return r_vals[i].clone_val()
+        let lr = resolve_lookup_range(wb, sheet_idx, eval_coord, ast, args[1u64], depth)
+        let rr = resolve_lookup_range(wb, sheet_idx, eval_coord, ast, args[2u64], depth)
+        if lr is .Some((lsh, lrng)) && rr is .Some((rsh, rrng)) {
+            if lsh >= wb.sheets.len() || rsh >= wb.sheets.len() {
+                return .Error { e: .Ref }
             }
-            i += 1u64
+            let lnorm = lrng.normalized()
+            let rnorm = rrng.normalized()
+            if lnorm.cell_count() != rnorm.cell_count() {
+                return .Error { e: .Value }
+            }
+            let lcols = (lnorm.end.col - lnorm.start.col).to_u64() + 1u64
+            let rcols = (rnorm.end.col - rnorm.start.col).to_u64() + 1u64
+            let matched_flat: Option<u64> = .None
+            if values_equal(.Empty, needle) {
+                let r = lnorm.start.row
+                while r <= lnorm.end.row && matched_flat is .None {
+                    let c = lnorm.start.col
+                    while c <= lnorm.end.col {
+                        let lv = wb.get_value(lsh, CellCoord.new(r, c))
+                        if values_equal(lv, needle) {
+                            matched_flat = .Some((r - lnorm.start.row).to_u64() * lcols + (c - lnorm.start.col).to_u64())
+                            break
+                        }
+                        c += 1u32
+                    }
+                    r += 1u32
+                }
+            } else {
+                let lkeys = wb.sheets[lsh].cells.keys_view()
+                for pk in lkeys {
+                    let co = CellCoord.unpack(pk)
+                    if lnorm.contains(co) {
+                        let flat = (co.row - lnorm.start.row).to_u64() * lcols + (co.col - lnorm.start.col).to_u64()
+                        let better = match matched_flat {
+                            .None => true,
+                            .Some(bf) => flat < bf,
+                        }
+                        if better {
+                            let lv = wb.get_value(lsh, co)
+                            if values_equal(lv, needle) {
+                                matched_flat = .Some(flat)
+                            }
+                        }
+                    }
+                }
+                let skeys = wb.sheets[lsh].spill_cells.keys_view()
+                for pk in skeys {
+                    if wb.sheets[lsh].cells.contains(pk) {
+                        continue
+                    }
+                    let co = CellCoord.unpack(pk)
+                    if lnorm.contains(co) {
+                        let flat = (co.row - lnorm.start.row).to_u64() * lcols + (co.col - lnorm.start.col).to_u64()
+                        let better = match matched_flat {
+                            .None => true,
+                            .Some(bf) => flat < bf,
+                        }
+                        if better {
+                            let lv = wb.get_value(lsh, co)
+                            if values_equal(lv, needle) {
+                                matched_flat = .Some(flat)
+                            }
+                        }
+                    }
+                }
+            }
+            if matched_flat is .Some(flat) {
+                let dr = flat / rcols
+                let dc = flat % rcols
+                let out_r = rnorm.start.row + dr.to_u32()
+                let out_c = rnorm.start.col + dc.to_u32()
+                return wb.get_value(rsh, CellCoord.new(out_r, out_c))
+            }
+        } else {
+            let l_one: Vec<u32> = [args[1u64]]
+            let r_one: Vec<u32> = [args[2u64]]
+            let l_vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, l_one.view_of(), depth)? } catch { e => return .Error { e } }
+            let r_vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, r_one.view_of(), depth)? } catch { e => return .Error { e } }
+            if l_vals.len() != r_vals.len() {
+                return .Error { e: .Value }
+            }
+            let i: u64 = 0u64
+            while i < l_vals.len() {
+                if values_equal(l_vals[i], needle) {
+                    return r_vals[i].clone_val()
+                }
+                i += 1u64
+            }
         }
         if args.len() == 4u64 {
             return eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32)
@@ -1262,47 +1581,7 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: Form
 
     // Aggregate functions
     if fn_name == "SUM" || fn_name == "AVERAGE" || fn_name == "MIN" || fn_name == "MAX" || fn_name == "COUNT" || fn_name == "COUNTA" {
-        let vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, args, depth)? } catch { e => return .Error { e } }
-        if fn_name == "COUNTA" {
-            let n: u64 = 0u64
-            for v in vals {
-                if !(v is .Empty) {
-                    n += 1u64
-                }
-            }
-            return .Number { v: n.to_f64() }
-        }
-        let sum: f64 = 0.0
-        let count: u64 = 0u64
-        let min_v: f64 = 0.0
-        let max_v: f64 = 0.0
-        for v in vals {
-            match v {
-                .Error { e } => return .Error { e },
-                .Number { v: x } => {
-                    sum += x
-                    if count == 0u64 {
-                        min_v = x
-                        max_v = x
-                    } else {
-                        if x < min_v { min_v = x }
-                        if x > max_v { max_v = x }
-                    }
-                    count += 1u64
-                }
-                _ => (),
-            }
-        }
-        if fn_name == "SUM" { return .Number { v: sum } }
-        if fn_name == "COUNT" { return .Number { v: count.to_f64() } }
-        if fn_name == "AVERAGE" {
-            if count == 0u64 { return .Error { e: .DivZero } }
-            return .Number { v: sum / count.to_f64() }
-        }
-        if fn_name == "MIN" {
-            return .Number { v: if count == 0u64 { 0.0 } else { min_v } }
-        }
-        return .Number { v: if count == 0u64 { 0.0 } else { max_v } }
+        return eval_aggregate_stream(wb, sheet_idx, eval_coord, ast, fn_name, args, depth)
     }
 
     // Logical functions
@@ -1525,6 +1804,30 @@ priv fn ast_has_dynamic_ref(ast: FormulaAst) -> bool {
     false
 }
 
+priv fn ast_has_large_range(wb: Workbook, current_sheet: u64, ast: FormulaAst) -> bool {
+    let deps = collect_deps(ast)
+    for d in deps {
+        match d {
+            .Range { target } => {
+                if resolve_sheet_idx(wb, current_sheet, target.sheet) is .Some(_) {
+                    if target.range.normalized().cell_count() > MAX_RANGE_CELLS {
+                        return true
+                    }
+                }
+            }
+            .Named { name } => {
+                if wb.resolve_name(name) is .Some(nt) {
+                    if nt.range.normalized().cell_count() > MAX_RANGE_CELLS {
+                        return true
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    false
+}
+
 priv fn recalc_from_seeds(mut wb: Workbook, seeds: [u64]) {
     let plan = wb.graph.plan_recalc(seeds)
     for k in plan.order {
@@ -1533,11 +1836,29 @@ priv fn recalc_from_seeds(mut wb: Workbook, seeds: [u64]) {
     for k in plan.cyclic {
         mark_cell_cycle(mut wb, k)
     }
-    // Two-pass spill recalculation handles chained dynamic arrays (e.g. A1=MMULT(D1:E2, ...), D1=MINVERSE(...))
-    wb.recalc_all_spills()
-    wb.recalc_all_spills()
 
-    // Re-evaluate any formula depending on active spill cells OR volatile dynamic refs (INDIRECT / OFFSET)
+    let anchor_count: u64 = 0u64
+    let has_stale_spill = false
+    let cnt_i: u64 = 0u64
+    while cnt_i < wb.sheets.len() {
+        anchor_count += wb.sheets[cnt_i].spill_anchors.len()
+        if wb.sheets[cnt_i].spill_cells.len() > 0u64 || wb.sheets[cnt_i].spill_owners.len() > 0u64 {
+            has_stale_spill = true
+        }
+        cnt_i += 1u64
+    }
+    // Two-pass spill recalculation handles chained dynamic arrays (e.g. A1=MMULT(D1:E2, ...), D1=MINVERSE(...))
+    if anchor_count > 0u64 {
+        wb.recalc_all_spills()
+        if anchor_count >= 2u64 {
+            wb.recalc_all_spills()
+        }
+    } else if has_stale_spill {
+        wb.recalc_all_spills()
+    }
+
+    // Re-evaluate any formula depending on active spill cells, volatile dynamic refs (INDIRECT / OFFSET),
+    // or large-range aggregates whose range dependencies are not expanded into the graph.
     let extra_seeds: Vec<u64> = []
     let dyn_cells: Vec<u64> = []
     let sh_i: u64 = 0u64
@@ -1546,14 +1867,28 @@ priv fn recalc_from_seeds(mut wb: Workbook, seeds: [u64]) {
         for pk in sp_keys {
             extra_seeds.push(pack_sheet_cell(sh_i.to_u32(), CellCoord.unpack(pk)))
         }
-        let c_keys = wb.sheets[sh_i].cells.keys()
-        for ck in c_keys {
+        let dyn_keys = wb.sheets[sh_i].dynamic_ref_cells.keys()
+        for ck in dyn_keys {
             if wb.sheets[sh_i].cells.get_view(ck) is .Some(cell) {
-                if cell.ast is .Some(ast) {
-                    if ast_has_dynamic_ref(ast) {
-                        dyn_cells.push(pack_sheet_cell(sh_i.to_u32(), CellCoord.unpack(ck)))
-                    }
+                if cell.ast is .Some(_) {
+                    dyn_cells.push(pack_sheet_cell(sh_i.to_u32(), CellCoord.unpack(ck)))
+                } else {
+                    let _ = wb.sheets[sh_i].dynamic_ref_cells.remove(ck)
                 }
+            } else {
+                let _ = wb.sheets[sh_i].dynamic_ref_cells.remove(ck)
+            }
+        }
+        let lr_keys = wb.sheets[sh_i].large_range_cells.keys()
+        for lk in lr_keys {
+            if wb.sheets[sh_i].cells.get_view(lk) is .Some(cell) {
+                if cell.ast is .Some(_) {
+                    extra_seeds.push(pack_sheet_cell(sh_i.to_u32(), CellCoord.unpack(lk)))
+                } else {
+                    let _ = wb.sheets[sh_i].large_range_cells.remove(lk)
+                }
+            } else {
+                let _ = wb.sheets[sh_i].large_range_cells.remove(lk)
             }
         }
         sh_i += 1u64
@@ -1578,6 +1913,13 @@ priv fn recalc_from_seeds(mut wb: Workbook, seeds: [u64]) {
 pub fn Workbook.rebuild_graph_and_recalc(mut wb: Workbook) {
     wb.graph.clear()
     let seeds: Vec<u64> = []
+    let clr_i: u64 = 0u64
+    while clr_i < wb.sheets.len() {
+        wb.sheets[clr_i].spill_anchors.clear()
+        wb.sheets[clr_i].dynamic_ref_cells.clear()
+        wb.sheets[clr_i].large_range_cells.clear()
+        clr_i += 1u64
+    }
     let sh_i: u64 = 0u64
     while sh_i < wb.sheets.len() {
         let keys = wb.sheets[sh_i].cells.keys()
@@ -1630,6 +1972,9 @@ priv fn restore_sheets_raw(mut wb: Workbook, snaps: [SheetRawSnap]) {
     for sn in snaps {
         if sn.sheet_idx < wb.sheets.len() {
             wb.sheets[sn.sheet_idx].cells.clear()
+            wb.sheets[sn.sheet_idx].spill_anchors.clear()
+            wb.sheets[sn.sheet_idx].dynamic_ref_cells.clear()
+            wb.sheets[sn.sheet_idx].large_range_cells.clear()
             wb.sheets[sn.sheet_idx].max_row = 0u32
             wb.sheets[sn.sheet_idx].max_col = 0u32
             for item in sn.cells {
@@ -1670,6 +2015,9 @@ pub fn Workbook.set_cells_typed_batch(mut wb: Workbook, sheet_idx: u64, items: [
         let packed = coord.pack()
         let cell_key = pack_sheet_cell(sheet_idx.to_u32(), coord)
         wb.graph.remove_cell(cell_key)
+        let _ = wb.sheets[sheet_idx].spill_anchors.remove(packed)
+        let _ = wb.sheets[sheet_idx].dynamic_ref_cells.remove(packed)
+        let _ = wb.sheets[sheet_idx].large_range_cells.remove(packed)
         if val is .Empty {
             let _ = wb.sheets[sheet_idx].cells.remove(packed)
         } else {
@@ -2000,6 +2348,9 @@ pub fn Workbook.insert_row(mut wb: Workbook, sheet_idx: u64, at_row: u32) {
         old_entries.push((coord, raw))
     }
     wb.sheets[sheet_idx].cells.clear()
+    wb.sheets[sheet_idx].spill_anchors.clear()
+    wb.sheets[sheet_idx].dynamic_ref_cells.clear()
+    wb.sheets[sheet_idx].large_range_cells.clear()
     wb.sheets[sheet_idx].max_row = 0u32
     wb.sheets[sheet_idx].max_col = 0u32
     for item in old_entries {
@@ -2031,6 +2382,9 @@ pub fn Workbook.delete_row(mut wb: Workbook, sheet_idx: u64, at_row: u32) {
         }
     }
     wb.sheets[sheet_idx].cells.clear()
+    wb.sheets[sheet_idx].spill_anchors.clear()
+    wb.sheets[sheet_idx].dynamic_ref_cells.clear()
+    wb.sheets[sheet_idx].large_range_cells.clear()
     wb.sheets[sheet_idx].max_row = 0u32
     wb.sheets[sheet_idx].max_col = 0u32
     for item in old_entries {
@@ -2063,6 +2417,9 @@ pub fn Workbook.insert_col(mut wb: Workbook, sheet_idx: u64, at_col: u32) {
     }
     wb.sheets[sheet_idx].cells.clear()
     wb.sheets[sheet_idx].col_widths.clear()
+    wb.sheets[sheet_idx].spill_anchors.clear()
+    wb.sheets[sheet_idx].dynamic_ref_cells.clear()
+    wb.sheets[sheet_idx].large_range_cells.clear()
     wb.sheets[sheet_idx].max_row = 0u32
     wb.sheets[sheet_idx].max_col = 0u32
     for item in old_entries {
@@ -2107,6 +2464,9 @@ pub fn Workbook.delete_col(mut wb: Workbook, sheet_idx: u64, at_col: u32) {
     }
     wb.sheets[sheet_idx].cells.clear()
     wb.sheets[sheet_idx].col_widths.clear()
+    wb.sheets[sheet_idx].spill_anchors.clear()
+    wb.sheets[sheet_idx].dynamic_ref_cells.clear()
+    wb.sheets[sheet_idx].large_range_cells.clear()
     wb.sheets[sheet_idx].max_row = 0u32
     wb.sheets[sheet_idx].max_col = 0u32
     for item in old_entries {

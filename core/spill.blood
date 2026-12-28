@@ -654,20 +654,34 @@ pub fn eval_dynamic_array(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, a
 pub fn Workbook.recalc_all_spills(mut wb: Workbook) {
     let sh_i: u64 = 0u64
     while sh_i < wb.sheets.len() {
-        wb.sheets[sh_i].spill_cells.clear()
-        wb.sheets[sh_i].spill_owners.clear()
+        if wb.sheets[sh_i].spill_cells.len() > 0u64 {
+            wb.sheets[sh_i].spill_cells.clear()
+        }
+        if wb.sheets[sh_i].spill_owners.len() > 0u64 {
+            wb.sheets[sh_i].spill_owners.clear()
+        }
 
-        // Collect all dynamic array anchor cells in deterministic row-major order
+        // Collect tracked dynamic array anchors in deterministic row-major order
         let anchors: Vec<CellCoord> = []
-        let keys = wb.sheets[sh_i].cells.keys()
+        let keys = wb.sheets[sh_i].spill_anchors.keys()
         for packed in keys {
             if wb.sheets[sh_i].cells.get_view(packed) is .Some(cell) {
                 if cell.ast is .Some(ast) {
                     if is_dynamic_array_ast(ast) {
                         anchors.push(CellCoord.unpack(packed))
+                    } else {
+                        let _ = wb.sheets[sh_i].spill_anchors.remove(packed)
                     }
+                } else {
+                    let _ = wb.sheets[sh_i].spill_anchors.remove(packed)
                 }
+            } else {
+                let _ = wb.sheets[sh_i].spill_anchors.remove(packed)
             }
+        }
+        if anchors.len() == 0u64 {
+            sh_i += 1u64
+            continue
         }
         // Sort anchors by (row, col)
         let ai: u64 = 1u64

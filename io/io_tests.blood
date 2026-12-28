@@ -264,37 +264,118 @@ test "phase 12 json and ndjson import export roundtrip" {
     assert wb3.get_display(0u64, core.CellCoord.new(2u32, 1u32)) == "9800"
 }
 
-test "phase 12 encrypted bsheet aes256-gcm pbkdf2 roundtrip and tamper rejection" {
+test "phase 12 encrypted bsheet chacha20-poly1305 roundtrip and tamper rejection" {
     let wb = core.Workbook.with_sample_data()
-    let pwd = std.bytes.of_str("CokGizliParola2026!")
+    let key: [u8; 32] = [
+        1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8,
+        9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8,
+        17u8, 18u8, 19u8, 20u8, 21u8, 22u8, 23u8, 24u8,
+        25u8, 26u8, 27u8, 28u8, 29u8, 30u8, 31u8, 32u8,
+    ]
     let salt: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
     let nonce: [u8; 12] = [21u8, 22u8, 23u8, 24u8, 25u8, 26u8, 27u8, 28u8, 29u8, 30u8, 31u8, 32u8]
 
-    let sealed = export_bsheet_bytes_with_iters(wb, pwd.view_of(), salt, nonce, 4u32)?
+    let sealed = export_bsheet_bytes_with_key(wb, key, salt, nonce, BSHEET_DEFAULT_ITERS)?
     assert is_bsheet_magic(sealed.view_of())
     assert sealed.len() > 2000u64
+    assert sealed.byte(8u64) == 0u8 && sealed.byte(9u64) == 0x09u8 && sealed.byte(10u64) == 0x27u8 && sealed.byte(11u64) == 0xc0u8
 
-    // Correct password decrypts losslessly
+    // Correct key decrypts losslessly
     let wb_ok = core.Workbook.new()
-    let st = import_bsheet_bytes(mut wb_ok, sealed.view_of(), pwd.view_of())?
+    let st = import_bsheet_bytes_with_key(mut wb_ok, sealed.view_of(), key)?
     assert st.sheets == 2u32
     assert wb_ok.get_display(0u64, core.CellCoord.new(1u32, 1u32)) == "İstanbul"
     assert wb_ok.get_display(0u64, core.CellCoord.new(7u32, 4u32)) == "189030"
 
-    // Wrong password rejected with WrongPassword
-    let bad_pwd = std.bytes.of_str("YanlisParola")
+    // Wrong key rejected with WrongPassword
+    let bad_key: [u8; 32] = [0xffu8; 32]
     let wb_bad = core.Workbook.new()
-    let res_bad = try import_bsheet_bytes(mut wb_bad, sealed.view_of(), bad_pwd.view_of())
+    let res_bad = try import_bsheet_bytes_with_key(mut wb_bad, sealed.view_of(), bad_key)
     assert res_bad == .Err(.WrongPassword)
 
-    // Single-bit tamper rejected by GCM authentication tag
+    // Single-bit tamper rejected by Poly1305 authentication tag
     let tampered: Vec<u8> = []
     for b in sealed.view_of() { tampered.push(b) }
     let last_i = tampered.len() - 1u64
     tampered[last_i] = tampered[last_i] ^ 1u8
     let wb_tam = core.Workbook.new()
-    let res_tam = try import_bsheet_bytes(mut wb_tam, tampered.view_of(), pwd.view_of())
+    let res_tam = try import_bsheet_bytes_with_key(mut wb_tam, tampered.view_of(), key)
     assert res_tam == .Err(.WrongPassword)
+}
+
+test "asama 1 bsheet header tampering and iteration bounds rejection" {
+    let wb = core.Workbook.with_sample_data()
+    let key: [u8; 32] = [0x5au8; 32]
+    let salt: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
+    let nonce: [u8; 12] = [21u8, 22u8, 23u8, 24u8, 25u8, 26u8, 27u8, 28u8, 29u8, 30u8, 31u8, 32u8]
+    let sealed = export_bsheet_bytes_with_key(wb, key, salt, nonce, BSHEET_DEFAULT_ITERS)?
+
+    // Any 1-byte tamper in header iters / salt / nonce / ciphertext must fail WrongPassword
+    let positions: [u64; 4] = [9u64, 12u64, 28u64, 40u64]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let t: Vec<u8> = []
+        for b in sealed.view_of() { t.push(b) }
+        t[positions[i]] = t[positions[i]] ^ 1u8
+        let w = core.Workbook.new()
+        let res = try import_bsheet_bytes_with_key(mut w, t.view_of(), key)
+        assert res == .Err(.WrongPassword)
+        i += 1u64
+    }
+
+    // Out-of-bounds untrusted header iteration counts must fail WrongPassword
+    let bad_iters: [u32; 3] = [1u32, 9_999u32, 1_000_001u32]
+    let j: u64 = 0u64
+    while j < 3u64 {
+        let t: Vec<u8> = []
+        for b in sealed.view_of() { t.push(b) }
+        let bad = bad_iters[j]
+        t[8u64] = ((bad >> 24u32) & 0xffu32).to_u8()
+        t[9u64] = ((bad >> 16u32) & 0xffu32).to_u8()
+        t[10u64] = ((bad >> 8u32) & 0xffu32).to_u8()
+        t[11u64] = (bad & 0xffu32).to_u8()
+        let w = core.Workbook.new()
+        let res = try import_bsheet_bytes_with_key(mut w, t.view_of(), key)
+        assert res == .Err(.WrongPassword)
+        j += 1u64
+    }
+}
+
+test "asama 1 pure-blood pbkdf2 webcrypto cross compatibility and min iters guard" {
+    let wb = core.Workbook.with_sample_data()
+    let pwd = std.bytes.of_str("CrossKdf2026!")
+    let salt: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
+    let nonce: [u8; 12] = [21u8, 22u8, 23u8, 24u8, 25u8, 26u8, 27u8, 28u8, 29u8, 30u8, 31u8, 32u8]
+
+    // Pure-Blood PBKDF2-HMAC-SHA256 matches the WebCrypto/Node 1000-iteration vector byte-for-byte.
+    // (10,000+ iterations exceed the VM verifier's byte budget; see scripts/verify-wasm.mjs for Wasm cross-check.)
+    let key: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut key)
+    match try std.crypto.pbkdf2_hmac_sha256_into(pwd.view_of(), salt, 1000u32, mut key) {
+        .Ok(_) => (),
+        .Err(_) => fail IoCodecError.WrongPassword,
+    }
+    let expected: [u8; 32] = [
+        0xafu8, 0x21u8, 0xc7u8, 0x38u8, 0xc9u8, 0x6au8, 0x65u8, 0x11u8,
+        0x5bu8, 0x27u8, 0xfeu8, 0x18u8, 0xecu8, 0xc4u8, 0xf9u8, 0x5cu8,
+        0x15u8, 0x96u8, 0x4eu8, 0x3cu8, 0x7au8, 0x0au8, 0x1eu8, 0x08u8,
+        0x9au8, 0xc4u8, 0x62u8, 0xb1u8, 0xb3u8, 0xfbu8, 0xdbu8, 0x4fu8,
+    ]
+    assert key == expected
+
+    // Externally derived key seal opens cleanly with the key-based reader
+    let sealed = export_bsheet_bytes_with_key(wb, key, salt, nonce, BSHEET_DEFAULT_ITERS)?
+    let wb1 = core.Workbook.new()
+    let st1 = import_bsheet_bytes_with_key(mut wb1, sealed.view_of(), key)?
+    assert st1.sheets == 2u32
+    assert wb1.get_display(0u64, core.CellCoord.new(1u32, 1u32)) == "İstanbul"
+
+    // Pure-Blood password KDF export enforces BSHEET_MIN_ITERS
+    let low_ok: bool = try {
+        let _ = export_bsheet_bytes_with_iters(wb, pwd.view_of(), salt, nonce, BSHEET_MIN_ITERS - 1u32)?
+        true
+    } catch { IoCodecError.WrongPassword => false, _ => fail IoCodecError.InvalidCsv }
+    assert !low_ok
 }
 
 test "tur 2 xlsx persistence for protection unlocked tab color row groups validations and print csv skip hidden" {
@@ -362,13 +443,13 @@ test "asama 0 xlsx cell notes lossless roundtrip across two sheets" {
 test "asama 0 encrypted bsheet roundtrip preserves cell notes" {
     let wb = core.Workbook.new()
     wb.set_note(0u64, core.CellCoord.new(1u32, 0u32), "Gizli not: ğüşiöç & <tag>")
-    let pwd = std.bytes.of_str("NotParolasi2026!")
+    let key: [u8; 32] = [0x33u8; 32]
     let salt: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
     let nonce: [u8; 12] = [21u8, 22u8, 23u8, 24u8, 25u8, 26u8, 27u8, 28u8, 29u8, 30u8, 31u8, 32u8]
-    let sealed = export_bsheet_bytes_with_iters(wb, pwd.view_of(), salt, nonce, 4u32)?
+    let sealed = export_bsheet_bytes_with_key(wb, key, salt, nonce, BSHEET_DEFAULT_ITERS)?
     assert is_bsheet_magic(sealed.view_of())
     let wb2 = core.Workbook.new()
-    let st = import_bsheet_bytes(mut wb2, sealed.view_of(), pwd.view_of())?
+    let st = import_bsheet_bytes_with_key(mut wb2, sealed.view_of(), key)?
     assert st.sheets == 1u32
     assert wb2.get_note(0u64, core.CellCoord.new(1u32, 0u32)) == "Gizli not: ğüşiöç & <tag>"
 }

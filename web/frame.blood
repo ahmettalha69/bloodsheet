@@ -611,6 +611,22 @@ pub fn sheet_import_bsheet(handle: u64, data: [u8], password: [u8]) -> u32 {
     res
 }
 
+@export("sheet_export_bsheet_with_key_len")
+pub fn sheet_export_bsheet_with_key_len(handle: u64, key: [u8], salt_and_nonce: [u8], iters: u32) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.prepare_export_bsheet_with_key(key, salt_and_nonce, iters)
+}
+
+@export("sheet_import_bsheet_with_key")
+pub fn sheet_import_bsheet_with_key(handle: u64, data: [u8], key: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0xffff_ffffu32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let res = s.model.import_bsheet_with_key_host(data, key)
+    s.surface.win.invalidate()
+    res
+}
+
 @export("sheet_copy_markdown_len")
 pub fn sheet_copy_markdown_len(handle: u64) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
