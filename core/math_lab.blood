@@ -1566,6 +1566,282 @@ pub fn Workbook.create_regression_sheet(mut wb: Workbook, rep: RegressionReport)
     sh
 }
 
+// --- 5B. Multiple Linear Regression (OLS with SE, t-stat, p-value, Adj R², F-stat, Durbin-Watson) ---
+
+pub struct OlsCoefRow {
+    pub name: str = ""
+    pub beta: f64 = 0.0
+    pub se: f64 = 0.0
+    pub t_stat: f64 = 0.0
+    pub p_val: f64 = 1.0
+}
+
+pub struct MultiOlsReport {
+    pub y_header: str = ""
+    pub n: u32 = 0u32
+    pub k: u32 = 0u32
+    pub r2: f64 = 0.0
+    pub adj_r2: f64 = 0.0
+    pub f_stat: f64 = 0.0
+    pub f_pval: f64 = 1.0
+    pub rmse: f64 = 0.0
+    pub durbin_watson: f64 = 2.0
+    pub rows: Vec<OlsCoefRow> = []
+    pub valid: bool = false
+}
+
+/// Runs Multiple Linear Regression (OLS) `y = β₀ + β₁·x₁ + ... + β_k·x_k` via centered/scaled Householder QR.
+/// Computes exact `β`, `SE(β)`, `t-stat`, two-tailed `p-value`, `R²`, `Adj R²`, `F-stat`, `F p-val`, `RMSE`, and `Durbin-Watson`.
+pub fn Workbook.run_ols_multi(wb: Workbook, sheet_idx: u64, x_cols: [u32], y_col: u32) -> MultiOlsReport {
+    let rep = MultiOlsReport {}
+    if sheet_idx >= wb.sheets.len() || x_cols.len() == 0u64 || x_cols.len() > 16u64 {
+        return rep
+    }
+    let yh = wb.get_display(sheet_idx, CellCoord.new(0u32, y_col)).trim()
+    rep.y_header = if yh.is_empty() { col_to_letters(y_col) } else { yh }
+    let x_headers: Vec<str> = []
+    for xc in x_cols {
+        let xh = wb.get_display(sheet_idx, CellCoord.new(0u32, xc)).trim()
+        x_headers.push(if xh.is_empty() { col_to_letters(xc) } else { xh })
+    }
+
+    let k = x_cols.len()
+    let p = k + 1u64
+    let raw_x: Vec<Vec<f64>> = []
+    let ys: Vec<f64> = []
+    let (mr, mc) = wb.sheet_bounds(sheet_idx)
+    let r: u32 = 1u32
+    while r < mr && ys.len() < 4000u64 {
+        if !wb.is_row_hidden(sheet_idx, r) && !is_summary_row(wb, sheet_idx, r, mc) {
+            if wb.get_value(sheet_idx, CellCoord.new(r, y_col)) is .Number { v: yv } {
+                if std.f64.is_finite(yv) {
+                    let row_x: Vec<f64> = []
+                    let all_ok = for xc in x_cols {
+                        if wb.get_value(sheet_idx, CellCoord.new(r, xc)) is .Number { v: xv } {
+                            if std.f64.is_finite(xv) {
+                                row_x.push(xv)
+                            } else {
+                                break false
+                            }
+                        } else {
+                            break false
+                        }
+                    } else {
+                        true
+                    }
+                    if all_ok {
+                        raw_x.push(move row_x)
+                        ys.push(yv)
+                    }
+                }
+            }
+        }
+        r += 1u32
+    }
+
+    let n = ys.len()
+    if n <= p {
+        return rep
+    }
+    rep.n = n.to_u32()
+    rep.k = k.to_u32()
+
+    // Compute per-predictor mean and std for centered/scaled design matrix Z = [1, (x_j - μ_j) / σ_j]
+    let x_means: Vec<f64> = []
+    let x_scales: Vec<f64> = []
+    let j: u64 = 0u64
+    while j < k {
+        let sm: f64 = 0.0
+        let i: u64 = 0u64
+        while i < n { sm += raw_x[i][j]; i += 1u64 }
+        let mu = sm / n.to_f64()
+        let ss: f64 = 0.0
+        i = 0u64
+        while i < n { let d = raw_x[i][j] - mu; ss += d * d; i += 1u64 }
+        let sc = std.f64.sqrt(ss / n.to_f64())
+        if sc <= 1e-15 { return rep }
+        x_means.push(mu)
+        x_scales.push(sc)
+        j += 1u64
+    }
+
+    let z_mat: Vec<Vec<f64>> = []
+    let i: u64 = 0u64
+    while i < n {
+        let zr: Vec<f64> = [1.0]
+        let jj: u64 = 0u64
+        while jj < k {
+            zr.push((raw_x[i][jj] - x_means[jj]) / x_scales[jj])
+            jj += 1u64
+        }
+        z_mat.push(move zr)
+        i += 1u64
+    }
+
+    let .Some(z_beta) = solve_qr_least_squares(z_mat.view_of(), ys.view_of()) else { return rep }
+
+    // Unscale betas back to raw coordinates
+    let betas: Vec<f64> = []
+    let b0 = z_beta[0u64]
+    j = 0u64
+    while j < k {
+        let bj = z_beta[j + 1u64] / x_scales[j]
+        b0 -= bj * x_means[j]
+        j += 1u64
+    }
+    betas.push(b0)
+    j = 0u64
+    while j < k {
+        betas.push(z_beta[j + 1u64] / x_scales[j])
+        j += 1u64
+    }
+
+    // Residuals, R², Adj R², F-stat, RMSE, Durbin-Watson
+    let sum_y: f64 = 0.0
+    for yv in ys { sum_y += yv }
+    let mean_y = sum_y / n.to_f64()
+    let ss_res: f64 = 0.0
+    let ss_tot: f64 = 0.0
+    let dw_num: f64 = 0.0
+    let prev_e: f64 = 0.0
+    i = 0u64
+    while i < n {
+        let pred = z_beta[0u64]
+        let jj: u64 = 0u64
+        while jj < k { pred += z_beta[jj + 1u64] * z_mat[i][jj + 1u64]; jj += 1u64 }
+        let e = ys[i] - pred
+        let dt = ys[i] - mean_y
+        ss_res += e * e
+        ss_tot += dt * dt
+        if i > 0u64 { let de = e - prev_e; dw_num += de * de }
+        prev_e = e
+        i += 1u64
+    }
+    let dof = (n - p).to_f64()
+    let s2 = ss_res / dof
+    rep.rmse = std.f64.sqrt(s2)
+    if ss_tot > 1e-18 {
+        rep.r2 = 1.0 - ss_res / ss_tot
+        rep.adj_r2 = 1.0 - (1.0 - rep.r2) * ((n - 1u64).to_f64() / dof)
+        let ss_reg = ss_tot - ss_res
+        if s2 > 1e-18 && ss_reg > 0.0 {
+            rep.f_stat = (ss_reg / k.to_f64()) / s2
+            rep.f_pval = f_dist_rt(rep.f_stat, k.to_f64(), dof)
+        }
+    }
+    rep.durbin_watson = if ss_res > 1e-18 { dw_num / ss_res } else { 2.0 }
+
+    // Covariance matrix of z_beta: Cov(z_beta) = s² * (ZᵀZ)⁻¹, then exact Jacobian transform to raw β!
+    let ztz: Vec<Vec<f64>> = []
+    let a: u64 = 0u64
+    while a < p {
+        let row: Vec<f64> = []
+        let b: u64 = 0u64
+        while b < p {
+            let acc: f64 = 0.0
+            let ri: u64 = 0u64
+            while ri < n { acc += z_mat[ri][a] * z_mat[ri][b]; ri += 1u64 }
+            row.push(acc)
+            b += 1u64
+        }
+        ztz.push(move row)
+        a += 1u64
+    }
+    let ztz_inv_opt = matrix_inverse(ztz.view_of())
+
+    // Build Jacobian row 0: ∂β₀/∂z_beta = [1, -μ₁/σ₁, ..., -μ_k/σ_k]; for j>=1: ∂β_j/∂z_beta_j = 1/σ_j
+    let var_b0: f64 = 0.0
+    if ztz_inv_opt is .Some(cov_z) {
+        let g0: Vec<f64> = [1.0]
+        j = 0u64
+        while j < k { g0.push(-x_means[j] / x_scales[j]); j += 1u64 }
+        a = 0u64
+        while a < p {
+            let b: u64 = 0u64
+            while b < p {
+                var_b0 += g0[a] * cov_z[a][b] * g0[b]
+                b += 1u64
+            }
+            a += 1u64
+        }
+        let se0 = std.f64.sqrt(if var_b0 * s2 > 0.0 { var_b0 * s2 } else { 0.0 })
+        let t0 = if se0 > 1e-18 { betas[0u64] / se0 } else { 0.0 }
+        let p0 = if se0 > 1e-18 { t_dist_2t(std.f64.abs(t0), dof) ?? 1.0 } else { 1.0 }
+        rep.rows.push(OlsCoefRow { name: "Sabit (β₀)", beta: betas[0u64], se: se0, t_stat: t0, p_val: p0 })
+
+        j = 0u64
+        while j < k {
+            let vj = cov_z[j + 1u64][j + 1u64] * s2 / (x_scales[j] * x_scales[j])
+            let sej = std.f64.sqrt(if vj > 0.0 { vj } else { 0.0 })
+            let tj = if sej > 1e-18 { betas[j + 1u64] / sej } else { 0.0 }
+            let pj = if sej > 1e-18 { t_dist_2t(std.f64.abs(tj), dof) ?? 1.0 } else { 1.0 }
+            rep.rows.push(OlsCoefRow { name: x_headers[j].clone(), beta: betas[j + 1u64], se: sej, t_stat: tj, p_val: pj })
+            j += 1u64
+        }
+    } else {
+        rep.rows.push(OlsCoefRow { name: "Sabit (β₀)", beta: betas[0u64] })
+        j = 0u64
+        while j < k {
+            rep.rows.push(OlsCoefRow { name: x_headers[j].clone(), beta: betas[j + 1u64] })
+            j += 1u64
+        }
+    }
+
+    rep.valid = true
+    rep
+}
+
+pub fn Workbook.create_ols_sheet(mut wb: Workbook, rep: MultiOlsReport) -> u64 {
+    let name = "OLS Özet"
+    let sh: u64 = if wb.find_sheet(name) is .Some(existing) {
+        wb.sheets[existing] = Sheet.new(name, 0x0150_0001u64 + existing)
+        existing
+    } else {
+        wb.add_sheet(name)
+    }
+    let items: Vec<(CellCoord, str)> = []
+    items.push((CellCoord.new(0u32, 0u32), "Değişken (Y = ${rep.y_header})"))
+    items.push((CellCoord.new(0u32, 1u32), "Katsayı (β)"))
+    items.push((CellCoord.new(0u32, 2u32), "Std. Hata"))
+    items.push((CellCoord.new(0u32, 3u32), "t-İstatistiği"))
+    items.push((CellCoord.new(0u32, 4u32), "p-Değeri"))
+    items.push((CellCoord.new(0u32, 5u32), "Anlamlılık"))
+    let i: u64 = 0u64
+    while i < rep.rows.len() {
+        let r = (i + 1u64).to_u32()
+        let cr = rep.rows[i]
+        let sig = if cr.p_val < 0.001 { "***" } else if cr.p_val < 0.01 { "**" } else if cr.p_val < 0.05 { "*" } else { "—" }
+        items.push((CellCoord.new(r, 0u32), cr.name.clone()))
+        items.push((CellCoord.new(r, 1u32), format_number(std.f64.round(cr.beta * 10000.0) / 10000.0)))
+        items.push((CellCoord.new(r, 2u32), format_number(std.f64.round(cr.se * 10000.0) / 10000.0)))
+        items.push((CellCoord.new(r, 3u32), format_number(std.f64.round(cr.t_stat * 1000.0) / 1000.0)))
+        items.push((CellCoord.new(r, 4u32), format_number(cr.p_val)))
+        items.push((CellCoord.new(r, 5u32), sig))
+        i += 1u64
+    }
+    let s0 = (rep.rows.len() + 2u64).to_u32()
+    items.push((CellCoord.new(s0, 0u32), "Model Özeti"))
+    items.push((CellCoord.new(s0, 1u32), "Değer"))
+    items.push((CellCoord.new(s0 + 1u32, 0u32), "Gözlem (N) / Değişken (k)"))
+    items.push((CellCoord.new(s0 + 1u32, 1u32), "${rep.n} / ${rep.k}"))
+    items.push((CellCoord.new(s0 + 2u32, 0u32), "R²"))
+    items.push((CellCoord.new(s0 + 2u32, 1u32), format_number(std.f64.round(rep.r2 * 10000.0) / 10000.0)))
+    items.push((CellCoord.new(s0 + 3u32, 0u32), "Düzeltilmiş R² (Adj R²)"))
+    items.push((CellCoord.new(s0 + 3u32, 1u32), format_number(std.f64.round(rep.adj_r2 * 10000.0) / 10000.0)))
+    items.push((CellCoord.new(s0 + 4u32, 0u32), "F-İstatistiği"))
+    items.push((CellCoord.new(s0 + 4u32, 1u32), format_number(std.f64.round(rep.f_stat * 1000.0) / 1000.0)))
+    items.push((CellCoord.new(s0 + 5u32, 0u32), "F p-Değeri"))
+    items.push((CellCoord.new(s0 + 5u32, 1u32), format_number(rep.f_pval)))
+    items.push((CellCoord.new(s0 + 6u32, 0u32), "RMSE (Artık Std. Hata)"))
+    items.push((CellCoord.new(s0 + 6u32, 1u32), format_number(std.f64.round(rep.rmse * 10000.0) / 10000.0)))
+    items.push((CellCoord.new(s0 + 7u32, 0u32), "Durbin-Watson"))
+    items.push((CellCoord.new(s0 + 7u32, 1u32), format_number(std.f64.round(rep.durbin_watson * 1000.0) / 1000.0)))
+    wb.set_cells_batch(sh, items.view_of())
+    wb.format_as_table(sh, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(rep.rows.len().to_u32(), 5u32) }, 2u8)
+    wb.set_col_width(sh, 0u32, 210.0)
+    sh
+}
+
 // --- 6. Signal Processing (Radix-2 FFT) & ODE Solver (4th-Order Runge-Kutta RK4) ---
 
 pub struct FftReport {

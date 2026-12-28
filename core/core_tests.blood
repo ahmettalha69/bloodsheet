@@ -1393,3 +1393,79 @@ test "tur 2 p0 data engineering sql multi-join null injection spill indirect dag
     assert filled == 1u32
     assert wb.get_display(fsh, CellCoord.new(2u32, 1u32)) == "İSTANBUL"
 }
+
+test "tur 3 p1 econometrics multiple ols and 12 statistical inference formulas" {
+    let wb = Workbook.new()
+    wb.sheets[0u64].name = "Ekonometri"
+    // Exact noisy-free + slight-noise dataset for Multiple OLS: Y = 10 + 2*X1 - 3*X2 + eps
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "X1")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "X2")
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "Y")
+    let x1s: [f64; 8] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    let x2s: [f64; 8] = [2.0, 1.0, 4.0, 2.0, 5.0, 3.0, 6.0, 4.0]
+    let eps: [f64; 8] = [0.2, -0.1, 0.3, -0.2, 0.1, -0.3, 0.2, -0.2]
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let r = (i + 1u64).to_u32()
+        let yv = 10.0 + 2.0 * x1s[i] - 3.0 * x2s[i] + eps[i]
+        wb.set_cell(0u64, CellCoord.new(r, 0u32), format_number(x1s[i]))
+        wb.set_cell(0u64, CellCoord.new(r, 1u32), format_number(x2s[i]))
+        wb.set_cell(0u64, CellCoord.new(r, 2u32), format_number(yv))
+        i += 1u64
+    }
+    let xcols: Vec<u32> = [0u32, 1u32]
+    let ols = wb.run_ols_multi(0u64, xcols.view_of(), 2u32)
+    assert ols.valid && ols.n == 8u32 && ols.k == 2u32
+    assert ols.rows.len() == 3u64
+    assert std.f64.abs(ols.rows[0u64].beta - 10.0) < 0.5
+    assert std.f64.abs(ols.rows[1u64].beta - 2.0) < 0.2
+    assert std.f64.abs(ols.rows[2u64].beta + 3.0) < 0.2
+    assert ols.rows[1u64].p_val < 0.001
+    assert ols.rows[2u64].p_val < 0.001
+    assert ols.r2 > 0.99 && ols.adj_r2 > 0.98
+    assert ols.f_stat > 200.0 && ols.f_pval < 0.0001
+    assert ols.durbin_watson > 0.5 && ols.durbin_watson < 4.0
+    let osh = wb.create_ols_sheet(ols)
+    assert wb.sheets[osh].name == "OLS Özet"
+
+    // 12 Statistical Inference & Distribution Formulas
+    let st = wb.add_sheet("Inf")
+    // Group A: [10, 12, 14, 16, 18]  Group B: [20, 22, 24, 26, 28]
+    let k: u32 = 0u32
+    while k < 5u32 {
+        wb.set_cell(st, CellCoord.new(k, 0u32), format_number(10.0 + k.to_f64() * 2.0))
+        wb.set_cell(st, CellCoord.new(k, 1u32), format_number(20.0 + k.to_f64() * 2.0))
+        k += 1u32
+    }
+    wb.set_cell(st, CellCoord.new(0u32, 3u32), "=T.TEST(A1:A5, B1:B5, 2, 3)")
+    wb.set_cell(st, CellCoord.new(1u32, 3u32), "=F.DIST(2.5, 5, 10, TRUE)")
+    wb.set_cell(st, CellCoord.new(2u32, 3u32), "=F.DIST.RT(3.325835, 5, 10)")
+    wb.set_cell(st, CellCoord.new(3u32, 3u32), "=F.INV.RT(0.05, 5, 10)")
+    wb.set_cell(st, CellCoord.new(4u32, 3u32), "=CHISQ.INV.RT(0.05, 1)")
+    wb.set_cell(st, CellCoord.new(5u32, 3u32), "=CONFIDENCE.NORM(0.05, 10, 100)")
+    wb.set_cell(st, CellCoord.new(6u32, 3u32), "=CONFIDENCE.T(0.05, 10, 25)")
+    wb.set_cell(st, CellCoord.new(7u32, 3u32), "=COVARIANCE.S(A1:A5, B1:B5)")
+    wb.set_cell(st, CellCoord.new(8u32, 3u32), "=COVARIANCE.P(A1:A5, B1:B5)")
+    wb.set_cell(st, CellCoord.new(9u32, 3u32), "=STEYX(B1:B5, A1:A5)")
+    // Right-skewed sample [1, 2, 2, 3, 10]
+    wb.set_cell(st, CellCoord.new(0u32, 5u32), "1")
+    wb.set_cell(st, CellCoord.new(1u32, 5u32), "2")
+    wb.set_cell(st, CellCoord.new(2u32, 5u32), "2")
+    wb.set_cell(st, CellCoord.new(3u32, 5u32), "3")
+    wb.set_cell(st, CellCoord.new(4u32, 5u32), "10")
+    wb.set_cell(st, CellCoord.new(10u32, 3u32), "=SKEW(F1:F5)")
+    wb.set_cell(st, CellCoord.new(11u32, 3u32), "=KURT(F1:F5)")
+
+    if wb.get_value(st, CellCoord.new(0u32, 3u32)) is .Number { v: tp } { assert tp > 0.001 && tp < 0.002 } else { assert false }
+    if wb.get_value(st, CellCoord.new(1u32, 3u32)) is .Number { v: fc } { assert std.f64.abs(fc - 0.8984) < 0.01 } else { assert false }
+    if wb.get_value(st, CellCoord.new(2u32, 3u32)) is .Number { v: frt } { assert std.f64.abs(frt - 0.05) < 1e-3 } else { assert false }
+    if wb.get_value(st, CellCoord.new(3u32, 3u32)) is .Number { v: finv } { assert std.f64.abs(finv - 3.3258) < 1e-2 } else { assert false }
+    if wb.get_value(st, CellCoord.new(4u32, 3u32)) is .Number { v: cinv } { assert std.f64.abs(cinv - 3.8415) < 1e-2 } else { assert false }
+    if wb.get_value(st, CellCoord.new(5u32, 3u32)) is .Number { v: cn } { assert std.f64.abs(cn - 1.95996) < 1e-3 } else { assert false }
+    if wb.get_value(st, CellCoord.new(6u32, 3u32)) is .Number { v: ct } { assert std.f64.abs(ct - 4.1278) < 1e-2 } else { assert false }
+    if wb.get_value(st, CellCoord.new(7u32, 3u32)) is .Number { v: covs } { assert std.f64.abs(covs - 10.0) < 1e-6 } else { assert false }
+    if wb.get_value(st, CellCoord.new(8u32, 3u32)) is .Number { v: covp } { assert std.f64.abs(covp - 8.0) < 1e-6 } else { assert false }
+    if wb.get_value(st, CellCoord.new(9u32, 3u32)) is .Number { v: syx } { assert std.f64.abs(syx) < 1e-6 } else { assert false }
+    if wb.get_value(st, CellCoord.new(10u32, 3u32)) is .Number { v: sk } { assert sk > 1.8 && sk < 2.2 } else { assert false }
+    if wb.get_value(st, CellCoord.new(11u32, 3u32)) is .Number { v: ku } { assert ku > 3.5 && ku < 4.5 } else { assert false }
+}

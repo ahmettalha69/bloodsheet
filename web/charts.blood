@@ -194,47 +194,86 @@ priv fn calc_trendline_stats(series: ChartSeries, use_x_val: bool) -> Option<(f6
         return .None
     }
     let nf = n.to_f64()
+    // Two-pass centered OLS prevents catastrophic cancellation at large X offsets (e.g. 1e9 timestamps)
     let sx: f64 = 0.0
     let sy: f64 = 0.0
-    let sxx: f64 = 0.0
-    let sxy: f64 = 0.0
     let i: u64 = 0u64
     while i < n {
-        let x = if use_x_val { series.points[i].x_val } else { i.to_f64() }
-        let y = series.points[i].y_val
-        sx += x
-        sy += y
-        sxx += x * x
-        sxy += x * y
+        sx += if use_x_val { series.points[i].x_val } else { i.to_f64() }
+        sy += series.points[i].y_val
         i += 1u64
     }
-    let denom = nf * sxx - sx * sx
-    if std.f64.abs(denom) < 1e-12 {
+    let mean_x = sx / nf
+    let mean_y = sy / nf
+    let sxx: f64 = 0.0
+    let sxy: f64 = 0.0
+    let ss_tot: f64 = 0.0
+    let j: u64 = 0u64
+    while j < n {
+        let dx = (if use_x_val { series.points[j].x_val } else { j.to_f64() }) - mean_x
+        let dy = series.points[j].y_val - mean_y
+        sxx += dx * dx
+        sxy += dx * dy
+        ss_tot += dy * dy
+        j += 1u64
+    }
+    if sxx <= 1e-18 {
         return .None
     }
-    let slope = (nf * sxy - sx * sy) / denom
-    let intercept = (sy - slope * sx) / nf
-    let mean_y = sy / nf
-    let ss_tot: f64 = 0.0
+    let slope = sxy / sxx
+    let intercept = mean_y - slope * mean_x
     let ss_res: f64 = 0.0
     let k: u64 = 0u64
     while k < n {
         let x = if use_x_val { series.points[k].x_val } else { k.to_f64() }
-        let y = series.points[k].y_val
-        let pred = intercept + slope * x
-        let dy_t = y - mean_y
-        let dy_r = y - pred
-        ss_tot += dy_t * dy_t
-        ss_res += dy_r * dy_r
+        let err = series.points[k].y_val - (intercept + slope * x)
+        ss_res += err * err
         k += 1u64
     }
-    let r2 = if ss_tot > 1e-12 {
-        let raw = 1.0 - ss_res / ss_tot
-        if raw < 0.0 { 0.0 } else if raw > 1.0 { 1.0 } else { raw }
+    let r2 = if ss_tot > 1e-18 {
+        1.0 - ss_res / ss_tot
     } else {
         1.0
     }
     .Some((slope, intercept, r2))
+}
+
+priv fn draw_trendline_segment(
+    mut c: ui.canvas.Ctx,
+    x0_px: f32,
+    x1_px: f32,
+    y0_val: f64,
+    y1_val: f64,
+    y_bot: f32,
+    plot_h: f32,
+    y_lo: f64,
+    y_span: f64,
+) {
+    let f0 = (y0_val - y_lo) / y_span
+    let f1 = (y1_val - y_lo) / y_span
+    // Geometrically clip line segment to [0, 1] vertical normalized band (preserves exact slope!)
+    let t0: f64 = 0.0
+    let t1: f64 = 1.0
+    let df = f1 - f0
+    if std.f64.abs(df) > 1e-12 {
+        if f0 < 0.0 && f1 < 0.0 { return }
+        if f0 > 1.0 && f1 > 1.0 { return }
+        let ta = (0.0 - f0) / df
+        let tb = (1.0 - f0) / df
+        let lo_t = if ta < tb { ta } else { tb }
+        let hi_t = if ta > tb { ta } else { tb }
+        if lo_t > t0 { t0 = lo_t }
+        if hi_t < t1 { t1 = hi_t }
+        if t1 <= t0 { return }
+    } else if f0 < 0.0 || f0 > 1.0 {
+        return
+    }
+    let cx0 = x0_px + (x1_px - x0_px) * t0.to_f32()
+    let cx1 = x0_px + (x1_px - x0_px) * t1.to_f32()
+    let cy0 = y_bot - plot_h * (f0 + df * t0).to_f32()
+    let cy1 = y_bot - plot_h * (f0 + df * t1).to_f32()
+    let tr_st = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.from_rgb(0xf59e0bu32, 0.92), caps: 1u32 }
+    c.line(ui.canvas.Pt.new(cx0, cy0), ui.canvas.Pt.new(cx1, cy1), tr_st)
 }
 
 priv fn draw_trendline_overlay(
@@ -251,14 +290,7 @@ priv fn draw_trendline_overlay(
     let n = series.points.len()
     let y0_val = intercept
     let y1_val = intercept + slope * (n - 1u64).to_f64()
-    let ny0 = ((y0_val - y_lo) / y_span).to_f32()
-    let ny1 = ((y1_val - y_lo) / y_span).to_f32()
-    let c0 = if ny0 < 0.0 { 0.0 } else if ny0 > 1.0 { 1.0 } else { ny0 }
-    let c1 = if ny1 < 0.0 { 0.0 } else if ny1 > 1.0 { 1.0 } else { ny1 }
-    let p0 = ui.canvas.Pt.new(pad_l + 12.0, y_bot - plot_h * c0)
-    let p1 = ui.canvas.Pt.new(pad_l + plot_w - 12.0, y_bot - plot_h * c1)
-    let tr_st = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.from_rgb(0xf59e0bu32, 0.92), caps: 1u32 }
-    c.line(p0, p1, tr_st)
+    draw_trendline_segment(mut c, pad_l + 12.0, pad_l + plot_w - 12.0, y0_val, y1_val, y_bot, plot_h, y_lo, y_span)
 }
 
 priv fn paint_chart_canvas(
@@ -325,40 +357,45 @@ priv fn paint_chart_canvas(
     }
     c.line(ui.canvas.Pt.new(pad_l, pad_t), ui.canvas.Pt.new(pad_l, y_bot), axis_st)
 
-    let y_lo: f64 = if series.min_y < 0.0 { series.min_y } else { 0.0 }
-    let y_hi: f64 = if series.max_y > y_lo { series.max_y * 1.08 } else { y_lo + 1.0 }
-    let y_span = y_hi - y_lo
+    let y_lo: f64 = if series.min_y < 0.0 { series.min_y * 1.08 } else { 0.0 }
+    let y_hi: f64 = if series.max_y > 0.0 { series.max_y * 1.08 } else if series.max_y > y_lo { 0.0 } else { y_lo + 1.0 }
+    let y_span = if y_hi - y_lo > 1e-12 { y_hi - y_lo } else { 1.0 }
+    let y0_px = y_bot - plot_h * ((0.0 - y_lo) / y_span).to_f32()
 
     if kind is .Combo {
         let slot = plot_w / n.to_f32()
         let bar_w = if slot * 0.56 > 38.0 { 38.0 } else if slot * 0.56 < 8.0 { 8.0 } else { slot * 0.56 }
         let bar_st = ui.canvas.StrokeStyle { width: bar_w, ink: ui.Color.from_rgb(0x3b82f6u32, 0.85), caps: 0u32 }
+        if series.min_y < 0.0 {
+            c.line(ui.canvas.Pt.new(pad_l, y0_px), ui.canvas.Pt.new(pad_l + plot_w, y0_px), axis_st)
+        }
         let i: u64 = 0u64
         while i < n {
             let cx = pad_l + slot * (i.to_f32() + 0.5)
-            let norm_h = ((series.points[i].y_val - y_lo) / y_span).to_f32()
-            let clamped = if norm_h < 0.02 { 0.02 } else if norm_h > 1.0 { 1.0 } else { norm_h }
-            c.line(ui.canvas.Pt.new(cx, y_bot - 1.0), ui.canvas.Pt.new(cx, y_bot - plot_h * clamped), bar_st)
+            let y_val_px = y_bot - plot_h * ((series.points[i].y_val - y_lo) / y_span).to_f32()
+            c.line(ui.canvas.Pt.new(cx, y0_px), ui.canvas.Pt.new(cx, y_val_px), bar_st)
             i += 1u64
         }
-        let y2_lo = if series.min_y2 < 0.0 { series.min_y2 } else { 0.0 }
-        let y2_hi = if series.max_y2 > y2_lo { series.max_y2 * 1.1 } else { y2_lo + 1.0 }
-        let y2_span = y2_hi - y2_lo
-        let l2_st = ui.canvas.StrokeStyle { width: 2.5, ink: ui.Color.from_rgb(0xf59e0bu32, 0.98), caps: 1u32 }
-        let d2_st = ui.canvas.StrokeStyle { width: 7.5, ink: ui.Color.from_rgb(0xfbbf24u32, 1.0), caps: 1u32 }
-        let prev_x: f32 = 0.0
-        let prev_y: f32 = 0.0
-        let k: u64 = 0u64
-        while k < n {
-            let cx = pad_l + slot * (k.to_f32() + 0.5)
-            let py = y_bot - plot_h * ((series.points[k].y2_val - y2_lo) / y2_span).to_f32()
-            if k > 0u64 {
-                c.line(ui.canvas.Pt.new(prev_x, prev_y), ui.canvas.Pt.new(cx, py), l2_st)
+        if series.has_y2 {
+            let y2_lo = if series.min_y2 < 0.0 { series.min_y2 } else { 0.0 }
+            let y2_hi = if series.max_y2 > y2_lo { series.max_y2 * 1.1 } else { y2_lo + 1.0 }
+            let y2_span = y2_hi - y2_lo
+            let l2_st = ui.canvas.StrokeStyle { width: 2.5, ink: ui.Color.from_rgb(0xf59e0bu32, 0.98), caps: 1u32 }
+            let d2_st = ui.canvas.StrokeStyle { width: 7.5, ink: ui.Color.from_rgb(0xfbbf24u32, 1.0), caps: 1u32 }
+            let prev_x: f32 = 0.0
+            let prev_y: f32 = 0.0
+            let k: u64 = 0u64
+            while k < n {
+                let cx = pad_l + slot * (k.to_f32() + 0.5)
+                let py = y_bot - plot_h * ((series.points[k].y2_val - y2_lo) / y2_span).to_f32()
+                if k > 0u64 {
+                    c.line(ui.canvas.Pt.new(prev_x, prev_y), ui.canvas.Pt.new(cx, py), l2_st)
+                }
+                c.line(ui.canvas.Pt.new(cx, py), ui.canvas.Pt.new(cx + 0.1, py), d2_st)
+                prev_x = cx
+                prev_y = py
+                k += 1u64
             }
-            c.line(ui.canvas.Pt.new(cx, py), ui.canvas.Pt.new(cx + 0.1, py), d2_st)
-            prev_x = cx
-            prev_y = py
-            k += 1u64
         }
         return
     }
@@ -414,34 +451,46 @@ priv fn paint_chart_canvas(
         let m = vals.len()
         let vmin = vals[0u64]
         let vmax = vals[m - 1u64]
-        let q1 = vals[m / 4u64]
-        let med = vals[m / 2u64]
-        let q3 = vals[(m * 3u64) / 4u64]
+        let q1 = core.quantile_inc(vals.view_of(), 0.25)
+        let med = core.quantile_inc(vals.view_of(), 0.5)
+        let q3 = core.quantile_inc(vals.view_of(), 0.75)
+        let iqr = q3 - q1
+        let lo_fence = q1 - 1.5 * iqr
+        let hi_fence = q3 + 1.5 * iqr
+        let w_lo = q1
+        let w_hi = q3
+        for v in vals {
+            if v >= lo_fence && v < w_lo { w_lo = v }
+            if v <= hi_fence && v > w_hi { w_hi = v }
+        }
         let bspan = if vmax > vmin { vmax - vmin } else { 1.0 }
         let cy = pad_t + plot_h * 0.5
-        let x_min = pad_l + 24.0
+        let x_wlo = pad_l + 24.0 + (plot_w - 48.0) * ((w_lo - vmin) / bspan).to_f32()
         let x_q1 = pad_l + 24.0 + (plot_w - 48.0) * ((q1 - vmin) / bspan).to_f32()
         let x_med = pad_l + 24.0 + (plot_w - 48.0) * ((med - vmin) / bspan).to_f32()
         let x_q3 = pad_l + 24.0 + (plot_w - 48.0) * ((q3 - vmin) / bspan).to_f32()
-        let x_max = pad_l + plot_w - 24.0
+        let x_whi = pad_l + 24.0 + (plot_w - 48.0) * ((w_hi - vmin) / bspan).to_f32()
         let wh_st = ui.canvas.StrokeStyle { width: 2.0, ink: axis_col, caps: 0u32 }
         let box_st = ui.canvas.StrokeStyle { width: 52.0, ink: ui.Color.from_rgb(0x3b82f6u32, 0.42), caps: 0u32 }
         let border_st = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.from_rgb(0x60a5fau32, 0.95), caps: 0u32 }
         let med_st = ui.canvas.StrokeStyle { width: 3.0, ink: ui.Color.from_rgb(0xf59e0bu32, 1.0), caps: 0u32 }
-        let dot_st = ui.canvas.StrokeStyle { width: 6.5, ink: ui.Color.from_rgb(0xe11d48u32, 0.9), caps: 1u32 }
-        c.line(ui.canvas.Pt.new(x_min, cy), ui.canvas.Pt.new(x_q1, cy), wh_st)
-        c.line(ui.canvas.Pt.new(x_q3, cy), ui.canvas.Pt.new(x_max, cy), wh_st)
-        c.line(ui.canvas.Pt.new(x_min, cy - 16.0), ui.canvas.Pt.new(x_min, cy + 16.0), wh_st)
-        c.line(ui.canvas.Pt.new(x_max, cy - 16.0), ui.canvas.Pt.new(x_max, cy + 16.0), wh_st)
+        let out_st = ui.canvas.StrokeStyle { width: 8.0, ink: ui.Color.from_rgb(0xe11d48u32, 1.0), caps: 1u32 }
+        c.line(ui.canvas.Pt.new(x_wlo, cy), ui.canvas.Pt.new(x_q1, cy), wh_st)
+        c.line(ui.canvas.Pt.new(x_q3, cy), ui.canvas.Pt.new(x_whi, cy), wh_st)
+        c.line(ui.canvas.Pt.new(x_wlo, cy - 16.0), ui.canvas.Pt.new(x_wlo, cy + 16.0), wh_st)
+        c.line(ui.canvas.Pt.new(x_whi, cy - 16.0), ui.canvas.Pt.new(x_whi, cy + 16.0), wh_st)
         c.line(ui.canvas.Pt.new(x_q1, cy), ui.canvas.Pt.new(x_q3, cy), box_st)
         c.line(ui.canvas.Pt.new(x_q1, cy - 26.0), ui.canvas.Pt.new(x_q3, cy - 26.0), border_st)
         c.line(ui.canvas.Pt.new(x_q1, cy + 26.0), ui.canvas.Pt.new(x_q3, cy + 26.0), border_st)
         c.line(ui.canvas.Pt.new(x_q1, cy - 26.0), ui.canvas.Pt.new(x_q1, cy + 26.0), border_st)
         c.line(ui.canvas.Pt.new(x_q3, cy - 26.0), ui.canvas.Pt.new(x_q3, cy + 26.0), border_st)
         c.line(ui.canvas.Pt.new(x_med, cy - 26.0), ui.canvas.Pt.new(x_med, cy + 26.0), med_st)
+        // Draw crimson dots ONLY for true Tukey 1.5*IQR outliers
         for v in vals {
-            let px = pad_l + 24.0 + (plot_w - 48.0) * ((v - vmin) / bspan).to_f32()
-            c.line(ui.canvas.Pt.new(px, cy + 38.0), ui.canvas.Pt.new(px + 0.1, cy + 38.0), dot_st)
+            if v < lo_fence || v > hi_fence {
+                let px = pad_l + 24.0 + (plot_w - 48.0) * ((v - vmin) / bspan).to_f32()
+                c.line(ui.canvas.Pt.new(px, cy), ui.canvas.Pt.new(px + 0.1, cy), out_st)
+            }
         }
         return
     }
@@ -449,14 +498,15 @@ priv fn paint_chart_canvas(
     if kind is .Bar {
         let slot = plot_w / n.to_f32()
         let bar_w = if slot * 0.62 > 44.0 { 44.0 } else if slot * 0.62 < 10.0 { 10.0 } else { slot * 0.62 }
+        if series.min_y < 0.0 {
+            c.line(ui.canvas.Pt.new(pad_l, y0_px), ui.canvas.Pt.new(pad_l + plot_w, y0_px), axis_st)
+        }
         let i: u64 = 0u64
         while i < n {
             let cx = pad_l + slot * (i.to_f32() + 0.5)
-            let norm_h = ((series.points[i].y_val - y_lo) / y_span).to_f32()
-            let clamped = if norm_h < 0.02 { 0.02 } else if norm_h > 1.0 { 1.0 } else { norm_h }
-            let y_top = y_bot - plot_h * clamped
+            let y_val_px = y_bot - plot_h * ((series.points[i].y_val - y_lo) / y_span).to_f32()
             let st = ui.canvas.StrokeStyle { width: bar_w, ink: chart_palette_color(i), caps: 0u32 }
-            c.line(ui.canvas.Pt.new(cx, y_bot - 1.0), ui.canvas.Pt.new(cx, y_top), st)
+            c.line(ui.canvas.Pt.new(cx, y0_px), ui.canvas.Pt.new(cx, y_val_px), st)
             i += 1u64
         }
         if show_trend {
@@ -559,6 +609,21 @@ priv fn paint_chart_canvas(
         c.line(ui.canvas.Pt.new(px - 0.1, py), ui.canvas.Pt.new(px + 0.1, py), dot)
         i += 1u64
     }
+    if show_trend {
+        if calc_trendline_stats(series, true) is .Some((slope, intercept, _r2)) {
+            draw_trendline_segment(
+                mut c,
+                pad_l + 18.0,
+                pad_l + plot_w - 18.0,
+                intercept + slope * min_x,
+                intercept + slope * max_x,
+                y_bot - 8.0,
+                plot_h - 16.0,
+                y_lo,
+                y_span,
+            )
+        }
+    }
 }
 
 /// Draws a live draggable floating vector Chart Card (`overlay: true` only on the card so the grid stays editable).
@@ -603,12 +668,15 @@ pub fn draw_chart_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
     let pos_pad = ui.Insets { left: left_x, top: top_y, right: 0.0, bottom: 0.0, specified: true }
     v.col("chart-layer", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
         v.col("chart-card", ui.Box { w: .Fixed(card_w), h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+            let supports_trend = s.chart_kind is .Bar || s.chart_kind is .Line || s.chart_kind is .Area || s.chart_kind is .Scatter
             // Draggable header row (drag title bar to move; click SVG / × on right)
             v.row("ch-hdr", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
                 v.text("ch-grip", "⋮⋮", muted_st)
                 v.text("ch-title", series.title.clone(), title_st)
                 v.space()
-                tool_btn_w(mut v, "ch-trend", "Eğilim", estimate_btn_w("Eğilim", 11.0, 8.0), if s.chart_trendline { active_btn_st } else { btn_st }, .ToggleChartTrendline)
+                if supports_trend {
+                    tool_btn_w(mut v, "ch-trend", "Eğilim", estimate_btn_w("Eğilim", 11.0, 8.0), if s.chart_trendline { active_btn_st } else { btn_st }, .ToggleChartTrendline)
+                }
                 tool_btn_w(mut v, "ch-svg", "SVG", estimate_btn_w("SVG", 11.0, 8.0), btn_st, .RequestSaveChartSvg)
                 tool_btn_w(mut v, "ch-close", "×", 28.0, btn_st, .ToggleChart)
             }
@@ -650,13 +718,32 @@ pub fn draw_chart_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                 paint_chart_canvas(mut c, plot_kind, paint_series, is_dark, show_tr)
             })
 
-            // Y-axis range & optional regression R^2 summary row
+            // Y-axis range & optional regression R^2 / BoxPlot Tukey quartiles summary row
             if series.points.len() > 0u64 {
-                let y_info = "Min: ${core.format_number(series.min_y)} · Maks: ${core.format_number(series.max_y)} · N=${series.points.len()}"
+                let y_info: str = if s.chart_kind is .BoxPlot {
+                    let bvals: Vec<f64> = []
+                    for p in series.points { bvals.push(p.y_val) }
+                    let bi: u64 = 1u64
+                    while bi < bvals.len() {
+                        let kv = bvals[bi]
+                        let bj = bi
+                        while bj > 0u64 && bvals[bj - 1u64] > kv { bvals[bj] = bvals[bj - 1u64]; bj -= 1u64 }
+                        bvals[bj] = kv
+                        bi += 1u64
+                    }
+                    let q1s = core.format_number(std.f64.round(core.quantile_inc(bvals.view_of(), 0.25) * 10.0) / 10.0)
+                    let mds = core.format_number(std.f64.round(core.quantile_inc(bvals.view_of(), 0.5) * 10.0) / 10.0)
+                    let q3s = core.format_number(std.f64.round(core.quantile_inc(bvals.view_of(), 0.75) * 10.0) / 10.0)
+                    "Q1: ${q1s} · Med: ${mds} · Q3: ${q3s} · N=${series.points.len()}"
+                } else if s.chart_kind is .Combo && !series.has_y2 {
+                    "Tek seri (${series.points.len()} nokta) · 2. seri için 2 sayısal sütun seçin"
+                } else {
+                    "Min: ${core.format_number(series.min_y)} · Maks: ${core.format_number(series.max_y)} · N=${series.points.len()}"
+                }
                 v.row("ch-axis", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
                     v.text("yi", y_info, muted_st)
                     v.space()
-                    if s.chart_trendline {
+                    if s.chart_trendline && supports_trend {
                         if calc_trendline_stats(series, s.chart_kind is .Scatter) is .Some((_, _, r2)) {
                             let r2_s = core.format_number(std.f64.round(r2 * 1000.0) / 1000.0)
                             v.text("r2", "R² = ${r2_s}", val_st)
@@ -665,13 +752,14 @@ pub fn draw_chart_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                 }
             }
 
-            // Compact Legend (up to 6 items)
+            // Compact Legend (up to 6 items; show % share ONLY for Pie & positive-only Bar)
+            let show_pct = (s.chart_kind is .Pie || s.chart_kind is .Bar) && series.min_y >= 0.0 && series.sum_y > 0.0
             v.col("ch-legend", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
                 let li: u64 = 0u64
                 while li < series.points.len() && li < 6u64 {
                     let pt = series.points[li]
                     let swatch_st = v.style(ui.Style { bg: .Some(chart_palette_color(li)), radius: 3.0 })
-                    let pct_s: str = if series.sum_y > 0.0 && pt.y_val > 0.0 {
+                    let pct_s: str = if show_pct && pt.y_val > 0.0 {
                         let pct = std.f64.round((pt.y_val / series.sum_y) * 100.0).to_u64()
                         " (%${pct})"
                     } else {
@@ -900,19 +988,35 @@ pub fn export_chart_svg_bytes(s: AppModel) -> std.bytes.Bytes {
             let m = vals.len()
             let vmin = vals[0u64]
             let vmax = vals[m - 1u64]
-            let q1 = vals[m / 4u64]
-            let med = vals[m / 2u64]
-            let q3 = vals[(m * 3u64) / 4u64]
+            let q1 = core.quantile_inc(vals.view_of(), 0.25)
+            let med = core.quantile_inc(vals.view_of(), 0.5)
+            let q3 = core.quantile_inc(vals.view_of(), 0.75)
+            let iqr = q3 - q1
+            let lo_fence = q1 - 1.5 * iqr
+            let hi_fence = q3 + 1.5 * iqr
+            let w_lo = q1
+            let w_hi = q3
+            for v in vals {
+                if v >= lo_fence && v < w_lo { w_lo = v }
+                if v <= hi_fence && v > w_hi { w_hi = v }
+            }
             let bspan = if vmax > vmin { vmax - vmin } else { 1.0 }
-            let x_min = (pad_l + 24.0).to_u32()
+            let x_wlo = (pad_l + 24.0 + (plot_w - 48.0) * ((w_lo - vmin) / bspan)).to_u32()
             let x_q1 = (pad_l + 24.0 + (plot_w - 48.0) * ((q1 - vmin) / bspan)).to_u32()
             let x_med = (pad_l + 24.0 + (plot_w - 48.0) * ((med - vmin) / bspan)).to_u32()
             let x_q3 = (pad_l + 24.0 + (plot_w - 48.0) * ((q3 - vmin) / bspan)).to_u32()
-            let x_max = (pad_l + plot_w - 24.0).to_u32()
+            let x_whi = (pad_l + 24.0 + (plot_w - 48.0) * ((w_hi - vmin) / bspan)).to_u32()
             let cy: u32 = 185u32
-            out.push_str("  <line x1=\"${x_min}\" y1=\"${cy}\" x2=\"${x_max}\" y2=\"${cy}\" stroke=\"${muted}\" stroke-width=\"2\"/>\n")
+            out.push_str("  <line x1=\"${x_wlo}\" y1=\"${cy}\" x2=\"${x_q1}\" y2=\"${cy}\" stroke=\"${muted}\" stroke-width=\"2\"/>\n")
+            out.push_str("  <line x1=\"${x_q3}\" y1=\"${cy}\" x2=\"${x_whi}\" y2=\"${cy}\" stroke=\"${muted}\" stroke-width=\"2\"/>\n")
             out.push_str("  <rect x=\"${x_q1}\" y=\"${cy - 34u32}\" width=\"${if x_q3 > x_q1 { x_q3 - x_q1 } else { 4u32 }}\" height=\"68\" rx=\"4\" fill=\"#3b82f6\" fill-opacity=\"0.35\" stroke=\"#60a5fa\" stroke-width=\"2\"/>\n")
             out.push_str("  <line x1=\"${x_med}\" y1=\"${cy - 34u32}\" x2=\"${x_med}\" y2=\"${cy + 34u32}\" stroke=\"#f59e0b\" stroke-width=\"3\"/>\n")
+            for v in vals {
+                if v < lo_fence || v > hi_fence {
+                    let ox = (pad_l + 24.0 + (plot_w - 48.0) * ((v - vmin) / bspan)).to_u32()
+                    out.push_str("  <circle cx=\"${ox}\" cy=\"${cy}\" r=\"4\" fill=\"#e11d48\"/>\n")
+                }
+            }
             out.push_str("  <text x=\"340\" y=\"${y_bot.to_u32() + 18u32}\" fill=\"${fg}\" font-family=\"system-ui,sans-serif\" font-size=\"11\" text-anchor=\"middle\">Min=${core.format_number(vmin)} · Q1=${core.format_number(q1)} · Med=${core.format_number(med)} · Q3=${core.format_number(q3)} · Maks=${core.format_number(vmax)}</text>\n")
         } else {
             let slot = plot_w / n.to_f64()
@@ -932,8 +1036,8 @@ pub fn export_chart_svg_bytes(s: AppModel) -> std.bytes.Bytes {
             }
         }
 
-        // Optional linear regression trendline + R^2 in SVG
-        if s.chart_trendline && !(s.chart_kind is .Histogram) {
+        // Optional linear regression trendline + R^2 in SVG (only on trend-compatible chart kinds)
+        if s.chart_trendline && (s.chart_kind is .Bar || s.chart_kind is .Line || s.chart_kind is .Area || s.chart_kind is .Scatter) {
             let use_x = s.chart_kind is .Scatter
             if calc_trendline_stats(series, use_x) is .Some((slope, intercept, r2)) {
                 let x_lo = if use_x {

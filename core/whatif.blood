@@ -163,7 +163,7 @@ pub fn Workbook.find_leaf_drivers(
                 if trimmed.starts_with("=") {
                     queue.push(dk)
                 } else if wb.get_value(d_sh, d_coord) is .Number { v } {
-                    if std.f64.is_finite(v) && std.f64.abs(v) > 1e-12 {
+                    if std.f64.is_finite(v) {
                         let lbl = wb.describe_cell_label(d_sh, d_coord, target_sheet)
                         out.push(WhatIfDriver {
                             sheet_idx: d_sh,

@@ -311,12 +311,12 @@ pub fn draw_whatif_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                     }
                     .MonteCarlo => {
                         v.row("mc-ctrl", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
-                            v.text("ml", "Belirsizlik:", sub_st)
-                            tool_btn_w(mut v, "mc10", "±%10", 54.0, if s.whatif_mc_spread == 10u32 { tab_on_st } else { btn_st }, .RunMonteCarlo { spread_pct: 10u32 })
-                            tool_btn_w(mut v, "mc15", "±%15", 54.0, if s.whatif_mc_spread == 15u32 { tab_on_st } else { btn_st }, .RunMonteCarlo { spread_pct: 15u32 })
-                            tool_btn_w(mut v, "mc25", "±%25", 54.0, if s.whatif_mc_spread == 25u32 { tab_on_st } else { btn_st }, .RunMonteCarlo { spread_pct: 25u32 })
+                            v.text("ml", "Üçgen (±):", sub_st)
+                            tool_btn_w(mut v, "mc10", "±%10", 52.0, if s.whatif_mc_spread == 10u32 { tab_on_st } else { btn_st }, .RunMonteCarlo { spread_pct: 10u32 })
+                            tool_btn_w(mut v, "mc15", "±%15", 52.0, if s.whatif_mc_spread == 15u32 { tab_on_st } else { btn_st }, .RunMonteCarlo { spread_pct: 15u32 })
+                            tool_btn_w(mut v, "mc25", "±%25", 52.0, if s.whatif_mc_spread == 25u32 { tab_on_st } else { btn_st }, .RunMonteCarlo { spread_pct: 25u32 })
                             v.space()
-                            tool_btn_w(mut v, "mc-run", "500 Tur Çalıştır", estimate_btn_w("500 Tur Çalıştır", 11.0, 8.0), cta_st, .RunMonteCarlo { spread_pct: s.whatif_mc_spread })
+                            tool_btn_w(mut v, "mc-run", "500 Tur", estimate_btn_w("500 Tur", 11.0, 8.0), cta_st, .RunMonteCarlo { spread_pct: s.whatif_mc_spread })
                         }
                         let mc = s.whatif_mc
                         if mc.trials > 0u32 {
@@ -325,6 +325,13 @@ pub fn draw_whatif_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                             v.canvas("mc-plot", ui.Size { w: 408.0, h: 116.0 }, |mut c, _t| {
                                 paint_mc_hist(mut c, mc_bins, is_dark)
                             })
+                            v.row("mc-ax", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.text("lo", "Min: ${core.format_value_with_fmt(.Number { v: mc.min_v }, .Number { decimals: 0u8, thousands: true })}", sub_st)
+                                v.space()
+                                v.text("md", "Üçgen Dağılım (±%${s.whatif_mc_spread})", sub_st)
+                                v.space()
+                                v.text("hi", "Maks: ${core.format_value_with_fmt(.Number { v: mc.max_v }, .Number { decimals: 0u8, thousands: true })}", sub_st)
+                            }
                             v.row("mc-r1", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                                 v.text("l", "P10 (Kötümser) / P50 (Medyan):", sub_st)
                                 v.text_box("v", "${core.format_value_with_fmt(.Number { v: mc.p10 }, .Number { decimals: 0u8, thousands: true })} · ${core.format_value_with_fmt(.Number { v: mc.p50 }, .Number { decimals: 0u8, thousands: true })}", .Fill, .Hug, val_r_st)
@@ -345,7 +352,7 @@ pub fn draw_whatif_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                     .Scenarios => {
                         v.row("sc-act", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
                             v.button_box("sc-save", "+ Mevcut Ayarı Kaydet", .Fill, .Hug, btn_st, .SaveCurrentScenario)
-                            v.button_box("sc-pre", "+ 3 Klasik Senaryo", .Fill, .Hug, btn_st, .CreatePresetScenarios)
+                            v.button_box("sc-pre", "+ -%20 / Baz / +%20", .Fill, .Hug, btn_st, .CreatePresetScenarios)
                         }
                         if s.whatif_scenarios.len() == 0u64 {
                             v.text_box("sc-empty", "Henüz kayıtlı senaryo yok. 'Kaydırıcı' sekmesinde ayar yapıp kaydedebilir veya tek tıkla Kötümser / Baz / İyimser üretebilirsiniz.", .Fill, .Hug, sub_st)

@@ -2274,7 +2274,13 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                 tool_btn(mut v, "sc-lt", "◀", btn_st, .ScrollBy { dr: 0i32, dc: -3i32 })
                 tool_btn(mut v, "sc-rt", "▶", btn_st, .ScrollBy { dr: 0i32, dc: 3i32 })
                 let act_note = s.wb.get_note(sh_idx, s.active)
-                let foot_status = if !act_note.is_empty() { "Not: ${act_note}" } else { s.status_msg.clone() }
+                let show_status_prio = s.sql_bar_open
+                    || s.status_msg.starts_with("SQL:")
+                    || s.status_msg.starts_with("Sayfa korumalı")
+                    || s.status_msg.starts_with("Doğrulama:")
+                    || s.status_msg.contains("hata")
+                    || s.status_msg.contains("Hata")
+                let foot_status = if !act_note.is_empty() && !show_status_prio { "Not: ${act_note}" } else { s.status_msg.clone() }
                 v.text("status", foot_status, muted_st)
                 v.space()
                 let stats = s.wb.selection_stats(sh_idx, sel_range)

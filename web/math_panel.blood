@@ -102,7 +102,16 @@ priv fn paint_calculus_canvas(mut c: ui.canvas.Ctx, xs: Vec<f64>, ys: Vec<f64>, 
     }
 }
 
-priv fn paint_regression_canvas(mut c: ui.canvas.Ctx, xs: Vec<f64>, ys: Vec<f64>, coeffs: Vec<f64>, kind: core.RegModelKind, dark: bool) {
+priv fn paint_regression_canvas(
+    mut c: ui.canvas.Ctx,
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    z_coeffs: Vec<f64>,
+    x_mean: f64,
+    x_scale: f64,
+    kind: core.RegModelKind,
+    dark: bool,
+) {
     let w: f32 = 446.0
     let h: f32 = 152.0
     let pad_l: f32 = 16.0
@@ -128,13 +137,13 @@ priv fn paint_regression_canvas(mut c: ui.canvas.Ctx, xs: Vec<f64>, ys: Vec<f64>
         if ys[i] > y_max { y_max = ys[i] }
         i += 1u64
     }
-    // Include fitted curve in y bounds
+    // Include fitted curve (evaluated in centered z-space for 15-digit accuracy on large X!) in y bounds
     let n_curve: u64 = 44u64
     let span_x_raw = if x_max - x_min > 1e-9 { x_max - x_min } else { 1.0 }
     let k: u64 = 0u64
     while k <= n_curve {
         let cx = x_min + span_x_raw * (k.to_f64() / n_curve.to_f64())
-        let py = core.eval_reg_pred(kind, coeffs.view_of(), cx)
+        let py = core.eval_reg_centered(kind, z_coeffs.view_of(), x_mean, x_scale, cx)
         if std.f64.is_finite(py) {
             if py < y_min { y_min = py }
             if py > y_max { y_max = py }
@@ -167,7 +176,7 @@ priv fn paint_regression_canvas(mut c: ui.canvas.Ctx, xs: Vec<f64>, ys: Vec<f64>
     let ci: u64 = 0u64
     while ci <= n_curve {
         let xv = x_min + span_x_raw * (ci.to_f64() / n_curve.to_f64())
-        let yv = core.eval_reg_pred(kind, coeffs.view_of(), xv)
+        let yv = core.eval_reg_centered(kind, z_coeffs.view_of(), x_mean, x_scale, xv)
         if std.f64.is_finite(yv) {
             let px = pad_l + pw * ((xv - x_lo) / sx).to_f32()
             let py = y_bot - ph * ((yv - y_lo) / sy).to_f32()
@@ -386,17 +395,31 @@ pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                                 v.text("l", "Determinant & İz (Tr):", lbl_st)
                                 v.text_box("v", "det = ${fmt_math4(rep.det)}  ·  Tr = ${fmt_math4(rep.trace)}", .Fill, .Hug, ok_st)
                             }
+                            if rep.invertible && rep.cond_est > 0.0 {
+                                v.row("r2b", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                    v.text("l", "Koşul Sayısı κ∞(A):", sub_st)
+                                    let k_s = if rep.cond_est > 1e6 { "≈ ${core.format_number(rep.cond_est)} (Hassas!)" } else { fmt_math2(rep.cond_est) }
+                                    v.text_box("v", k_s, .Fill, .Hug, mono_st)
+                                }
+                            }
                             if rep.eigenvalues.len() > 0u64 {
                                 let eb = std.bytes.Bytes.new()
                                 let ei: u64 = 0u64
                                 while ei < rep.eigenvalues.len() && ei < 5u64 {
                                     if ei > 0u64 { eb.push_str(", ") }
-                                    eb.push_str(fmt_math2(rep.eigenvalues[ei]))
+                                    let re = rep.eigenvalues[ei]
+                                    let im = if ei < rep.eigen_im.len() { rep.eigen_im[ei] } else { 0.0 }
+                                    if std.f64.abs(im) > 1e-4 {
+                                        let sgn = if im >= 0.0 { "+" } else { "-" }
+                                        eb.push_str("${fmt_math2(re)}${sgn}${fmt_math2(std.f64.abs(im))}i")
+                                    } else {
+                                        eb.push_str(fmt_math2(re))
+                                    }
                                     ei += 1u64
                                 }
                                 let eig_s = eb.to_str() ?? ""
                                 v.row("r3", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                                    v.text("l", "Özdeğerler (QR):", lbl_st)
+                                    v.text("l", "Özdeğerler (Schur):", lbl_st)
                                     v.text_box("v", "λ = [${eig_s}]", .Fill, .Hug, mono_st)
                                 }
                             }
@@ -456,12 +479,36 @@ pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                         )
                         tool_btn_w(mut v, "mc-go", "Hesapla", estimate_btn_w("Hesapla", 11.0, 9.0), cta_st, .RunCalculus)
                     }
+                    v.row("mc-ab", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        v.text("la", "a =", sub_st)
+                        v.text_field(
+                            "math-calc-a",
+                            "-3",
+                            s.math_calc_a_field,
+                            ui.FieldSpec { w: .Fill, h: .Fixed(24.0), style: field_st },
+                            |move ch| .CalcAChange { change: move ch },
+                        )
+                        v.text("lb", "b =", sub_st)
+                        v.text_field(
+                            "math-calc-b",
+                            "3",
+                            s.math_calc_b_field,
+                            ui.FieldSpec { w: .Fill, h: .Fixed(24.0), style: field_st },
+                            |move ch| .CalcBChange { change: move ch },
+                        )
+                    }
                     if rep.valid {
                         let is_dark = s.dark_theme
                         let xs_c: Vec<f64> = []
                         for x in rep.xs { xs_c.push(x) }
                         let ys_c: Vec<f64> = []
-                        for y in rep.ys { ys_c.push(y) }
+                        let c_ymin = if rep.ys.len() > 0u64 { rep.ys[0u64] } else { 0.0 }
+                        let c_ymax = c_ymin
+                        for y in rep.ys {
+                            if y < c_ymin { c_ymin = y }
+                            if y > c_ymax { c_ymax = y }
+                            ys_c.push(y)
+                        }
                         let rts_c: Vec<f64> = []
                         for r in rep.roots { rts_c.push(r) }
                         let ca = rep.a
@@ -469,6 +516,11 @@ pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                         v.canvas("mc-plot", ui.Size { w: 446.0, h: 152.0 }, |mut c, _t| {
                             paint_calculus_canvas(mut c, xs_c, ys_c, rts_c, ca, cb, is_dark)
                         })
+                        v.row("mc-ax", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                            v.text("xa", "x: [${fmt_math2(rep.a)} .. ${fmt_math2(rep.b)}]", sub_st)
+                            v.space()
+                            v.text("ya", "y: [${fmt_math2(c_ymin)} .. ${fmt_math2(c_ymax)}]", sub_st)
+                        }
                         let r_str = if rep.roots.len() == 0u64 {
                             "Aralıkta gerçek kök yok"
                         } else {
@@ -497,7 +549,12 @@ pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                         }
                         v.button_box("mc-exp", "Kalkülüs Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportCalculusSheet)
                     } else {
-                        v.text_box("mc-err", "Geçersiz ifade. Desteklenenler: + - * / ^, sin, cos, tan, exp, ln, sqrt, abs, pi, e", .Fill, .Hug, sub_st)
+                        let err_txt = if !rep.error_msg.is_empty() {
+                            rep.error_msg.clone()
+                        } else {
+                            "Geçersiz ifade. Desteklenenler: + - * / ^, sin, cos, tan, exp, ln, log2, sqrt, abs, asin, acos, tanh, pi, e"
+                        }
+                        v.text_box("mc-err", err_txt, .Fill, .Hug, sub_st)
                     }
                 }
 
@@ -520,24 +577,38 @@ pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                         for x in rep.xs { xs_c.push(x) }
                         let ys_c: Vec<f64> = []
                         for y in rep.ys { ys_c.push(y) }
-                        let cf_c: Vec<f64> = []
-                        for cf in rep.coeffs { cf_c.push(cf) }
+                        let zc_c: Vec<f64> = []
+                        for zcf in rep.z_coeffs { zc_c.push(zcf) }
+                        let rx_mean = rep.x_mean
+                        let rx_scale = rep.x_scale
                         let rkind = rep.kind
                         v.canvas("mr-plot", ui.Size { w: 446.0, h: 152.0 }, |mut c, _t| {
-                            paint_regression_canvas(mut c, xs_c, ys_c, cf_c, rkind, is_dark)
+                            paint_regression_canvas(mut c, xs_c, ys_c, zc_c, rx_mean, rx_scale, rkind, is_dark)
                         })
                         v.col("mr-stat", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: box_st }) { mut v =>
                             v.text_box("eq", rep.equation.clone(), .Fill, .Hug, mono_l_st)
                             v.row("r1", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                                v.text("l", "Uygunluk (R² · Pearson r):", lbl_st)
-                                v.text_box("v", "R² = ${fmt_math4(rep.r2)} · r = ${fmt_math4(rep.pearson_r)}", .Fill, .Hug, ok_st)
+                                v.text("l", "Uygunluk (R² · Adj R²):", lbl_st)
+                                let fit_s = if rep.r2_valid {
+                                    "R² = ${fmt_math4(rep.r2)} · Adj = ${fmt_math4(rep.adj_r2)}"
+                                } else {
+                                    "R² = N/A (sabit Y)"
+                                }
+                                v.text_box("v", fit_s, .Fill, .Hug, ok_st)
                             }
                             v.row("r2", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                                v.text("l", "Hata (RMSE) · Gözlem:", sub_st)
-                                v.text_box("v", "RMSE = ${fmt_math2(rep.rmse)} · N = ${rep.n}", .Fill, .Hug, mono_st)
+                                v.text("l", "RMSE · DW · Gözlem:", sub_st)
+                                let lin_r = if rep.kind is .Linear { " · r=${fmt_math2(rep.pearson_r)}" } else { "" }
+                                v.text_box("v", "${fmt_math2(rep.rmse)} · DW=${fmt_math2(rep.durbin_watson)} · N=${rep.n}${lin_r}", .Fill, .Hug, mono_st)
+                            }
+                            if rep.excluded_count > 0u32 {
+                                v.text_box("ex", "Uyarı: Tanım dışı ${rep.excluded_count} gözlem (≤0) hariç tutuldu.", .Fill, .Hug, sub_st)
                             }
                         }
-                        v.button_box("mr-exp", "Regresyon Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportRegSheet)
+                        v.row("mr-acts", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                            v.button_box("mr-exp", "Regresyon Sayfası", .Fill, .Hug, cta_st, .ExportRegSheet)
+                            v.button_box("mr-ols", "Çoklu OLS Özeti", .Fill, .Hug, btn_st, .RunMultiOls)
+                        }
                     } else {
                         v.text_box("mr-empty", "Eğri uydurmak için en az 2 sayısal (X, Y) gözlemi olan sütunlar seçin.", .Fill, .Hug, sub_st)
                     }
@@ -550,9 +621,9 @@ pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                     }
                     if !s.math_is_ode {
                         let rep = s.math_fft
-                        v.row("mf-c", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        v.row("mf-c", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
                             v.button_box("mf-col", "Sinyal: ${rep.header}", .Fill, .Hug, btn_st, .CycleFftCol)
-                            v.text("mf-n", "N = ${rep.n_fft}", sub_st)
+                            tool_btn_w(mut v, "mf-hann", if s.math_fft_hann { "Hann: Açık" } else { "Hann: Kapalı" }, estimate_btn_w("Hann: Kapalı", 11.0, 7.0), if s.math_fft_hann { tab_on_st } else { btn_st }, .ToggleFftHann)
                         }
                         let is_dark = s.dark_theme
                         let m_copy: Vec<f64> = []
@@ -561,10 +632,16 @@ pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                         v.canvas("mf-plot", ui.Size { w: 446.0, h: 158.0 }, |mut c, _t| {
                             paint_fft_canvas(mut c, m_copy, pb, is_dark)
                         })
+                        let peak_hz = if rep.n_fft > 0u64 { rep.peak_bin.to_f64() * rep.fs / rep.n_fft.to_f64() } else { 0.0 }
+                        v.row("mf-ax", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                            v.text("a0", "Veri: ${rep.orig_len} → FFT: ${rep.n_fft} (sıfır dolgulu)", sub_st)
+                            v.space()
+                            v.text("a1", "fs = ${fmt_math2(rep.fs)} Hz", sub_st)
+                        }
                         v.col("mf-st", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: box_st }) { mut v =>
                             v.row("r1", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                                 v.text("l", "Baskın Frekans (k*):", lbl_st)
-                                v.text_box("v", "k = ${rep.peak_bin}  ·  |X(k*)| = ${fmt_math4(rep.peak_mag)}", .Fill, .Hug, ok_st)
+                                v.text_box("v", "k=${rep.peak_bin} (${fmt_math2(peak_hz)} Hz) · |X|=${fmt_math4(rep.peak_mag)}", .Fill, .Hug, ok_st)
                             }
                             v.row("r2", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                                 v.text("l", "DC Bileşeni (k = 0):", sub_st)
@@ -578,9 +655,38 @@ pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                     } else {
                         let rep = s.math_ode
                         v.row("mo-pre", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                            v.button_box("op0", "Lojistik Büyüme", .Fill, .Hug, if s.math_ode_preset == 0u8 { tab_on_st } else { btn_st }, .PickOdePreset { preset: 0u8 })
-                            v.button_box("op1", "Newton Soğuma", .Fill, .Hug, if s.math_ode_preset == 1u8 { tab_on_st } else { btn_st }, .PickOdePreset { preset: 1u8 })
-                            v.button_box("op2", "Üstel Büyüme", .Fill, .Hug, if s.math_ode_preset == 2u8 { tab_on_st } else { btn_st }, .PickOdePreset { preset: 2u8 })
+                            v.button_box("op0", "Lojistik", .Fill, .Hug, if s.math_ode_preset == 0u8 { tab_on_st } else { btn_st }, .PickOdePreset { preset: 0u8 })
+                            v.button_box("op1", "Soğuma", .Fill, .Hug, if s.math_ode_preset == 1u8 { tab_on_st } else { btn_st }, .PickOdePreset { preset: 1u8 })
+                            v.button_box("op2", "Üstel", .Fill, .Hug, if s.math_ode_preset == 2u8 { tab_on_st } else { btn_st }, .PickOdePreset { preset: 2u8 })
+                        }
+                        v.row("mo-in1", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                            v.text("ml", "dy/dt =", sub_st)
+                            v.text_field(
+                                "math-ode-rhs",
+                                "Ör: 0.6*y*(1-y/100)",
+                                s.math_ode_expr_field,
+                                ui.FieldSpec { w: .Fill, h: .Fixed(24.0), style: field_st },
+                                |move ch| .OdeExprChange { change: move ch },
+                            )
+                            tool_btn_w(mut v, "mo-go", "Çöz", estimate_btn_w("Çöz", 11.0, 8.0), cta_st, .RunCustomOde)
+                        }
+                        v.row("mo-in2", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                            v.text("ly0", "y(0) =", sub_st)
+                            v.text_field(
+                                "math-ode-y0",
+                                "5",
+                                s.math_ode_y0_field,
+                                ui.FieldSpec { w: .Fill, h: .Fixed(22.0), style: field_st },
+                                |move ch| .OdeY0Change { change: move ch },
+                            )
+                            v.text("lt1", "t₁ =", sub_st)
+                            v.text_field(
+                                "math-ode-t1",
+                                "10",
+                                s.math_ode_t1_field,
+                                ui.FieldSpec { w: .Fill, h: .Fixed(22.0), style: field_st },
+                                |move ch| .OdeT1Change { change: move ch },
+                            )
                         }
                         if rep.valid {
                             let is_dark = s.dark_theme
@@ -588,11 +694,10 @@ pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                             for t in rep.ts { ts_c.push(t) }
                             let ys_c: Vec<f64> = []
                             for y in rep.ys { ys_c.push(y) }
-                            v.canvas("mo-plot", ui.Size { w: 446.0, h: 158.0 }, |mut c, _t| {
+                            v.canvas("mo-plot", ui.Size { w: 446.0, h: 140.0 }, |mut c, _t| {
                                 paint_ode_canvas(mut c, ts_c, ys_c, is_dark)
                             })
                             v.col("mo-st", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: box_st }) { mut v =>
-                                v.text_box("eq", "dy/dt = ${rep.rhs_expr}", .Fill, .Hug, mono_l_st)
                                 v.row("r1", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                                     v.text("l", "Başlangıç y(${fmt_math2(rep.t0)}):", sub_st)
                                     v.text_box("v", fmt_math4(rep.y0), .Fill, .Hug, mono_st)
@@ -603,6 +708,8 @@ pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                                 }
                             }
                             v.button_box("mo-exp", "ODE (RK4) Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportOdeSheet)
+                        } else {
+                            v.text_box("mo-err", "Geçersiz ODE ifadesi veya taşma. Ör: -0.25*(y - 22) veya 0.35*y", .Fill, .Hug, sub_st)
                         }
                     }
                 }

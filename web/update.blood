@@ -1062,12 +1062,30 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 s.find_index = (s.find_index + 1u64) % n
                 jump_to_current_match(mut s)
             } else if s.math_open && s.math_tab is .Calculus && !s.formula_dirty {
+                if core.parse_f64_strict(s.math_calc_a_field.value.trim()) is .Some(av) { s.math_calc_a = av }
+                if core.parse_f64_strict(s.math_calc_b_field.value.trim()) is .Some(bv) { s.math_calc_b = bv }
                 s.math_calc = core.run_calculus(s.math_calc_field.value, s.math_calc_a, s.math_calc_b)
                 s.status_msg = if s.math_calc.valid {
                     "Kalkülüs tamamlandı · ∫ = ${core.format_number(std.f64.round(s.math_calc.integral * 1000.0) / 1000.0)}"
+                } else if !s.math_calc.error_msg.is_empty() {
+                    s.math_calc.error_msg.clone()
                 } else {
                     "Kalkülüs ifadesi ayrıştırılamadı"
                 }
+                cmds.focus(ui.Id.none())
+            } else if s.math_open && s.math_tab is .FftOde && s.math_is_ode && !s.formula_dirty {
+                let expr = s.math_ode_expr_field.value.trim()
+                let y0 = core.parse_f64_strict(s.math_ode_y0_field.value.trim()) ?? 1.0
+                let t1 = core.parse_f64_strict(s.math_ode_t1_field.value.trim()) ?? 10.0
+                s.math_ode = core.run_ode_rk4("Özel ODE", expr, 0.0, t1, y0, 80u32)
+                s.status_msg = if s.math_ode.valid {
+                    "ODE (RK4) çözüldü: y(${core.format_number(t1)}) = ${core.format_number(std.f64.round(s.math_ode.y_end * 10000.0) / 10000.0)}"
+                } else {
+                    "ODE ifadesi çözülemedi"
+                }
+                cmds.focus(ui.Id.none())
+            } else if s.ie_open && s.ie_tab is .Spc && !s.formula_dirty {
+                ie_refresh(mut s)
                 cmds.focus(ui.Id.none())
             } else {
                 if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
@@ -1989,17 +2007,23 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             }
         }
         .SetWhatIfTab { tab } => {
+            // Preserve live slider preview deltas across What-If tab switches!
+            let saved_deltas: Vec<i32> = []
+            for d in s.whatif_drivers { saved_deltas.push(d.delta_pct) }
             if tab is .Tornado {
                 whatif_revert_preview(mut s)
                 s.whatif_tornado = s.wb.run_tornado(s.whatif_sheet, s.whatif_target, s.whatif_shock.to_f64(), 6u64)
+                whatif_reapply_deltas(mut s, saved_deltas.view_of())
             } else if tab is .MonteCarlo {
-                whatif_revert_preview(mut s)
                 if s.whatif_mc.trials == 0u32 && s.whatif_drivers.len() > 0u64 {
+                    whatif_revert_preview(mut s)
                     s.whatif_mc = s.wb.run_monte_carlo(s.whatif_sheet, s.whatif_target, s.whatif_drivers.view_of(), s.whatif_mc_spread.to_f64(), 500u32)
+                    whatif_reapply_deltas(mut s, saved_deltas.view_of())
                 }
             } else if tab is .Matrix2D {
                 whatif_revert_preview(mut s)
                 whatif_refresh_matrix(mut s)
+                whatif_reapply_deltas(mut s, saved_deltas.view_of())
             }
             s.whatif_tab = tab
         }
@@ -2228,6 +2252,21 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 s.status_msg = "SPC Kontrol sayfası oluşturuldu"
             }
         }
+        .IeLslChange { change } => {
+            let _ = s.ie_lsl_field.apply_change(change)
+        }
+        .IeUslChange { change } => {
+            let _ = s.ie_usl_field.apply_change(change)
+        }
+        .ApplyIeSpec => {
+            ie_refresh(mut s)
+            s.status_msg = if s.ie_spc.has_spec {
+                "SPC spesifikasyon uygulandı · Cp=${core.format_number(std.f64.round(s.ie_spc.cp * 100.0) / 100.0)} · Cpk=${core.format_number(std.f64.round(s.ie_spc.cpk * 100.0) / 100.0)}"
+            } else {
+                "Geçerli sayısal LSL < USL girin"
+            }
+            cmds.focus(ui.Id.none())
+        }
         .RunIeLpPreset { preset } => {
             s.ie_lp_preset = preset
             s.ie_lp = core.solve_lp_simplex(core.make_ie_lp_preset(preset))
@@ -2306,6 +2345,12 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .CalcExprChange { change } => {
             let _ = s.math_calc_field.apply_change(change)
         }
+        .CalcAChange { change } => {
+            let _ = s.math_calc_a_field.apply_change(change)
+        }
+        .CalcBChange { change } => {
+            let _ = s.math_calc_b_field.apply_change(change)
+        }
         .PickCalcPreset { preset } => {
             s.math_calc_preset = preset
             if preset == 0u8 {
@@ -2321,6 +2366,8 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 s.math_calc_a = -3.0
                 s.math_calc_b = 3.0
             }
+            s.math_calc_a_field.set(core.format_number(s.math_calc_a))
+            s.math_calc_b_field.set(core.format_number(s.math_calc_b))
             s.math_calc = core.run_calculus(s.math_calc_field.value, s.math_calc_a, s.math_calc_b)
             s.status_msg = "Kalkülüs hesaplandı: f(x) = ${s.math_calc_field.value}"
         }
@@ -2329,12 +2376,17 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             if expr.is_empty() {
                 s.math_calc_field.set("x^2 - 4")
             }
+            if core.parse_f64_strict(s.math_calc_a_field.value.trim()) is .Some(av) { s.math_calc_a = av }
+            if core.parse_f64_strict(s.math_calc_b_field.value.trim()) is .Some(bv) { s.math_calc_b = bv }
             s.math_calc = core.run_calculus(s.math_calc_field.value, s.math_calc_a, s.math_calc_b)
             s.status_msg = if s.math_calc.valid {
                 "Kalkülüs tamamlandı · ∫ = ${core.format_number(std.f64.round(s.math_calc.integral * 1000.0) / 1000.0)}"
+            } else if !s.math_calc.error_msg.is_empty() {
+                s.math_calc.error_msg.clone()
             } else {
                 "Kalkülüs ifadesi ayrıştırılamadı"
             }
+            cmds.focus(ui.Id.none())
         }
         .ExportCalculusSheet => {
             if s.math_calc.valid {
@@ -2375,24 +2427,74 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 s.status_msg = "Regresyon sayfası oluşturuldu"
             }
         }
+        .RunMultiOls => {
+            let sh = s.wb.active_sheet
+            let (_mr, mc) = s.wb.sheet_bounds(sh)
+            let x_cols: Vec<u32> = []
+            let c: u32 = 0u32
+            while c < mc {
+                if c != s.math_reg_y && (s.wb.get_value(sh, core.CellCoord.new(1u32, c)) is .Number { .. }) {
+                    x_cols.push(c)
+                }
+                c += 1u32
+            }
+            let ols = s.wb.run_ols_multi(sh, x_cols.view_of(), s.math_reg_y)
+            if ols.valid {
+                let osh = s.wb.create_ols_sheet(ols)
+                s.wb.select_sheet(osh)
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                s.math_open = false
+                sync_formula_from_active(mut s)
+                s.status_msg = "Çoklu OLS tamamlandı · Adj R² = ${core.format_number(std.f64.round(ols.adj_r2 * 10000.0) / 10000.0)} · F = ${core.format_number(std.f64.round(ols.f_stat * 100.0) / 100.0)}"
+            } else {
+                s.status_msg = "Çoklu OLS için Y dışında yeterli sayısal bağımsız sütun ve gözlem (N > k + 1) gerekir"
+            }
+        }
         .SetFftOdeSub { is_ode } => {
             s.math_is_ode = is_ode
             if is_ode {
-                math_run_ode_preset(mut s, s.math_ode_preset)
+                if !s.math_ode.valid { math_run_ode_preset(mut s, s.math_ode_preset) }
             } else {
-                s.math_fft = s.wb.run_fft(s.wb.active_sheet, s.math_fft_col)
+                s.math_fft = s.wb.run_fft_opts(s.wb.active_sheet, s.math_fft_col, s.math_fft_hann, 32.0)
             }
         }
         .CycleFftCol => {
             let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
             let lim = if mc > 0u32 { mc } else { 1u32 }
             s.math_fft_col = (s.math_fft_col + 1u32) % lim
-            s.math_fft = s.wb.run_fft(s.wb.active_sheet, s.math_fft_col)
+            s.math_fft = s.wb.run_fft_opts(s.wb.active_sheet, s.math_fft_col, s.math_fft_hann, 32.0)
+        }
+        .ToggleFftHann => {
+            s.math_fft_hann = !s.math_fft_hann
+            s.math_fft = s.wb.run_fft_opts(s.wb.active_sheet, s.math_fft_col, s.math_fft_hann, 32.0)
+            s.status_msg = if s.math_fft_hann { "FFT Hann penceresi açıldı (spektral sızıntı azaltıldı)" } else { "FFT dikdörtgen pencere" }
         }
         .PickOdePreset { preset } => {
             s.math_ode_preset = preset
             math_run_ode_preset(mut s, preset)
             s.status_msg = "ODE (RK4) çözüldü: ${s.math_ode.title}"
+        }
+        .OdeExprChange { change } => {
+            let _ = s.math_ode_expr_field.apply_change(change)
+        }
+        .OdeY0Change { change } => {
+            let _ = s.math_ode_y0_field.apply_change(change)
+        }
+        .OdeT1Change { change } => {
+            let _ = s.math_ode_t1_field.apply_change(change)
+        }
+        .RunCustomOde => {
+            let expr = s.math_ode_expr_field.value.trim()
+            let y0 = core.parse_f64_strict(s.math_ode_y0_field.value.trim()) ?? 1.0
+            let t1 = core.parse_f64_strict(s.math_ode_t1_field.value.trim()) ?? 10.0
+            s.math_ode = core.run_ode_rk4("Özel ODE", expr, 0.0, t1, y0, 80u32)
+            s.status_msg = if s.math_ode.valid {
+                "ODE (RK4) çözüldü: y(${core.format_number(t1)}) = ${core.format_number(std.f64.round(s.math_ode.y_end * 10000.0) / 10000.0)}"
+            } else {
+                "ODE ifadesi çözülemedi (t, y değişkenleri ve t₁ > 0 kullanın)"
+            }
+            cmds.focus(ui.Id.none())
         }
         .ExportFftSheet => {
             if s.math_fft.mags.len() > 0u64 {
@@ -2506,6 +2608,21 @@ priv fn whatif_revert_preview(mut s: AppModel) {
     whatif_trim_undo_to_base(mut s)
 }
 
+priv fn whatif_reapply_deltas(mut s: AppModel, deltas: [i32]) {
+    let i: u64 = 0u64
+    while i < s.whatif_drivers.len() && i < deltas.len() {
+        let dp = deltas[i]
+        if dp != 0i32 {
+            s.whatif_drivers[i].delta_pct = dp
+            let drv = s.whatif_drivers[i]
+            let nv = drv.base_val * (1.0 + dp.to_f64() / 100.0)
+            s.wb.set_cell(drv.sheet_idx, drv.coord, core.format_number(nv))
+        }
+        i += 1u64
+    }
+    whatif_trim_undo_to_base(mut s)
+}
+
 priv fn whatif_init_for_active(mut s: AppModel) {
     let sh = s.wb.active_sheet
     let tgt = s.wb.pick_default_whatif_target(sh, s.active) ?? s.active
@@ -2573,7 +2690,9 @@ priv fn ie_refresh(mut s: AppModel) {
         }
     }
     s.ie_pareto = s.wb.run_pareto(sh, s.ie_label_col, s.ie_val_col)
-    s.ie_spc = s.wb.run_spc(sh, s.ie_val_col, .None, .None)
+    let lsl_opt = core.parse_f64_strict(s.ie_lsl_field.value.trim())
+    let usl_opt = core.parse_f64_strict(s.ie_usl_field.value.trim())
+    s.ie_spc = s.wb.run_spc(sh, s.ie_val_col, lsl_opt, usl_opt)
     if !s.ie_lp.optimal {
         s.ie_lp = core.solve_lp_simplex(core.make_ie_lp_preset(s.ie_lp_preset))
     }
@@ -2581,10 +2700,19 @@ priv fn ie_refresh(mut s: AppModel) {
 
 priv fn math_run_ode_preset(mut s: AppModel, preset: u8) {
     if preset == 0u8 {
+        s.math_ode_expr_field.set("0.6*y*(1 - y/100)")
+        s.math_ode_y0_field.set("5")
+        s.math_ode_t1_field.set("10")
         s.math_ode = core.run_ode_rk4("Lojistik Büyüme (K=100)", "0.6*y*(1 - y/100)", 0.0, 10.0, 5.0, 80u32)
     } else if preset == 1u8 {
+        s.math_ode_expr_field.set("-0.25*(y - 22)")
+        s.math_ode_y0_field.set("95")
+        s.math_ode_t1_field.set("12")
         s.math_ode = core.run_ode_rk4("Newton Soğuma (T_ort=22°C)", "-0.25*(y - 22)", 0.0, 12.0, 95.0, 80u32)
     } else {
+        s.math_ode_expr_field.set("0.35*y")
+        s.math_ode_y0_field.set("10")
+        s.math_ode_t1_field.set("5")
         s.math_ode = core.run_ode_rk4("Bileşik Üstel Büyüme", "0.35*y", 0.0, 5.0, 10.0, 80u32)
     }
 }
@@ -2624,11 +2752,13 @@ priv fn math_refresh(mut s: AppModel) {
         s.math_calc_a = -3.0
         s.math_calc_b = 3.0
     }
+    if s.math_calc_a_field.value.trim().is_empty() { s.math_calc_a_field.set(core.format_number(s.math_calc_a)) }
+    if s.math_calc_b_field.value.trim().is_empty() { s.math_calc_b_field.set(core.format_number(s.math_calc_b)) }
     if !s.math_calc.valid {
         s.math_calc = core.run_calculus(s.math_calc_field.value, s.math_calc_a, s.math_calc_b)
     }
     s.math_reg = s.wb.run_regression(sh, s.math_reg_x, s.math_reg_y, s.math_reg_kind)
-    s.math_fft = s.wb.run_fft(sh, s.math_fft_col)
+    s.math_fft = s.wb.run_fft_opts(sh, s.math_fft_col, s.math_fft_hann, 32.0)
     if !s.math_ode.valid {
         math_run_ode_preset(mut s, s.math_ode_preset)
     }

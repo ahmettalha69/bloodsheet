@@ -254,6 +254,9 @@ pub enum Msg {
     CycleIeValCol,
     ExportParetoSheet,
     ExportSpcSheet,
+    IeLslChange { change: ui.FieldChange },
+    IeUslChange { change: ui.FieldChange },
+    ApplyIeSpec,
     RunIeLpPreset { preset: u8 },
     ExportLpSheet,
     ToggleMathPanel,
@@ -262,6 +265,8 @@ pub enum Msg {
     RefreshMathMatrix,
     ExportMathMatrixSheet,
     CalcExprChange { change: ui.FieldChange },
+    CalcAChange { change: ui.FieldChange },
+    CalcBChange { change: ui.FieldChange },
     PickCalcPreset { preset: u8 },
     RunCalculus,
     ExportCalculusSheet,
@@ -269,9 +274,15 @@ pub enum Msg {
     CycleRegYCol,
     SetRegKind { kind: core.RegModelKind },
     ExportRegSheet,
+    RunMultiOls,
     SetFftOdeSub { is_ode: bool },
     CycleFftCol,
+    ToggleFftHann,
     PickOdePreset { preset: u8 },
+    OdeExprChange { change: ui.FieldChange },
+    OdeY0Change { change: ui.FieldChange },
+    OdeT1Change { change: ui.FieldChange },
+    RunCustomOde,
     ExportFftSheet,
     ExportOdeSheet,
     InsertMathFormula { tpl: str },
@@ -360,12 +371,16 @@ pub struct AppModel {
     pub ie_val_col: u32 = 4u32
     pub ie_pareto: core.ParetoReport = core.ParetoReport {}
     pub ie_spc: core.SpcReport = core.SpcReport {}
+    pub ie_lsl_field: ui.TextField = ui.TextField {}
+    pub ie_usl_field: ui.TextField = ui.TextField {}
     pub ie_lp_preset: u8 = 0u8
     pub ie_lp: core.LpSolution = core.LpSolution {}
     pub math_open: bool = false
     pub math_tab: MathTab = .Matrix
     pub math_matrix: core.MatrixReport = core.MatrixReport {}
     pub math_calc_field: ui.TextField = ui.TextField {}
+    pub math_calc_a_field: ui.TextField = ui.TextField {}
+    pub math_calc_b_field: ui.TextField = ui.TextField {}
     pub math_calc_a: f64 = -3.0
     pub math_calc_b: f64 = 3.0
     pub math_calc_preset: u8 = 0u8
@@ -376,8 +391,12 @@ pub struct AppModel {
     pub math_reg: core.RegressionReport = core.RegressionReport {}
     pub math_is_ode: bool = false
     pub math_fft_col: u32 = 4u32
+    pub math_fft_hann: bool = false
     pub math_fft: core.FftReport = core.FftReport {}
     pub math_ode_preset: u8 = 0u8
+    pub math_ode_expr_field: ui.TextField = ui.TextField {}
+    pub math_ode_y0_field: ui.TextField = ui.TextField {}
+    pub math_ode_t1_field: ui.TextField = ui.TextField {}
     pub math_ode: core.OdeReport = core.OdeReport {}
     pub trace_active: bool = false
     pub snapshot: Option<core.SheetSnapshot> = .None

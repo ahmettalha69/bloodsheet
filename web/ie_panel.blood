@@ -101,6 +101,10 @@ priv fn paint_spc_canvas(mut c: ui.canvas.Ctx, rep: core.SpcReport, dark: bool) 
     }
     let y_lo = rep.lcl
     let y_hi = rep.ucl
+    if rep.has_spec {
+        if rep.lsl < y_lo { y_lo = rep.lsl }
+        if rep.usl > y_hi { y_hi = rep.usl }
+    }
     for p in rep.points {
         if p.value < y_lo { y_lo = p.value }
         if p.value > y_hi { y_hi = p.value }
@@ -115,6 +119,7 @@ priv fn paint_spc_canvas(mut c: ui.canvas.Ctx, rep: core.SpcReport, dark: bool) 
     let lcl_y = y_bot - plot_h * ((rep.lcl - lo) / span).to_f32()
 
     let lim_st = ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.from_rgb(0xe11d48u32, 0.78), caps: 0u32 }
+    let spec_st = ui.canvas.StrokeStyle { width: 1.3, ink: ui.Color.from_rgb(0xf59e0bu32, 0.85), caps: 0u32 }
     let cl_st = ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.from_rgb(0x10b981u32, 0.85), caps: 0u32 }
     let bg_grid = if dark { ui.Color.from_rgb(0x283244u32, 0.5) } else { ui.Color.from_rgb(0xcbd5e1u32, 0.7) }
     let bg_st = ui.canvas.StrokeStyle { width: 1.0, ink: bg_grid, caps: 0u32 }
@@ -123,6 +128,12 @@ priv fn paint_spc_canvas(mut c: ui.canvas.Ctx, rep: core.SpcReport, dark: bool) 
     c.line(ui.canvas.Pt.new(pad_l, ucl_y), ui.canvas.Pt.new(pad_l + plot_w, ucl_y), lim_st)
     c.line(ui.canvas.Pt.new(pad_l, cl_y), ui.canvas.Pt.new(pad_l + plot_w, cl_y), cl_st)
     c.line(ui.canvas.Pt.new(pad_l, lcl_y), ui.canvas.Pt.new(pad_l + plot_w, lcl_y), lim_st)
+    if rep.has_spec {
+        let usl_y = y_bot - plot_h * ((rep.usl - lo) / span).to_f32()
+        let lsl_y = y_bot - plot_h * ((rep.lsl - lo) / span).to_f32()
+        c.line(ui.canvas.Pt.new(pad_l, usl_y), ui.canvas.Pt.new(pad_l + plot_w, usl_y), spec_st)
+        c.line(ui.canvas.Pt.new(pad_l, lsl_y), ui.canvas.Pt.new(pad_l + plot_w, lsl_y), spec_st)
+    }
 
     let line_st = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.from_rgb(0x3b82f6u32, 0.95), caps: 1u32 }
     let ok_dot = ui.canvas.StrokeStyle { width: 6.5, ink: ui.Color.from_rgb(0x60a5fau32, 1.0), caps: 1u32 }
@@ -170,6 +181,15 @@ pub fn draw_ie_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
     let ok_st = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x10b981u32, 1.0)), font: ui.Font.sized(11.5, ui.FACE_BOLD) })
     let err_st = v.style(ui.Style { color: .Some(pal.err_text), font: ui.Font.sized(11.5, ui.FACE_BOLD) })
     let box_st = v.style(ui.Style { bg: .Some(pal.bg), border_w: 1.0, border: .Some(pal.border), radius: 8.0, pad: ui.Insets.xy(10.0, 7.0) })
+    let field_st = v.style(ui.Style {
+        bg: .Some(pal.bg),
+        border_w: 1.0,
+        border: .Some(pal.border),
+        color: .Some(pal.text),
+        font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO),
+        pad: ui.Insets.xy(6.0, 3.0),
+        radius: 5.0,
+    })
     let btn_st = v.style(ui.Style {
         bg: .Some(pal.btn_bg),
         hover_bg: .Some(pal.btn_hover),
@@ -269,6 +289,25 @@ pub fn draw_ie_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                         v.button_box("is-vc", "Ölçüm Sütunu: ${spc.header}", .Fill, .Hug, btn_st, .CycleIeValCol)
                         v.text("is-n", "N = ${spc.n}", sub_st)
                     }
+                    v.row("is-spec", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                        v.text("ll", "LSL:", sub_st)
+                        v.text_field(
+                            "ie-lsl-in",
+                            "Alt limit",
+                            s.ie_lsl_field,
+                            ui.FieldSpec { w: .Fill, h: .Fixed(24.0), style: field_st },
+                            |move ch| .IeLslChange { change: move ch },
+                        )
+                        v.text("ul", "USL:", sub_st)
+                        v.text_field(
+                            "ie-usl-in",
+                            "Üst limit",
+                            s.ie_usl_field,
+                            ui.FieldSpec { w: .Fill, h: .Fixed(24.0), style: field_st },
+                            |move ch| .IeUslChange { change: move ch },
+                        )
+                        tool_btn_w(mut v, "is-go", "Uygula", estimate_btn_w("Uygula", 11.0, 7.0), btn_st, .ApplyIeSpec)
+                    }
                     if spc.n >= 2u32 {
                         let is_dark = s.dark_theme
                         let pts_copy: Vec<core.SpcPoint> = []
@@ -308,7 +347,12 @@ pub fn draw_ie_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                             }
                             v.row("r3", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                                 v.text("l", "Süreç Yeterliliği (Cp / Cpk):", sub_st)
-                                v.text_box("v", "Cp=${core.format_number(std.f64.round(spc.cp * 100.0) / 100.0)} · Cpk=${core.format_number(std.f64.round(spc.cpk * 100.0) / 100.0)}", .Fill, .Hug, val_r_st)
+                                let cap_s = if spc.has_spec {
+                                    "Cp=${core.format_number(std.f64.round(spc.cp * 100.0) / 100.0)} · Cpk=${core.format_number(std.f64.round(spc.cpk * 100.0) / 100.0)}"
+                                } else {
+                                    "LSL & USL girin"
+                                }
+                                v.text_box("v", cap_s, .Fill, .Hug, val_r_st)
                             }
                         }
                         v.button_box("is-exp", "SPC Kontrol Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportSpcSheet)

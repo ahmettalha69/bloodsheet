@@ -139,6 +139,17 @@ pub fn normalize_fn_name(name: str) -> str {
     if name == "BINOMDIST" { return "BINOM.DIST" }
     if name == "POISSON" { return "POISSON.DIST" }
     if name == "CHIDIST" { return "CHISQ.DIST.RT" }
+    if name == "CHIINV" { return "CHISQ.INV.RT" }
+    if name == "TTEST" || name == "T.TESTİ" { return "T.TEST" }
+    if name == "FDIST" { return "F.DIST.RT" }
+    if name == "FINV" { return "F.INV.RT" }
+    if name == "CONFIDENCE" || name == "GÜVENİLİRLİK.NORM" || name == "GUVENILIRLIK.NORM" { return "CONFIDENCE.NORM" }
+    if name == "GÜVENİLİRLİK.T" || name == "GUVENILIRLIK.T" { return "CONFIDENCE.T" }
+    if name == "ÇARPIKLIK" || name == "CARPIKLIK" { return "SKEW" }
+    if name == "BASIKLIK" { return "KURT" }
+    if name == "COVAR" || name == "KOVARYANS.P" { return "COVARIANCE.P" }
+    if name == "KOVARYANS.S" { return "COVARIANCE.S" }
+    if name == "STHYX" { return "STEYX" }
     if name == "KARMAŞIK" || name == "KARMASIK" { return "COMPLEX" }
 
     name.clone()
@@ -1691,7 +1702,9 @@ pub fn eval_call_ext(
         return .Error { e: .Num }
     }
 
-    if fn_name == "CORREL" || fn_name == "SLOPE" || fn_name == "INTERCEPT" || fn_name == "RSQ" || fn_name == "FORECAST" {
+    if fn_name == "CORREL" || fn_name == "SLOPE" || fn_name == "INTERCEPT" || fn_name == "RSQ" || fn_name == "FORECAST"
+        || fn_name == "COVARIANCE.S" || fn_name == "COVARIANCE.P" || fn_name == "STEYX"
+    {
         let is_forecast = fn_name == "FORECAST"
         if is_forecast && args.len() != 3u64 { return .Error { e: .Value } }
         if !is_forecast && args.len() != 2u64 { return .Error { e: .Value } }
@@ -1709,10 +1722,7 @@ pub fn eval_call_ext(
         if va.len() != vb.len() {
             return .Error { e: .Na }
         }
-        if va.len() < 2u64 {
-            return .Error { e: .DivZero }
-        }
-        // For SLOPE / INTERCEPT / RSQ / FORECAST, arg_a = known_y's and arg_b = known_x's; for CORREL, symmetric.
+        // For SLOPE / INTERCEPT / RSQ / FORECAST / STEYX, arg_a = known_y's and arg_b = known_x's; for CORREL / COVARIANCE, symmetric.
         let xs: Vec<f64> = []
         let ys: Vec<f64> = []
         let pi: u64 = 0u64
@@ -1728,7 +1738,13 @@ pub fn eval_call_ext(
             pi += 1u64
         }
         let n = xs.len()
-        if n < 2u64 { return .Error { e: .DivZero } }
+        if fn_name == "COVARIANCE.P" {
+            if n < 1u64 { return .Error { e: .DivZero } }
+        } else if fn_name == "STEYX" {
+            if n < 3u64 { return .Error { e: .DivZero } }
+        } else if n < 2u64 {
+            return .Error { e: .DivZero }
+        }
         let sum_x: f64 = 0.0
         let sum_y: f64 = 0.0
         let k: u64 = 0u64
@@ -1747,6 +1763,8 @@ pub fn eval_call_ext(
             sxy += dx * dy
             k += 1u64
         }
+        if fn_name == "COVARIANCE.P" { return .Number { v: sxy / n.to_f64() } }
+        if fn_name == "COVARIANCE.S" { return .Number { v: sxy / (n - 1u64).to_f64() } }
         if fn_name == "CORREL" || fn_name == "RSQ" {
             if sxx <= 1e-18 || syy <= 1e-18 { return .Error { e: .DivZero } }
             let r = sxy / std.f64.sqrt(sxx * syy)
@@ -1755,6 +1773,16 @@ pub fn eval_call_ext(
         if sxx <= 1e-18 { return .Error { e: .DivZero } }
         let slope = sxy / sxx
         let intercept = my - slope * mx
+        if fn_name == "STEYX" {
+            let ss_res: f64 = 0.0
+            let j: u64 = 0u64
+            while j < n {
+                let err = ys[j] - (intercept + slope * xs[j])
+                ss_res += err * err
+                j += 1u64
+            }
+            return .Number { v: std.f64.sqrt(ss_res / (n - 2u64).to_f64()) }
+        }
         if fn_name == "SLOPE" { return .Number { v: slope } }
         if fn_name == "INTERCEPT" { return .Number { v: intercept } }
         return .Number { v: intercept + slope * x_target }
@@ -1892,6 +1920,95 @@ pub fn eval_call_ext(
         let is_cum = match cum_v { .Bool { b } => b, .Number { v } => v != 0.0, .Error { e } => return .Error { e }, _ => return .Error { e: .Value } }
         if !is_cum && x == 0.0 && df < 2.0 { return .Error { e: .Num } }
         return .Number { v: if is_cum { chisq_dist_cdf(x, df) } else { chisq_dist_pdf(x, df) } }
+    }
+
+    if fn_name == "CHISQ.INV.RT" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let p = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let df = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        if chisq_inv_rt(p, df) is .Some(v) { return .Number { v } }
+        return .Error { e: .Num }
+    }
+
+    if fn_name == "F.DIST" || fn_name == "F.DIST.RT" {
+        let is_rt = fn_name == "F.DIST.RT"
+        if is_rt && args.len() != 3u64 { return .Error { e: .Value } }
+        if !is_rt && args.len() != 4u64 { return .Error { e: .Value } }
+        let x = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let d1 = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let d2 = try { eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        if x < 0.0 || d1 < 1.0 || d2 < 1.0 { return .Error { e: .Num } }
+        if is_rt { return .Number { v: f_dist_rt(x, d1, d2) } }
+        let cum_v = eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32)
+        let is_cum = match cum_v { .Bool { b } => b, .Number { v } => v != 0.0, .Error { e } => return .Error { e }, _ => return .Error { e: .Value } }
+        if !is_cum && x == 0.0 && d1 < 2.0 { return .Error { e: .Num } }
+        return .Number { v: if is_cum { f_dist_cdf(x, d1, d2) } else { f_dist_pdf(x, d1, d2) } }
+    }
+
+    if fn_name == "F.INV.RT" {
+        if args.len() != 3u64 { return .Error { e: .Value } }
+        let p = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let d1 = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let d2 = try { eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        if f_inv_rt(p, d1, d2) is .Some(v) { return .Number { v } }
+        return .Error { e: .Num }
+    }
+
+    if fn_name == "T.TEST" {
+        if args.len() != 4u64 { return .Error { e: .Value } }
+        let a1: Vec<u32> = [args[0u64]]
+        let a2: Vec<u32> = [args[1u64]]
+        let xs = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, a1.view_of(), depth)? } catch { e => return .Error { e } }
+        let ys = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, a2.view_of(), depth)? } catch { e => return .Error { e } }
+        let tails_f = try { eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let type_f = try { eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let tails = std.f64.trunc(tails_f).to_u32()
+        let ttype = std.f64.trunc(type_f).to_u32()
+        if ttype == 1u32 && xs.len() != ys.len() { return .Error { e: .Na } }
+        if compute_t_test(xs.view_of(), ys.view_of(), tails, ttype) is .Some(p) { return .Number { v: p } }
+        return .Error { e: .DivZero }
+    }
+
+    if fn_name == "CONFIDENCE.NORM" || fn_name == "CONFIDENCE.T" {
+        if args.len() != 3u64 { return .Error { e: .Value } }
+        let alpha = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let sd = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let sz_f = try { eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let sz = std.f64.trunc(sz_f)
+        if alpha <= 0.0 || alpha >= 1.0 || sd <= 0.0 || sz < 1.0 { return .Error { e: .Num } }
+        if fn_name == "CONFIDENCE.NORM" {
+            let .Some(z) = norm_inv(1.0 - 0.5 * alpha, 0.0, 1.0) else { return .Error { e: .Num } }
+            return .Number { v: z * sd / std.f64.sqrt(sz) }
+        }
+        if sz < 2.0 { return .Error { e: .DivZero } }
+        let .Some(tc) = t_inv_2t(alpha, sz - 1.0) else { return .Error { e: .Num } }
+        return .Number { v: tc * sd / std.f64.sqrt(sz) }
+    }
+
+    if fn_name == "SKEW" || fn_name == "KURT" {
+        if args.len() == 0u64 { return .Error { e: .Value } }
+        let nums = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, args, depth)? } catch { e => return .Error { e } }
+        let n = nums.len()
+        if fn_name == "SKEW" && n < 3u64 { return .Error { e: .DivZero } }
+        if fn_name == "KURT" && n < 4u64 { return .Error { e: .DivZero } }
+        let nf = n.to_f64()
+        let sum: f64 = 0.0
+        for x in nums { sum += x }
+        let mean = sum / nf
+        let s2: f64 = 0.0
+        for x in nums { let d = x - mean; s2 += d * d }
+        let sd = std.f64.sqrt(s2 / (nf - 1.0))
+        if sd <= 1e-18 { return .Error { e: .DivZero } }
+        if fn_name == "SKEW" {
+            let m3: f64 = 0.0
+            for x in nums { let z = (x - mean) / sd; m3 += z * z * z }
+            return .Number { v: (nf / ((nf - 1.0) * (nf - 2.0))) * m3 }
+        }
+        let m4: f64 = 0.0
+        for x in nums { let z = (x - mean) / sd; m4 += z * z * z * z }
+        let c1 = (nf * (nf + 1.0)) / ((nf - 1.0) * (nf - 2.0) * (nf - 3.0))
+        let c2 = (3.0 * (nf - 1.0) * (nf - 1.0)) / ((nf - 2.0) * (nf - 3.0))
+        return .Number { v: c1 * m4 - c2 }
     }
 
     if fn_name == "XNPV" {
@@ -2214,6 +2331,18 @@ priv fn func_catalog() -> Vec<FuncHint> {
         FuncHint { name: "POISSON.DIST", sig: "POISSON.DIST(k, ort, birikimli)", desc: "Poisson dağılımı" },
         FuncHint { name: "CHISQ.DIST", sig: "CHISQ.DIST(x, df, birikimli)", desc: "Ki-Kare (χ²) dağılımı" },
         FuncHint { name: "CHISQ.DIST.RT", sig: "CHISQ.DIST.RT(x, df)", desc: "Sağ kuyruk Ki-Kare p-değeri" },
+        FuncHint { name: "CHISQ.INV.RT", sig: "CHISQ.INV.RT(p, df)", desc: "Sağ kuyruk kritik Ki-Kare değeri" },
+        FuncHint { name: "F.DIST", sig: "F.DIST(x, df1, df2, birikimli)", desc: "F dağılımı (PDF / CDF)" },
+        FuncHint { name: "F.DIST.RT", sig: "F.DIST.RT(x, df1, df2)", desc: "Sağ kuyruk F testi p-değeri" },
+        FuncHint { name: "F.INV.RT", sig: "F.INV.RT(p, df1, df2)", desc: "Sağ kuyruk kritik F değeri" },
+        FuncHint { name: "T.TEST", sig: "T.TEST(dizi1, dizi2, kuyruk, tür)", desc: "İki örneklem / Welch t-testi p-değeri" },
+        FuncHint { name: "CONFIDENCE.NORM", sig: "CONFIDENCE.NORM(alfa, ss, n)", desc: "Normal güven aralığı yarı genişliği" },
+        FuncHint { name: "CONFIDENCE.T", sig: "CONFIDENCE.T(alfa, ss, n)", desc: "Student-t güven aralığı yarı genişliği" },
+        FuncHint { name: "SKEW", sig: "SKEW(aralık, ...)", desc: "Örneklem çarpıklık katsayısı" },
+        FuncHint { name: "KURT", sig: "KURT(aralık, ...)", desc: "Örneklem basıklık (excess kurtosis)" },
+        FuncHint { name: "COVARIANCE.S", sig: "COVARIANCE.S(dizi1, dizi2)", desc: "Örneklem kovaryansı" },
+        FuncHint { name: "COVARIANCE.P", sig: "COVARIANCE.P(dizi1, dizi2)", desc: "Kitle kovaryansı" },
+        FuncHint { name: "STEYX", sig: "STEYX(bilinen_y, bilinen_x)", desc: "Doğrusal regresyon standart hatası" },
         FuncHint { name: "XNPV", sig: "XNPV(oran, nakitler, tarihler)", desc: "Düzensiz tarihli Net Bugünkü Değer" },
         FuncHint { name: "XIRR", sig: "XIRR(nakitler, tarihler, [tahmin])", desc: "Düzensiz tarihli İç Verim Oranı" },
         FuncHint { name: "COMPLEX", sig: "COMPLEX(gerçel, sanal)", desc: "Karmaşık sayı oluştur (a+bi)" },

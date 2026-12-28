@@ -259,6 +259,133 @@ pub fn poisson_cdf(k: u64, lam: f64) -> f64 {
     reg_inc_gamma_q(k.to_f64() + 1.0, lam)
 }
 
+pub fn f_dist_pdf(x: f64, d1: f64, d2: f64) -> f64 {
+    if x < 0.0 || d1 < 1.0 || d2 < 1.0 { return 0.0 }
+    if x == 0.0 {
+        if d1 > 2.0 { return 0.0 }
+        if std.f64.abs(d1 - 2.0) < 1e-12 { return 1.0 }
+        return 0.0
+    }
+    let a = 0.5 * d1
+    let b = 0.5 * d2
+    let log_num = math_ln_gamma(a + b) - math_ln_gamma(a) - math_ln_gamma(b)
+        + a * std.f64.ln(d1) + b * std.f64.ln(d2)
+        + (a - 1.0) * std.f64.ln(x)
+    let log_den = (a + b) * std.f64.ln(d1 * x + d2)
+    std.f64.exp(log_num - log_den)
+}
+
+pub fn f_dist_cdf(x: f64, d1: f64, d2: f64) -> f64 {
+    if x <= 0.0 || d1 < 1.0 || d2 < 1.0 { return 0.0 }
+    let z = (d1 * x) / (d1 * x + d2)
+    reg_inc_beta(0.5 * d1, 0.5 * d2, z)
+}
+
+/// Direct right-tail F distribution `P(F >= x)` via `I_{d2 / (d1*x + d2)}(d2/2, d1/2)` — zero `1-p` cancellation.
+pub fn f_dist_rt(x: f64, d1: f64, d2: f64) -> f64 {
+    if d1 < 1.0 || d2 < 1.0 { return 0.0 }
+    if x <= 0.0 { return 1.0 }
+    let z = d2 / (d1 * x + d2)
+    reg_inc_beta(0.5 * d2, 0.5 * d1, z)
+}
+
+/// Inverse right-tail F distribution: finds `x >= 0` with `P(F >= x) == p`.
+pub fn f_inv_rt(p: f64, d1: f64, d2: f64) -> Option<f64> {
+    if p <= 0.0 || p > 1.0 || d1 < 1.0 || d2 < 1.0 || !std.f64.is_finite(p) { return .None }
+    if std.f64.abs(p - 1.0) < 1e-12 { return .Some(0.0) }
+    let lo: f64 = 0.0
+    let hi: f64 = 1.0
+    while f_dist_rt(hi, d1, d2) > p && hi < 1e15 { hi *= 2.0 }
+    let it: u32 = 0u32
+    while it < 110u32 {
+        let mid = 0.5 * (lo + hi)
+        if f_dist_rt(mid, d1, d2) > p { lo = mid } else { hi = mid }
+        if hi - lo < 1e-11 * (1.0 + mid) { break }
+        it += 1u32
+    }
+    .Some(0.5 * (lo + hi))
+}
+
+/// Inverse right-tail Chi-Square distribution: finds `x >= 0` with `P(ChiSq >= x) == p`.
+pub fn chisq_inv_rt(p: f64, df: f64) -> Option<f64> {
+    if p <= 0.0 || p > 1.0 || df < 1.0 || !std.f64.is_finite(p) { return .None }
+    if std.f64.abs(p - 1.0) < 1e-12 { return .Some(0.0) }
+    let lo: f64 = 0.0
+    let hi: f64 = if df > 1.0 { df } else { 1.0 }
+    while chisq_dist_rt(hi, df) > p && hi < 1e15 { hi *= 2.0 }
+    let it: u32 = 0u32
+    while it < 110u32 {
+        let mid = 0.5 * (lo + hi)
+        if chisq_dist_rt(mid, df) > p { lo = mid } else { hi = mid }
+        if hi - lo < 1e-11 * (1.0 + mid) { break }
+        it += 1u32
+    }
+    .Some(0.5 * (lo + hi))
+}
+
+/// Excel `T.TEST(array1, array2, tails, type)`:
+/// `type == 1`: Paired, `type == 2`: Two-sample equal variance (pooled), `type == 3`: Two-sample unequal variance (Welch).
+pub fn compute_t_test(xs: [f64], ys: [f64], tails: u32, test_type: u32) -> Option<f64> {
+    if (tails != 1u32 && tails != 2u32) || (test_type < 1u32 || test_type > 3u32) { return .None }
+    let t_abs: f64 = 0.0
+    let df: f64 = 0.0
+    if test_type == 1u32 {
+        let n = xs.len()
+        if n != ys.len() || n < 2u64 { return .None }
+        let s: f64 = 0.0
+        let i: u64 = 0u64
+        while i < n { s += xs[i] - ys[i]; i += 1u64 }
+        let md = s / n.to_f64()
+        let ss: f64 = 0.0
+        i = 0u64
+        while i < n {
+            let d = (xs[i] - ys[i]) - md
+            ss += d * d
+            i += 1u64
+        }
+        let sd = std.f64.sqrt(ss / (n - 1u64).to_f64())
+        let se = sd / std.f64.sqrt(n.to_f64())
+        if se <= 1e-18 { return .None }
+        t_abs = std.f64.abs(md) / se
+        df = (n - 1u64).to_f64()
+    } else {
+        let n1 = xs.len()
+        let n2 = ys.len()
+        if n1 < 2u64 || n2 < 2u64 { return .None }
+        let s1: f64 = 0.0
+        let s2: f64 = 0.0
+        for x in xs { s1 += x }
+        for y in ys { s2 += y }
+        let m1 = s1 / n1.to_f64()
+        let m2 = s2 / n2.to_f64()
+        let ss1: f64 = 0.0
+        let ss2: f64 = 0.0
+        for x in xs { let d = x - m1; ss1 += d * d }
+        for y in ys { let d = y - m2; ss2 += d * d }
+        let v1 = ss1 / (n1 - 1u64).to_f64()
+        let v2 = ss2 / (n2 - 1u64).to_f64()
+        if test_type == 2u32 {
+            df = (n1 + n2 - 2u64).to_f64()
+            let sp2 = (ss1 + ss2) / df
+            let se = std.f64.sqrt(sp2 * (1.0 / n1.to_f64() + 1.0 / n2.to_f64()))
+            if se <= 1e-18 { return .None }
+            t_abs = std.f64.abs(m1 - m2) / se
+        } else {
+            let e1 = v1 / n1.to_f64()
+            let e2 = v2 / n2.to_f64()
+            let se = std.f64.sqrt(e1 + e2)
+            if se <= 1e-18 { return .None }
+            t_abs = std.f64.abs(m1 - m2) / se
+            let num = (e1 + e2) * (e1 + e2)
+            let den = (e1 * e1) / (n1 - 1u64).to_f64() + (e2 * e2) / (n2 - 1u64).to_f64()
+            if den <= 1e-30 { return .None }
+            df = num / den
+        }
+    }
+    let .Some(p2) = t_dist_2t(t_abs, df) else { return .None }
+    .Some(if tails == 1u32 { 0.5 * p2 } else { p2 })
+}
+
 // --- 2. Irregular Cash-Flow Finance (XNPV & XIRR) ---
 
 pub fn compute_xnpv(rate: f64, cfs: [f64], dates: [f64]) -> Option<f64> {
