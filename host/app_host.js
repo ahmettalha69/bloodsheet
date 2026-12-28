@@ -1153,6 +1153,15 @@ function semantics(access, accessOverlay, send, commit, getPointerMode = null) {
   return sync
 }
 
+// 32-bit FNV-1a over a byte sequence for local autosave integrity checks.
+function fnv1a32(u8) {
+  let h = 0x811c9dc5
+  for (let i = 0; i < u8.length; i++) {
+    h = Math.imul(h ^ u8[i], 0x01000193) >>> 0
+  }
+  return h >>> 0
+}
+
 function showError(message) {
   const errEl = document.getElementById('error')
   if (!errEl) return
@@ -1261,6 +1270,8 @@ export async function start(opts = {}) {
     releasePointer()
     observer?.disconnect()
     clearSchedule()
+    if (autosaveRetryTimer) { clearTimeout(autosaveRetryTimer); autosaveRetryTimer = 0 }
+    if (saveStatusTimer) { clearTimeout(saveStatusTimer); saveStatusTimer = 0 }
     sync?.destroy()
     while (cleanups.length) cleanups.pop()()
     destroyRenderer()
@@ -1765,9 +1776,25 @@ export async function start(opts = {}) {
   const STORE_NAME = 'workbooks'
   const BOOKS_STORE = 'saved_books'
   const SAVE_KEY = 'autosave_xlsx'
+  const SLOT_A = 'autosave_slot_a'
+  const SLOT_B = 'autosave_slot_b'
+  const META_KEY = 'autosave_meta'
+  const AUTOSAVE_DEBOUNCE_MS = 1200
+  const AUTOSAVE_RETRY_MS = 5000
+  const AUTOSAVE_MAX_RETRIES = 3
+  const SAVE_STATUS_HIDE_MS = 6000
   let lastSavedRev = -1
+  let pendingSaveRev = -1
   let autosaveTimer = 0
+  let autosaveRetryTimer = 0
+  let autosaveRetryCount = 0
+  let autosaveInFlight = false
+  let autosaveQueued = false
+  let autosaveActiveWrites = 0
+  let autosaveWriteChain = Promise.resolve()
   let autosaveReady = false
+  let lastSlot = null
+  let saveStatusTimer = 0
 
   function openLocalDb() {
     if (typeof indexedDB === 'undefined') return Promise.resolve(null)
@@ -1785,6 +1812,79 @@ export async function start(opts = {}) {
         resolve(null)
       }
     })
+  }
+
+  function showSaveStatus(message, kind = 'info', autoHide = true) {
+    const pill = el('save-status')
+    if (!pill) return
+    if (saveStatusTimer) { clearTimeout(saveStatusTimer); saveStatusTimer = 0 }
+    const textEl = pill.querySelector('.save-status-text')
+    const closeBtn = pill.querySelector('.save-status-close')
+    if (textEl) textEl.textContent = message
+    if (closeBtn) closeBtn.hidden = false
+    pill.dataset.kind = kind
+    pill.hidden = false
+    if (autoHide) {
+      saveStatusTimer = setTimeout(() => { saveStatusTimer = 0; pill.hidden = true }, SAVE_STATUS_HIDE_MS)
+    }
+  }
+
+  function hideSaveStatus() {
+    if (saveStatusTimer) { clearTimeout(saveStatusTimer); saveStatusTimer = 0 }
+    const pill = el('save-status')
+    if (pill) pill.hidden = true
+  }
+
+  function setBooksStatus(message, kind = 'info') {
+    const status = el('books-status')
+    if (!status) return
+    status.textContent = message
+    status.dataset.kind = kind
+    status.hidden = !message
+  }
+
+  function runWriteTransaction(db, storeName, work) {
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const finish = (ok, err) => {
+        if (settled) return
+        settled = true
+        if (ok) resolve()
+        else reject(err || Error('Yerel kayıt tamamlanamadı'))
+      }
+      try {
+        const tx = db.transaction(storeName, 'readwrite')
+        work(tx.objectStore(storeName))
+        tx.oncomplete = () => finish(true)
+        tx.onerror = () => finish(false, tx.error)
+        tx.onabort = () => finish(false, tx.error)
+      } catch (err) {
+        finish(false, err)
+      }
+    })
+  }
+
+  async function writeAutosaveSlot(bytes, rev) {
+    const slot = lastSlot === SLOT_A ? SLOT_B : SLOT_A
+    const db = await openLocalDb()
+    if (!db) throw Error('IndexedDB kullanılamıyor')
+    try {
+      const savedAt = Date.now()
+      await runWriteTransaction(db, STORE_NAME, store => {
+        store.put({
+          version: 1,
+          rev,
+          savedAt,
+          size: bytes.length,
+          checksum: fnv1a32(bytes),
+          bytes,
+        }, slot)
+        store.put({ activeSlot: slot, rev, savedAt }, META_KEY)
+      })
+      lastSlot = slot
+    } finally {
+      db.close()
+    }
   }
 
   async function listSavedBooks() {
@@ -1805,18 +1905,22 @@ export async function start(opts = {}) {
   async function saveNamedBook(name) {
     const clean = (name || '').trim()
     if (!clean || tornDown || ui.dead) return false
-    const bytes = ui.exportXlsx()
+    let bytes
+    try {
+      bytes = ui.exportXlsx()
+    } catch {
+      return false
+    }
     if (!bytes || bytes.length < 4) return false
     const db = await openLocalDb()
     if (!db) return false
     try {
-      await new Promise(resolve => {
-        const tx = db.transaction(BOOKS_STORE, 'readwrite')
-        tx.objectStore(BOOKS_STORE).put({ name: clean, bytes, updatedAt: Date.now(), size: bytes.length })
-        tx.oncomplete = () => resolve()
-        tx.onerror = () => resolve()
+      await runWriteTransaction(db, BOOKS_STORE, store => {
+        store.put({ name: clean, bytes, updatedAt: Date.now(), size: bytes.length })
       })
       return true
+    } catch {
+      return false
     } finally {
       db.close()
     }
@@ -1824,14 +1928,12 @@ export async function start(opts = {}) {
 
   async function deleteNamedBook(name) {
     const db = await openLocalDb()
-    if (!db) return
+    if (!db) return false
     try {
-      await new Promise(resolve => {
-        const tx = db.transaction(BOOKS_STORE, 'readwrite')
-        tx.objectStore(BOOKS_STORE).delete(name)
-        tx.oncomplete = () => resolve()
-        tx.onerror = () => resolve()
-      })
+      await runWriteTransaction(db, BOOKS_STORE, store => { store.delete(name) })
+      return true
+    } catch {
+      return false
     } finally {
       db.close()
     }
@@ -1881,8 +1983,13 @@ export async function start(opts = {}) {
       delBtn.className = 'local-modal-btn danger'
       delBtn.textContent = 'Sil'
       delBtn.addEventListener('click', async () => {
-        await deleteNamedBook(book.name)
-        await renderBooksList()
+        const ok = await deleteNamedBook(book.name)
+        if (ok) {
+          setBooksStatus('Kitap silindi.', 'ok')
+          await renderBooksList()
+        } else {
+          setBooksStatus('Kitap silinemedi (yerel depolama kullanılamıyor).', 'error')
+        }
       })
       acts.appendChild(openBtn)
       acts.appendChild(delBtn)
@@ -1905,7 +2012,12 @@ export async function start(opts = {}) {
         const ok = await saveNamedBook(inp.value)
         if (ok) {
           inp.value = ''
+          setBooksStatus('Kitap yerel olarak kaydedildi.', 'ok')
           await renderBooksList()
+        } else {
+          setBooksStatus(inp.value.trim()
+            ? 'Kitap kaydedilemedi (yerel depolama dolu veya kullanılamıyor).'
+            : 'Kitap adı boş olamaz.', 'error')
         }
       })
       closeBtn.addEventListener('click', () => {
@@ -1918,73 +2030,234 @@ export async function start(opts = {}) {
       })
     }
     inp.value = ui.activeName() || 'Çalışma Kitabı'
+    setBooksStatus('')
     modal.hidden = false
     void renderBooksList()
     inp.focus()
     inp.select?.()
   }
 
-  async function saveToLocalDb() {
-    if (tornDown || ui.dead || !ui.hasExport('sheet_export_xlsx_len')) return
-    let bytes
-    try {
-      bytes = ui.exportXlsx()
-    } catch {
-      return
+  function asUint8Array(value) {
+    if (!value) return null
+    if (value instanceof Uint8Array) return value
+    if (value instanceof ArrayBuffer) return new Uint8Array(value)
+    if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+    return null
+  }
+
+  function validAutosaveBytes(value) {
+    const u8 = asUint8Array(value)
+    if (!u8 || u8.length < 4 || !isZipMagic(u8)) return null
+    return u8
+  }
+
+  function validSlotBytes(record) {
+    const u8 = validAutosaveBytes(record?.bytes)
+    if (!u8) return null
+    if (record.checksum !== undefined && record.checksum !== null) {
+      if (typeof record.checksum !== 'number' || (record.checksum >>> 0) !== fnv1a32(u8)) return null
     }
-    if (!bytes || bytes.length < 4) return
-    const db = await openLocalDb()
-    if (!db) return
-    try {
-      await new Promise(resolve => {
-        const tx = db.transaction(STORE_NAME, 'readwrite')
-        tx.objectStore(STORE_NAME).put(bytes, SAVE_KEY)
-        tx.oncomplete = () => resolve()
-        tx.onerror = () => resolve()
-      })
-    } finally {
-      db.close()
-    }
+    return u8
   }
 
   async function restoreFromLocalDb() {
     if (tornDown || ui.dead || !ui.hasExport('sheet_import_xlsx')) return
     const db = await openLocalDb()
-    if (!db) { autosaveReady = true; lastSavedRev = ui.editRev(); return }
-    let saved = null
+    if (!db) {
+      autosaveReady = true
+      lastSavedRev = ui.editRev()
+      pendingSaveRev = lastSavedRev
+      return
+    }
+    let entries
     try {
-      saved = await new Promise(resolve => {
-        const tx = db.transaction(STORE_NAME, 'readonly')
-        const req = tx.objectStore(STORE_NAME).get(SAVE_KEY)
-        req.onsuccess = () => resolve(req.result || null)
-        req.onerror = () => resolve(null)
+      entries = await new Promise(resolve => {
+        const out = {}
+        try {
+          const tx = db.transaction(STORE_NAME, 'readonly')
+          const store = tx.objectStore(STORE_NAME)
+          for (const [key, name] of [[META_KEY, 'meta'], [SLOT_A, 'slotA'], [SLOT_B, 'slotB'], [SAVE_KEY, 'legacy']]) {
+            const req = store.get(key)
+            req.onsuccess = () => { out[name] = req.result || null }
+            req.onerror = () => { out[name] = null }
+          }
+          tx.oncomplete = () => resolve(out)
+          tx.onerror = () => resolve(out)
+          tx.onabort = () => resolve(out)
+        } catch {
+          resolve(out)
+        }
       })
     } finally {
       db.close()
     }
-    if (saved && saved.length >= 4 && !tornDown && !ui.dead) {
+    if (tornDown || ui.dead) return
+    const meta = entries?.meta || null
+    const active = meta?.activeSlot === SLOT_B ? SLOT_B : SLOT_A
+    const ordered = active === SLOT_A
+      ? [[SLOT_A, entries?.slotA], [SLOT_B, entries?.slotB]]
+      : [[SLOT_B, entries?.slotB], [SLOT_A, entries?.slotA]]
+    const candidates = []
+    let corrupted = false
+    for (const [slot, rec] of ordered) {
+      if (!rec) continue
+      const bytes = validSlotBytes(rec)
+      if (bytes) {
+        candidates.push({ bytes, slot, savedAt: rec.savedAt || meta?.savedAt })
+      } else {
+        corrupted = true
+      }
+    }
+    if (entries?.legacy) {
+      const bytes = validAutosaveBytes(entries.legacy)
+      if (bytes) {
+        candidates.push({ bytes, slot: null, savedAt: meta?.savedAt })
+      } else if (candidates.length === 0) {
+        corrupted = true
+      }
+    }
+    let restored = false
+    let chosenSlot = null
+    let chosenAt = null
+    for (const cand of candidates) {
       try {
-        const u8 = saved instanceof Uint8Array ? saved : new Uint8Array(saved)
-        if (isZipMagic(u8)) {
-          ui.importXlsx(u8)
-          send()
-        }
-      } catch {}
+        ui.importXlsx(cand.bytes)
+        send()
+        restored = true
+        chosenSlot = cand.slot
+        chosenAt = cand.savedAt
+        break
+      } catch {
+        corrupted = true
+      }
     }
     lastSavedRev = ui.editRev()
+    pendingSaveRev = lastSavedRev
     autosaveReady = true
+    lastSlot = chosenSlot
+    if (restored) {
+      const stamp = new Date(chosenAt || Date.now()).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })
+      showSaveStatus(`Son yerel oturum geri yüklendi (${stamp})`, 'info', true)
+    } else if (corrupted) {
+      showSaveStatus('Yerel yedek bozuk, temiz sayfa açıldı', 'error', false)
+    }
+  }
+
+  function clearAutosaveRetry() {
+    if (autosaveRetryTimer) { clearTimeout(autosaveRetryTimer); autosaveRetryTimer = 0 }
+  }
+
+  function autosaveFailed() {
+    autosaveRetryCount++
+    if (autosaveRetryCount <= AUTOSAVE_MAX_RETRIES) {
+      showSaveStatus('Yerel kayıt başarısız — tekrar denenecek', 'error', false)
+      clearAutosaveRetry()
+      autosaveRetryTimer = setTimeout(() => {
+        autosaveRetryTimer = 0
+        if (tornDown || ui.dead) return
+        if (autosaveInFlight) { autosaveQueued = true; return }
+        startAutosave()
+      }, AUTOSAVE_RETRY_MS)
+    } else {
+      showSaveStatus('Yerel kayıt başarısız — dosyayı dışa aktarın', 'error', false)
+    }
+  }
+
+  function onAutosaveSettled(ok) {
+    if (autosaveInFlight) return
+    clearAutosaveRetry()
+    if (!ok) {
+      autosaveFailed()
+      return
+    }
+    autosaveRetryCount = 0
+    hideSaveStatus()
+    if (autosaveQueued) {
+      autosaveQueued = false
+      if (!tornDown && !ui.dead && ui.editRev() !== lastSavedRev) {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') flushAutosaveSync()
+        else scheduleAutosaveIfDirty()
+      }
+    }
+  }
+
+  function enqueueAutosave(bytes, rev) {
+    autosaveActiveWrites++
+    autosaveInFlight = true
+    autosaveQueued = false
+    pendingSaveRev = rev
+    const task = autosaveWriteChain.then(() => writeAutosaveSlot(bytes, rev))
+    autosaveWriteChain = task.catch(() => {})
+    task.then(() => {
+      if (rev > lastSavedRev) lastSavedRev = rev
+      autosaveActiveWrites--
+      autosaveInFlight = autosaveActiveWrites > 0
+      onAutosaveSettled(true)
+    }, () => {
+      autosaveActiveWrites--
+      autosaveInFlight = autosaveActiveWrites > 0
+      onAutosaveSettled(false)
+    })
+  }
+
+  function startAutosave() {
+    if (!autosaveReady || tornDown || ui.dead || autosaveInFlight || !ui.hasExport('sheet_export_xlsx_len')) return
+    if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = 0 }
+    let bytes, rev
+    try {
+      rev = ui.editRev()
+      bytes = ui.exportXlsx()
+    } catch {
+      autosaveFailed()
+      return
+    }
+    if (!bytes || bytes.length < 4 || !isZipMagic(bytes)) {
+      autosaveFailed()
+      return
+    }
+    enqueueAutosave(bytes, rev)
   }
 
   function scheduleAutosaveIfDirty() {
     if (!autosaveReady || tornDown || ui.dead) return
     const rev = ui.editRev()
+    if (rev !== pendingSaveRev) {
+      pendingSaveRev = rev
+      autosaveRetryCount = 0
+      clearAutosaveRetry()
+      hideSaveStatus()
+    }
     if (rev === lastSavedRev) return
-    lastSavedRev = rev
+    if (autosaveInFlight) {
+      autosaveQueued = true
+      return
+    }
     if (autosaveTimer) clearTimeout(autosaveTimer)
     autosaveTimer = setTimeout(() => {
       autosaveTimer = 0
-      void saveToLocalDb()
-    }, 1200)
+      startAutosave()
+    }, AUTOSAVE_DEBOUNCE_MS)
+  }
+
+  function flushAutosaveSync() {
+    if (!autosaveReady || tornDown || ui.dead || !ui.hasExport('sheet_export_xlsx_len')) return
+    const rev = ui.editRev()
+    if (rev === lastSavedRev) return
+    if (autosaveInFlight && pendingSaveRev === rev) return
+    if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = 0 }
+    clearAutosaveRetry()
+    let bytes
+    try {
+      bytes = ui.exportXlsx()
+    } catch {
+      autosaveFailed()
+      return
+    }
+    if (!bytes || bytes.length < 4 || !isZipMagic(bytes)) {
+      autosaveFailed()
+      return
+    }
+    enqueueAutosave(bytes, rev)
   }
 
   function drainPendingActions() {
@@ -2343,7 +2616,12 @@ export async function start(opts = {}) {
     observer = new ResizeObserver(resize)
     observer.observe(surface)
     listen(window, 'resize', resize)
+    listen(el('save-status')?.querySelector('.save-status-close'), 'click', hideSaveStatus)
+    listen(document, 'visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushAutosaveSync()
+    })
     listen(window, 'pagehide', e => {
+      flushAutosaveSync()
       if (e.persisted) return
       teardown()
     })

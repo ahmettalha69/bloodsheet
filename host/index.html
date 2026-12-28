@@ -148,6 +148,73 @@
     overflow-wrap: anywhere;
   }
 
+  #save-status {
+    position: fixed;
+    right: 12px;
+    bottom: 12px;
+    z-index: 45;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: min(360px, calc(100vw - 24px));
+    padding: 6px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    background: rgba(21, 27, 36, 0.92);
+    color: #cbd5e1;
+    font-size: 12px;
+    line-height: 1.35;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    pointer-events: auto;
+  }
+  #save-status .save-status-close {
+    flex: none;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: transparent;
+    color: #94a3b8;
+    font: inherit;
+    cursor: pointer;
+  }
+  #save-status[data-kind="error"] {
+    border-color: rgba(226, 72, 86, 0.55);
+    background: rgba(64, 20, 26, 0.95);
+    color: #ffd9dd;
+  }
+  #save-status[data-kind="error"] .save-status-close {
+    color: #fda4af;
+    border-color: rgba(253, 164, 175, 0.4);
+  }
+  html.theme-light #save-status {
+    background: rgba(255, 255, 255, 0.94);
+    color: #334155;
+    border-color: rgba(148, 163, 184, 0.45);
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
+  }
+  html.theme-light #save-status .save-status-close {
+    color: #475569;
+    border-color: rgba(100, 116, 139, 0.35);
+  }
+  html.theme-light #save-status[data-kind="error"] {
+    background: rgba(255, 241, 242, 0.97);
+    color: #9f1239;
+    border-color: rgba(225, 29, 72, 0.4);
+  }
+  html.theme-light #save-status[data-kind="error"] .save-status-close {
+    color: #be123c;
+    border-color: rgba(190, 18, 60, 0.35);
+  }
+
+  #books-status {
+    margin: -4px 0 0;
+    font-size: 12px;
+    line-height: 1.35;
+    color: #94a3b8;
+  }
+  #books-status[data-kind="ok"] { color: #86efac; }
+  #books-status[data-kind="error"] { color: #fda4af; }
+
   .local-modal {
     position: fixed;
     inset: 0;
@@ -285,11 +352,16 @@
       <input type="text" id="book-name-input" placeholder="Kitap adı (ör. 2026 Satışlar)">
       <button type="button" id="book-save-btn" class="local-modal-btn primary">Kaydet</button>
     </div>
+    <div id="books-status" hidden></div>
     <div id="books-list" class="books-list"></div>
     <div class="local-modal-row" style="justify-content:flex-end">
       <button type="button" id="books-close-btn" class="local-modal-btn">Kapat</button>
     </div>
   </div>
+</div>
+<div id="save-status" role="status" aria-live="polite" hidden>
+  <span class="save-status-text"></span>
+  <button type="button" class="save-status-close" hidden>Kapat</button>
 </div>
 <div id="error" role="alert" hidden></div>
 <script type="module" src="app_host.js"></script>

@@ -41,7 +41,7 @@
   - **Veri Araçları & Pivot:** Sütun bazlı **AutoFilter**, **Veri Doğrulama** (`Liste ▾` sabit liste, canlı hücre aralığı `=A2:A10`, sayı aralığı), **Yinelenenleri Kaldır**, **Metni Sütunlara Böl**, canlı `=SUM(...)` genel toplamlı 1D/2D **Pivot Özet Tablo** ve tek tıkla **Pivot Yenile**
   - **9 Türlü Sürüklenebilir Saf Blood Vektör Grafikler:** **Sütun**, **Çizgi**, **Alan**, **Birleşik (Combo — Sütun + İkincil Çizgi)**, **Şelale (Waterfall)**, **Kutu (Box & Whisker)**, **Pasta (Donut)**, **Dağılım** ve **Histogram** + doğrusal regresyon **Eğilim Çizgisi** + bağımsız vektör **`.svg` dışa aktarma**
 - **Çoklu Dosya, Şifreleme & Veri Mühendisliği Formatları (`io/`):**
-  - **OOXML 2.0 `.xlsx`:** Kayıpsız çoklu sayfa veri, formül, stil, sayı biçimi, sütun genişliği, özel satır yüksekliği, birleştirilmiş hücreler, bölme dondurma, sekme rengi, sayfa koruması & kilitsiz hücreler, satır grupları, veri doğrulama (`List`/`ListRef`/`NumberRange`), AutoFilter, adlandırılmış aralıklar (`<definedNames>`) ve koşullu biçimlendirme (`<conditionalFormatting>`)
+  - **OOXML 2.0 `.xlsx`:** Kayıpsız çoklu sayfa veri, formül, stil, sayı biçimi, sütun genişliği, özel satır yüksekliği, birleştirilmiş hücreler, bölme dondurma, sekme rengi, sayfa koruması & kilitsiz hücreler, satır grupları, veri doğrulama (`List`/`ListRef`/`NumberRange`), AutoFilter, adlandırılmış aralıklar (`<definedNames>`), koşullu biçimlendirme (`<conditionalFormatting>`) ve hücre notları (`xl/commentsN.xml`)
   - **Şifreli `.bsheet`:** Yerel parola korumalı kap (**PBKDF2-HMAC-SHA256** 100.000 tur + **ChaCha20-Poly1305** RFC 8439 kimlik doğrulamalı şifreleme, AAD başlık doğrulaması, sıfır sunucu)
   - **LibreOffice `.ods`:** Çoklu sayfa OpenDocument Spreadsheet okuma ve yazma (OpenFormula dönüşümüyle)
   - **SQLite 3 (`.sqlite` / `.db`):** Saf Blood ikili SQLite 3 çoklu tablo okuma ve otomatik çok sayfalı B-tree (`0x05` iç + `0x0d` yaprak) yazma
@@ -55,20 +55,13 @@
 Gereksinimler: Blood `0.0.23` ve LLVM (`clang`, `wasm-ld`).
 
 ```powershell
-# Tür denetimi, lint ve birim testleri
-blood check --all-errors
-blood lint
-blood test --engine vm core
-blood test --engine vm io
-
-# Web / PWA derlemesi (dist/surface.wasm + PWA dosyaları)
-.\scripts\build-web.ps1
-node scripts/verify-wasm.mjs
+# Tek komutluk tam doğrulama kapısı (check, lint, VM testleri, PWA derlemesi, SW hash, verify-wasm)
+.\scripts\verify-all.ps1
 
 # Yerel sunucuyu başlat (http://127.0.0.1:8787)
 .\scripts\serve.ps1
 
-# Yerel Windows GPU Masaüstü Uygulaması (dist/bloodsheet.exe — D3D12 + DirectWrite)
+# Yerel Windows GPU Masaüstü Uygulaması (dist/bloodsheet.exe — D3D12 + DirectWrite, Windows SDK gerektirir)
 .\scripts\build-desktop.ps1
 ```
 
@@ -82,3 +75,7 @@ node scripts/verify-wasm.mjs
 - **`Ctrl+\``:** Formülleri Göster · **`Ctrl+F` / `Ctrl+H`:** Bul & Değiştir
 - **`Ctrl+Z` / `Ctrl+Y`:** Geri al / İleri al · **`Ctrl+X` / `Ctrl+C` / `Ctrl+V`:** Kes / Kopyala / Yapıştır
 - **`Ctrl+O` / `Ctrl+S`:** Yerel dosya aç / CSV kaydet
+
+## Lisans
+
+Bu proje [MIT Lisansı](LICENSE) altında lisanslanmıştır.

@@ -437,6 +437,195 @@ priv fn parse_shared_strings(xml_bytes: [u8]) -> Vec<str> {
     strings
 }
 
+priv fn parse_comments_xml(xml_bytes: [u8]) -> Vec<(core.CellCoord, str)> {
+    let notes: Vec<(core.CellCoord, str)> = []
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+
+    let in_comment = false
+    let in_text = false
+    let in_t = false
+    let cur_coord: Option<core.CellCoord> = .None
+    let cur = std.bytes.Bytes.new()
+
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof | .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag => {
+                        if token.named(buf, "comment") {
+                            in_comment = true
+                            in_text = false
+                            in_t = false
+                            cur.clear()
+                            cur_coord = if token.attr(buf, "ref") is .Some(ra) {
+                                core.parse_a1(ra.value(buf))
+                            } else {
+                                .None
+                            }
+                        } else if in_comment && token.named(buf, "text") {
+                            in_text = true
+                        } else if in_comment && in_text && token.named(buf, "t") {
+                            in_t = true
+                        }
+                    }
+                    .EmptyTag => {
+                        if in_comment && in_text && token.named(buf, "t") {
+                            in_t = false
+                        }
+                    }
+                    .EndTag => {
+                        if token.named(buf, "t") {
+                            in_t = false
+                        } else if token.named(buf, "text") {
+                            in_text = false
+                        } else if token.named(buf, "comment") {
+                            if in_comment {
+                                if cur_coord is .Some(cc) {
+                                    notes.push((cc, cur.to_str() ?? ""))
+                                }
+                                cur.clear()
+                            }
+                            in_comment = false
+                            in_text = false
+                            in_t = false
+                        }
+                    }
+                    .Text => {
+                        if in_comment && in_text && in_t {
+                            let decoded = xml.decode(token.content(buf))
+                            cur.push_str(decoded)
+                        }
+                    }
+                    .Cdata => {
+                        if in_comment && in_text && in_t {
+                            cur.push_bytes(token.content(buf))
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    notes
+}
+
+priv fn last_slash_index(path: str) -> Option<u64> {
+    let i: u64 = 0u64
+    let found: Option<u64> = .None
+    while i < path.len() {
+        if path.byte(i) == 47u8 {
+            found = .Some(i)
+        }
+        i += 1u64
+    }
+    found
+}
+
+priv fn worksheet_rels_path(sheet_path: str) -> str {
+    let clean = normalize_zip_path(sheet_path)
+    if last_slash_index(clean) is .Some(pos) {
+        let dir = clean[0u64..pos].clone()
+        let file = clean[(pos + 1u64)..clean.len()].clone()
+        "${dir}/_rels/${file}.rels"
+    } else {
+        "_rels/${clean}.rels"
+    }
+}
+
+priv fn resolve_sheet_target(sheet_path: str, target_raw: str) -> str {
+    let raw_trim = target_raw.trim()
+    if raw_trim.starts_with("/") {
+        return normalize_zip_path(raw_trim)
+    }
+    let clean_sheet = normalize_zip_path(sheet_path)
+    let dir = if last_slash_index(clean_sheet) is .Some(pos) {
+        clean_sheet[0u64..pos].clone()
+    } else {
+        ""
+    }
+    let target = normalize_zip_path(raw_trim)
+    let parts: Vec<str> = []
+    let sp: u64 = 0u64
+    if !dir.is_empty() {
+        for seg in dir.split("/") {
+            if !seg.is_empty() && seg != "." {
+                if sp < parts.len() {
+                    parts[sp] = seg.clone()
+                } else {
+                    parts.push(seg.clone())
+                }
+                sp += 1u64
+            }
+        }
+    }
+    for seg in target.split("/") {
+        if seg.is_empty() || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if sp > 0u64 {
+                sp -= 1u64
+            }
+        } else {
+            if sp < parts.len() {
+                parts[sp] = seg.clone()
+            } else {
+                parts.push(seg.clone())
+            }
+            sp += 1u64
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    let pi: u64 = 0u64
+    while pi < sp {
+        if pi > 0u64 {
+            out.push_byte(47u8)
+        }
+        out.push_str(parts[pi])
+        pi += 1u64
+    }
+    out.to_str() ?? ""
+}
+
+priv fn find_comments_rel_target(rels_bytes: [u8]) -> Option<str> {
+    let sc = xml.Scanner.new()
+    sc.push(rels_bytes)
+    sc.finish()
+    let found: Option<str> = .None
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof | .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                if (token.kind is .StartTag || token.kind is .EmptyTag) && token.named(buf, "Relationship") {
+                    if found is .None {
+                        if token.attr(buf, "Type") is .Some(ta) {
+                            if core.ascii_lower(ta.value(buf)).contains("comments") {
+                                if token.attr(buf, "Target") is .Some(tga) {
+                                    found = .Some(tga.value(buf).clone())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
 priv fn parse_workbook_rels(xml_bytes: [u8]) -> std.SecureMap<str, str> {
     let map: std.SecureMap<str, str> = std.SecureMap.with_key<str, str>(core.make_sip_key(0x3131u64))
     let sc = xml.Scanner.new()
@@ -1137,6 +1326,29 @@ pub fn import_xlsx_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats f
         si += 1u64
     }
 
+    // Pre-resolve explicit worksheet comments relationships so a commented sheet's
+    // xl/comments1.xml is never stolen by an earlier uncommented sheet's fallback lookup.
+    let rel_comment_paths: Vec<str> = []
+    let claimed_comments: std.SecureMap<str, bool> = std.SecureMap.with_key<str, bool>(core.make_sip_key(0x6363u64))
+    let ri: u64 = 0u64
+    while ri < specs.len() {
+        let rp = worksheet_rels_path(specs[ri].path)
+        let resolved = if read_zip_entry_opt(archive, rp, opts) is .Some(srels_bytes) {
+            if find_comments_rel_target(srels_bytes.view_of()) is .Some(target) {
+                resolve_sheet_target(specs[ri].path, target)
+            } else {
+                ""
+            }
+        } else {
+            ""
+        }
+        if !resolved.is_empty() {
+            claimed_comments.insert(core.ascii_lower(normalize_zip_path(resolved)), true)
+        }
+        rel_comment_paths.push(resolved)
+        ri += 1u64
+    }
+
     let total_rows: u32 = 0u32
     let total_cells: u32 = 0u32
     let idx: u64 = 0u64
@@ -1184,6 +1396,25 @@ pub fn import_xlsx_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats f
             }
             if parsed.freeze_rows > 0u32 || parsed.freeze_cols > 0u32 {
                 next_wb.set_freeze(idx, parsed.freeze_rows, parsed.freeze_cols)
+            }
+        }
+        // Restore cell notes/comments via explicit worksheet rels, or unclaimed conventional fallback
+        let comments_path = if !rel_comment_paths[idx].is_empty() {
+            rel_comment_paths[idx].clone()
+        } else {
+            let fallback = "xl/comments${idx + 1u64}.xml"
+            if claimed_comments.get_cloned_str(core.ascii_lower(fallback)) is .Some(_) {
+                ""
+            } else {
+                fallback
+            }
+        }
+        if !comments_path.is_empty() {
+            if read_zip_entry_opt(archive, comments_path, opts) is .Some(c_bytes) {
+                let parsed_notes = parse_comments_xml(c_bytes.view_of())
+                for note in parsed_notes {
+                    next_wb.set_note(idx, note.0, note.1)
+                }
             }
         }
         idx += 1u64
@@ -1246,6 +1477,21 @@ priv fn SharedStringTable.intern(mut tbl: SharedStringTable, s: str) -> u64 {
 }
 
 priv fn sort_u32_vec(mut xs: Vec<u32>) {
+    let n = xs.len()
+    let i: u64 = 1u64
+    while i < n {
+        let key = xs[i]
+        let j = i
+        while j > 0u64 && xs[j - 1u64] > key {
+            xs[j] = xs[j - 1u64]
+            j -= 1u64
+        }
+        xs[j] = key
+        i += 1u64
+    }
+}
+
+priv fn sort_u64_vec(mut xs: Vec<u64>) {
     let n = xs.len()
     let i: u64 = 1u64
     while i < n {
@@ -1751,7 +1997,34 @@ priv fn build_shared_strings_xml(sst: SharedStringTable) -> std.bytes.Bytes {
     out
 }
 
-priv fn build_content_types_xml(sheet_count: u64) -> std.bytes.Bytes {
+priv fn build_comments_xml(wb: core.Workbook, sheet_idx: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><authors><author>BloodSheet</author></authors><commentList>")
+    let keys = wb.sheets[sheet_idx].notes.keys()
+    sort_u64_vec(mut keys)
+    for packed in keys {
+        let coord = core.CellCoord.unpack(packed)
+        let a1 = core.format_a1(coord)
+        let text = wb.sheets[sheet_idx].notes.get_cloned(packed) ?? ""
+        out.push_str("<comment ref=\"${a1}\" authorId=\"0\"><text><t xml:space=\"preserve\">")
+        xml.escape_text(mut out, text)
+        out.push_str("</t></text></comment>")
+    }
+    out.push_str("</commentList></comments>")
+    out
+}
+
+priv fn build_sheet_rels_xml(num: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+    out.push_str("<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"../comments${num}.xml\"/>")
+    out.push_str("</Relationships>")
+    out
+}
+
+priv fn build_content_types_xml(wb: core.Workbook) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
     out.push_str("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">")
@@ -1760,9 +2033,13 @@ priv fn build_content_types_xml(sheet_count: u64) -> std.bytes.Bytes {
     out.push_str("<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>")
     out.push_str("<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>")
     out.push_str("<Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml\"/>")
+    let sheet_count = wb.sheets.len()
     let i: u64 = 1u64
     while i <= sheet_count {
         out.push_str("<Override PartName=\"/xl/worksheets/sheet${i}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>")
+        if wb.sheets[i - 1u64].notes.len() > 0u64 {
+            out.push_str("<Override PartName=\"/xl/comments${i}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml\"/>")
+        }
         i += 1u64
     }
     out.push_str("</Types>")
@@ -1843,12 +2120,21 @@ pub fn export_xlsx_bytes(wb: core.Workbook) -> Vec<u8> fails { IoCodecError } {
     let i: u64 = 0u64
     while i < sheet_count {
         let sh_xml = build_worksheet_xml(wb, i, mut sst)
-        let path = "xl/worksheets/sheet${i + 1u64}.xml"
+        let num = i + 1u64
+        let path = "xl/worksheets/sheet${num}.xml"
         try { archive.put(path, sh_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+        if wb.sheets[i].notes.len() > 0u64 {
+            let comments_xml = build_comments_xml(wb, i)
+            let comments_path = "xl/comments${num}.xml"
+            try { archive.put(comments_path, comments_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+            let srels_xml = build_sheet_rels_xml(num)
+            let srels_path = "xl/worksheets/_rels/sheet${num}.xml.rels"
+            try { archive.put(srels_path, srels_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+        }
         i += 1u64
     }
 
-    let ct = build_content_types_xml(sheet_count)
+    let ct = build_content_types_xml(wb)
     let rrels = build_root_rels_xml()
     let wbx = build_workbook_xml(wb)
     let wrels = build_workbook_rels_xml(sheet_count)
