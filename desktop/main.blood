@@ -8,6 +8,7 @@ priv extern service WinDialogHost {
     fn write_file(path: [u8], data: [u8]) -> u64 = "bs_win_write_file"
     fn init_icon() -> u64 = "bs_win_init_icon"
     fn take_rclick(mut out: [i32]) -> u64 = "bs_win_take_rclick"
+    fn cli_arg1(mut out: [u8]) -> u64 = "bs_win_cli_arg1"
 }
 
 priv fn load_file_path(mut model: web.AppModel, path: str) needs { std.sys.Fs } {
@@ -35,7 +36,23 @@ priv fn load_file_path(mut model: web.AppModel, path: str) needs { std.sys.Fs } 
     }
 }
 
-priv fn load_initial_file_if_set(mut model: web.AppModel) needs { std.sys.Env, std.sys.Fs } {
+priv fn pick_cli_arg_path() -> Option<str> needs { WinDialogHost } {
+    let buf: [u8; 4096] = [0u8; 4096]
+    let n = WinDialogHost.cli_arg1(mut buf[0u64..4096u64])
+    if n == 0u64 || n > 4096u64 {
+        return .None
+    }
+    match try std.text.from_utf8_slice(buf[0u64..n]) {
+        .Ok(s) => .Some(s)
+        .Err(_) => .None
+    }
+}
+
+priv fn load_initial_file_if_set(mut model: web.AppModel) needs { std.sys.Env, std.sys.Fs, WinDialogHost } {
+    if pick_cli_arg_path() is .Some(cli_path) {
+        load_file_path(mut model, cli_path)
+        return
+    }
     let path = match std.sys.Env.var_non_empty("BLOODSHEET_FILE") {
         .Some(p) => p
         .None => return
@@ -210,8 +227,8 @@ priv fn on_desktop(mut model: web.AppModel, move msg: web.Msg, move cmds: ui.Cmd
 /// Set `BLOODSHEET_FILE=path/to/file.xlsx` (or `.ods`/`.csv`/`.sqlite`/`.parquet`) to open a local file directly.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
     let model = web.AppModel.new()
-    load_initial_file_if_set(mut model)
     provide { ui.WindowHost, WinDialogHost } {
+        load_initial_file_if_set(mut model)
         let _ = WinDialogHost.init_icon()
         ui.run("BloodSheet", 1280.0, 820.0, move model, web.draw, on_desktop)
     }

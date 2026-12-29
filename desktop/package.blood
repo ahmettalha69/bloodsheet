@@ -14,7 +14,7 @@ Package {
         windows: Link {
             c_sources: ["win_dialog.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
-            libs: ["comdlg32", "user32", "kernel32"]
+            libs: ["comdlg32", "user32", "kernel32", "shell32"]
         }
     }
 }

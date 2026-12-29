@@ -57,11 +57,11 @@
 
 Doğrulanmış `dist/surface.wasm` (`wasm32-unknown-unknown`, `caps: []`, `0` Wasm import) ölçümleri:
 
-- **`50k` CSV içe aktarma:** `440.8 ms`
-- **`100k` CSV içe aktarma:** `710.0 ms`
+- **`50k` CSV içe aktarma:** `245.6 ms`
+- **`100k` CSV içe aktarma:** `560.2 ms`
 - **`50k` satırda tek hücre düzenleme:** `0.05 ms`
-- **`50k` sparse `SUM+SUMIF` değerlendirmesi:** `93.1 ms`
-- **`600k` WebCrypto KDF (`PBKDF2-HMAC-SHA256`):** `155.5 ms`
+- **`50k` sparse `SUM+SUMIF` değerlendirmesi:** `80.4 ms`
+- **`600k` WebCrypto KDF (`PBKDF2-HMAC-SHA256`):** `147.4 ms`
 
 ## Derleme ve Çalıştırma (Windows)
 
@@ -71,17 +71,26 @@ Gereksinimler: Blood `0.0.23` ve LLVM (`clang`, `wasm-ld`).
 # Tek komutluk tam doğrulama kapısı (check, lint, VM testleri, PWA derlemesi, SW hash, verify-wasm)
 .\scripts\verify-all.ps1
 
+# Ek test ve performans paketleri (işkence/fuzz, canlı tarayıcı E2E, benchmark)
+node .\scripts\torture-wasm.mjs
+node .\scripts\e2e-browser.mjs
+node .\scripts\bench-wasm.mjs
+
 # Yerel sunucuyu başlat (http://127.0.0.1:8787)
 .\scripts\serve.ps1
 
-# Yerel Windows GPU Masaüstü Uygulaması (dist/bloodsheet.exe — D3D12 + DirectWrite, Windows SDK gerektirir)
+# Yerel Windows GPU Masaüstü Uygulaması (dist/bloodsheet.exe — D3D12 + DirectWrite, 0 harici DLL)
 .\scripts\build-desktop.ps1
+.\dist\bloodsheet.exe rapor.xlsx
+.\scripts\test-desktop.ps1
 ```
 
 ## Kısayollar
 
 - **Ok tuşları / `Ctrl+Ok` / `Tab` / `Shift+Tab` / `PageUp` / `PageDown` / `Home` / `End`:** Hücre gezintisi ve blok atlama
-- **`Shift + Ok tuşları`, `Ctrl+A` veya fare sürükleme:** Aralık / tümünü seçimi
+- **Fare tekerleği / `Shift + Tekerlek` / yatay & dikey kaydırma çubukları:** Dikey ve yatay kaydırma
+- **`Shift + Ok tuşları`, `Shift + Tık`, `Ctrl+A` veya fare sürükleme:** Aralık / tümünü seçimi
+- **Sağ tık / `Shift + F10`:** Bağlam menüsü (Kes, Kopyala, Yapıştır, Özel Yapıştır, Satır/Sütun, Sırala, Biçim, Pivot)
 - **Çift tık, `F2` veya doğrudan harf/rakam/`=`:** Hücre içi düzenleme (`↑`/`↓`/`Tab` ile formül tamamlama, fareyle tıkla/sürükle referans ekleme)
 - **`Enter` / `Escape`:** Onayla / iptal et · **`Delete` / `Backspace`:** Temizle
 - **`Ctrl+B` / `Ctrl+I` / `Ctrl+U`:** Kalın / İtalik / Altı Çizili · **`Ctrl+D` / `Ctrl+R` / `Ctrl+E`:** Aşağı / Sağa / Hızlı Doldur (Flash Fill)
@@ -91,4 +100,4 @@ Gereksinimler: Blood `0.0.23` ve LLVM (`clang`, `wasm-ld`).
 
 ## Lisans
 
-Bu proje şu an [LICENSE](LICENSE) dosyasında yer alan lisans koşulları altında sunulmaktadır (yayın öncesi GNU AGPL-3.0 açık çekirdek + ticari lisans geçişi planlanmıştır).
+BloodSheet çekirdeği [GNU AGPL-3.0 Lisansı](LICENSE) altında açık kaynaklıdır (açık çekirdek / ticari çift lisans seçeneğiyle).

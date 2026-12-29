@@ -2,6 +2,7 @@
 #include <string.h>
 #include <windows.h>
 #include <commdlg.h>
+#include <shellapi.h>
 
 static HWND g_bs_main_hwnd = NULL;
 
@@ -260,6 +261,22 @@ uint64_t bs_win_take_rclick(int32_t *out, uint64_t cap) {
         out[3] = g_bs_client_h16;
     }
     return had ? 1 : 0;
+}
+
+uint64_t bs_win_cli_arg1(uint8_t *out, uint64_t cap) {
+    if (!out || cap == 0) return 0;
+    int argc = 0;
+    LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return 0;
+    uint64_t written = 0;
+    for (int i = 1; i < argc; i++) {
+        if (argv[i] && argv[i][0] != L'\0' && argv[i][0] != L'-') {
+            written = wide_to_utf8_buf(argv[i], out, cap);
+            break;
+        }
+    }
+    LocalFree(argv);
+    return written;
 }
 
 uint64_t bs_win_init_icon(void) {

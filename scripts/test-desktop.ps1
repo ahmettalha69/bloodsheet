@@ -45,6 +45,39 @@ public static class BsDesktopTestWin32 {
     public static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    public static void FocusWindow(IntPtr hWnd) {
+        IntPtr fg = GetForegroundWindow();
+        uint curTid = GetCurrentThreadId();
+        uint dummy;
+        uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out dummy) : 0;
+        uint targetTid = GetWindowThreadProcessId(hWnd, out dummy);
+        if (fgTid != 0 && fgTid != curTid) AttachThreadInput(curTid, fgTid, true);
+        if (targetTid != 0 && targetTid != curTid) AttachThreadInput(curTid, targetTid, true);
+        ShowWindow(hWnd, 9);
+        BringWindowToTop(hWnd);
+        SetForegroundWindow(hWnd);
+        if (targetTid != 0 && targetTid != curTid) AttachThreadInput(curTid, targetTid, false);
+        if (fgTid != 0 && fgTid != curTid) AttachThreadInput(curTid, fgTid, false);
+    }
+
+    [DllImport("user32.dll")]
     public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -66,9 +99,9 @@ $proc = $null
 try {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $ExePath
+    $psi.Arguments = "`"$tmpCsv`""
     $psi.WorkingDirectory = $root
     $psi.UseShellExecute = $false
-    $psi.EnvironmentVariables["BLOODSHEET_FILE"] = $tmpCsv
     $proc = [System.Diagnostics.Process]::Start($psi)
 
     # Wait up to 8s for main HWND
@@ -124,10 +157,10 @@ try {
     [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_KEYUP, [IntPtr]0x1B, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 200
 
-    # 4. Verify live Ctrl+C writes active cell A1 ("Urun") to Windows clipboard
+    # 4. Verify live Ctrl+C writes active cell A1 ("Urun") from CLI argv[1] CSV to Windows clipboard
     Set-Clipboard -Value "__BS_SENTINEL_EMPTY__"
-    [void][BsDesktopTestWin32]::SetForegroundWindow($hwnd)
-    Start-Sleep -Milliseconds 150
+    [BsDesktopTestWin32]::FocusWindow($hwnd)
+    Start-Sleep -Milliseconds 200
     [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONDOWN, [IntPtr]1, $lpCellA1)
     [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONUP, [IntPtr]::Zero, $lpCellA1)
     Start-Sleep -Milliseconds 200
@@ -159,8 +192,10 @@ try {
     [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_KEYUP, [IntPtr]$VK_RIGHT, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 150
     Set-Clipboard -Value "Istanbul_42"
+    Start-Sleep -Milliseconds 100
     Send-CtrlKey $VK_V
     Set-Clipboard -Value "__BS_SENTINEL_AFTER_PASTE__"
+    Start-Sleep -Milliseconds 100
     Send-CtrlKey $VK_C
     $pastedBack = Get-Clipboard -Raw -ErrorAction SilentlyContinue
     if (-not $pastedBack -or $pastedBack.Trim() -ne "Istanbul_42") {
