@@ -2006,3 +2006,41 @@ test "zero-data schema extractor leaks zero cell values" {
     assert !strict_schema.contains("Personel")
     assert !strict_schema.contains("SECRET_TC_12345678901")
 }
+
+test "trigonometric, hyperbolic, sumsq, standard normal, t.dist.rt, and erfc tail accuracy" {
+    let wb = Workbook.new()
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "=SIN(PI()/2)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "=COS(0)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "=TAN(PI()/4)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 0u32), "=DEGREES(ASIN(1))")
+    wb.set_cell(0u64, CellCoord.new(4u32, 0u32), "=DEGREES(ACOS(0))")
+    wb.set_cell(0u64, CellCoord.new(5u32, 0u32), "=DEGREES(ATAN(1))")
+    wb.set_cell(0u64, CellCoord.new(6u32, 0u32), "=DEGREES(ATAN2(1, 1))")
+    wb.set_cell(0u64, CellCoord.new(7u32, 0u32), "=SIN(RADIANS(30))")
+    wb.set_cell(0u64, CellCoord.new(8u32, 0u32), "=SUMSQ(3, 4)")
+    wb.set_cell(0u64, CellCoord.new(9u32, 0u32), "=NORM.S.DIST(1.96, TRUE)")
+    wb.set_cell(0u64, CellCoord.new(10u32, 0u32), "=NORM.S.INV(0.975)")
+    wb.set_cell(0u64, CellCoord.new(11u32, 0u32), "=T.DIST.RT(2.1, 18)")
+    wb.set_cell(0u64, CellCoord.new(12u32, 0u32), "=NORM.DIST(-9, 0, 1, TRUE)")
+    wb.set_cell(0u64, CellCoord.new(13u32, 0u32), "=TANH(0)")
+
+    if wb.get_value(0u64, CellCoord.new(0u32, 0u32)) is .Number { v } { assert std.f64.abs(v - 1.0) < 1e-12 } else { assert false }
+    if wb.get_value(0u64, CellCoord.new(1u32, 0u32)) is .Number { v } { assert std.f64.abs(v - 1.0) < 1e-12 } else { assert false }
+    if wb.get_value(0u64, CellCoord.new(2u32, 0u32)) is .Number { v } { assert std.f64.abs(v - 1.0) < 1e-12 } else { assert false }
+    if wb.get_value(0u64, CellCoord.new(3u32, 0u32)) is .Number { v } { assert std.f64.abs(v - 90.0) < 1e-10 } else { assert false }
+    if wb.get_value(0u64, CellCoord.new(4u32, 0u32)) is .Number { v } { assert std.f64.abs(v - 90.0) < 1e-10 } else { assert false }
+    if wb.get_value(0u64, CellCoord.new(5u32, 0u32)) is .Number { v } { assert std.f64.abs(v - 45.0) < 1e-10 } else { assert false }
+    if wb.get_value(0u64, CellCoord.new(6u32, 0u32)) is .Number { v } { assert std.f64.abs(v - 45.0) < 1e-10 } else { assert false }
+    if wb.get_value(0u64, CellCoord.new(7u32, 0u32)) is .Number { v } { assert std.f64.abs(v - 0.5) < 1e-12 } else { assert false }
+    assert wb.get_value(0u64, CellCoord.new(8u32, 0u32)) == .Number { v: 25.0 }
+    if wb.get_value(0u64, CellCoord.new(9u32, 0u32)) is .Number { v } { assert std.f64.abs(v - 0.9750021) < 1e-5 } else { assert false }
+    if wb.get_value(0u64, CellCoord.new(10u32, 0u32)) is .Number { v } { assert std.f64.abs(v - 1.959964) < 1e-5 } else { assert false }
+    if wb.get_value(0u64, CellCoord.new(11u32, 0u32)) is .Number { v } { assert std.f64.abs(v - 0.0250452) < 1e-5 } else { assert false }
+    // Extreme left tail z = -9 must be ~1.1285884e-19 (strictly > 1e-20, no catastrophic cancellation to 0!)
+    if wb.get_value(0u64, CellCoord.new(12u32, 0u32)) is .Number { v } {
+        assert v > 1.10e-19 && v < 1.16e-19
+    } else {
+        assert false
+    }
+    if wb.get_value(0u64, CellCoord.new(13u32, 0u32)) is .Number { v } { assert std.f64.abs(v) < 1e-12 } else { assert false }
+}

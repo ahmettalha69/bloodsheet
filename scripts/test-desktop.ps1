@@ -203,7 +203,55 @@ try {
     }
     Write-Host "[test-desktop] Ctrl+V paste verified on B1: '$($pastedBack.Trim())'"
 
-    # 6. Verify Right-Click (WM_RBUTTONDOWN) on A2 actually reaches open_context_menu_at & selects A2 ("Elma")
+    # 6. Verify Mouse Drag-Select (A1 -> B2) + Multi-Cell Rectangle Ctrl+C & Ctrl+V!
+    $WM_MOUSEMOVE = 0x0200
+    $lpCellB2Drag = [BsDesktopTestWin32]::MakeLParam(200, 180)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONDOWN, [IntPtr]1, $lpCellA1)
+    Start-Sleep -Milliseconds 60
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_MOUSEMOVE, [IntPtr]1, [BsDesktopTestWin32]::MakeLParam(150, 168))
+    Start-Sleep -Milliseconds 60
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_MOUSEMOVE, [IntPtr]1, $lpCellB2Drag)
+    Start-Sleep -Milliseconds 60
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONUP, [IntPtr]::Zero, $lpCellB2Drag)
+    Start-Sleep -Milliseconds 200
+
+    Set-Clipboard -Value "__BS_SENTINEL_DRAG__"
+    Start-Sleep -Milliseconds 80
+    Send-CtrlKey $VK_C
+    $dragClip = Get-Clipboard -Raw -ErrorAction SilentlyContinue
+    if (-not $dragClip -or -not ($dragClip -match "Urun\tIstanbul_42" -and $dragClip -match "Elma\t42")) {
+        throw "Mouse drag-select A1:B2 expected 2x2 TSV ('Urun\tIstanbul_42' + 'Elma\t42'), got: '$dragClip'"
+    }
+    Write-Host "[test-desktop] Mouse drag-select A1:B2 multi-cell copy verified OK"
+
+    # 7. Verify Mouse Drag Column Resize (drag A|B right border at x=161,y=125 -> x=251,y=125)
+    # Before resize: x=200,y=155 is column B ("Istanbul_42"). After widening col A by +90px, x=200,y=155 MUST be column A ("Urun")!
+    $lpResStart = [BsDesktopTestWin32]::MakeLParam(161, 125)
+    $lpResMid = [BsDesktopTestWin32]::MakeLParam(206, 125)
+    $lpResEnd = [BsDesktopTestWin32]::MakeLParam(251, 125)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONDOWN, [IntPtr]1, $lpResStart)
+    Start-Sleep -Milliseconds 60
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_MOUSEMOVE, [IntPtr]1, $lpResMid)
+    Start-Sleep -Milliseconds 60
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_MOUSEMOVE, [IntPtr]1, $lpResEnd)
+    Start-Sleep -Milliseconds 60
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONUP, [IntPtr]::Zero, $lpResEnd)
+    Start-Sleep -Milliseconds 200
+
+    $lpFormerB1 = [BsDesktopTestWin32]::MakeLParam(200, 155)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONDOWN, [IntPtr]1, $lpFormerB1)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONUP, [IntPtr]::Zero, $lpFormerB1)
+    Start-Sleep -Milliseconds 200
+    Set-Clipboard -Value "__BS_SENTINEL_RESIZE__"
+    Start-Sleep -Milliseconds 80
+    Send-CtrlKey $VK_C
+    $resClip = Get-Clipboard -Raw -ErrorAction SilentlyContinue
+    if (-not $resClip -or $resClip.Trim() -ne "Urun") {
+        throw "Mouse column resize failed: clicking x=200 after widening col A expected 'Urun', got: '$resClip'"
+    }
+    Write-Host "[test-desktop] Mouse drag column resize (col A +90px) verified OK"
+
+    # 8. Verify Right-Click (WM_RBUTTONDOWN) on A2 actually reaches open_context_menu_at & selects A2 ("Elma")
     $lpCellA2 = [BsDesktopTestWin32]::MakeLParam(90, 180)
     [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_RBUTTONDOWN, [IntPtr]2, $lpCellA2)
     [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_RBUTTONUP, [IntPtr]::Zero, $lpCellA2)
@@ -212,6 +260,7 @@ try {
     [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_KEYUP, [IntPtr]0x1B, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 150
     Set-Clipboard -Value "__BS_SENTINEL_RCLICK__"
+    Start-Sleep -Milliseconds 80
     Send-CtrlKey $VK_C
     $rclickCell = Get-Clipboard -Raw -ErrorAction SilentlyContinue
     if (-not $rclickCell -or $rclickCell.Trim() -ne "Elma") {
@@ -219,7 +268,7 @@ try {
     }
     Write-Host "[test-desktop] Right-click (WM_RBUTTONDOWN) verified on A2: '$($rclickCell.Trim())'"
 
-    # 7. Cleanly close window via WM_CLOSE
+    # 9. Cleanly close window via WM_CLOSE
     [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
     if (-not $proc.WaitForExit(5000)) {
         throw "bloodsheet.exe did not exit cleanly after WM_CLOSE"
@@ -227,7 +276,7 @@ try {
     if ($proc.ExitCode -ne 0) {
         throw "bloodsheet.exe exited with non-zero code: $($proc.ExitCode)"
     }
-    Write-Host "[test-desktop] DESKTOP_SMOKE_PASS (window, icon, right-click, Ctrl+C, Ctrl+V, clean exit)" -ForegroundColor Green
+    Write-Host "[test-desktop] DESKTOP_SMOKE_PASS (window, icon, drag-select 2x2, col-resize, right-click, Ctrl+C, Ctrl+V, clean exit)" -ForegroundColor Green
 }
 finally {
     if ($proc -and -not $proc.HasExited) {

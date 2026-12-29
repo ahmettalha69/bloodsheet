@@ -112,6 +112,12 @@ pub fn normalize_fn_name(raw_name: str) -> str {
     // Higher Math, Linear Algebra, Regression & Distributions
     if name == "NORMDIST" || name == "NORM.DAĞ" || name == "NORM.DAG" || name == "NORMDAĞ" { return "NORM.DIST" }
     if name == "NORMINV" || name == "NORM.TERS" || name == "NORMTERS" { return "NORM.INV" }
+    if name == "NORMSDIST" || name == "NORM.S.DAĞ" || name == "NORM.S.DAG" { return "NORM.S.DIST" }
+    if name == "NORMSINV" || name == "NORM.S.TERS" { return "NORM.S.INV" }
+    if name == "T.DAĞ.SAĞ" || name == "T.DAG.SAG" { return "T.DIST.RT" }
+    if name == "RADYAN" { return "RADIANS" }
+    if name == "DERECE" { return "DEGREES" }
+    if name == "KARE.TOPLAM" || name == "KARETOPLAM" { return "SUMSQ" }
     if name == "FORECAST.LINEAR" || name == "TAHMİN" || name == "TAHMIN" { return "FORECAST" }
     if name == "KORELASYON" { return "CORREL" }
     if name == "EĞİM" || name == "EGIM" { return "SLOPE" }
@@ -1727,6 +1733,69 @@ pub fn eval_call_ext(
         if !std.f64.is_finite(r) { return .Error { e: .Num } }
         return .Number { v: r }
     }
+    if fn_name == "SIN" || fn_name == "COS" || fn_name == "TAN" || fn_name == "COT"
+        || fn_name == "ASIN" || fn_name == "ACOS" || fn_name == "ATAN"
+        || fn_name == "SINH" || fn_name == "COSH" || fn_name == "TANH"
+        || fn_name == "RADIANS" || fn_name == "DEGREES" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let x = try { v.to_number()? } catch { e => return .Error { e } }
+        if !std.f64.is_finite(x) { return .Error { e: .Num } }
+        let r: f64 = if fn_name == "SIN" {
+            std.f64.sin(x)
+        } else if fn_name == "COS" {
+            std.f64.cos(x)
+        } else if fn_name == "TAN" {
+            std.f64.tan(x)
+        } else if fn_name == "COT" {
+            let tv = std.f64.tan(x)
+            if tv == 0.0 { return .Error { e: .DivZero } }
+            1.0 / tv
+        } else if fn_name == "ASIN" {
+            if x < -1.0 || x > 1.0 { return .Error { e: .Num } }
+            std.f64.asin(x)
+        } else if fn_name == "ACOS" {
+            if x < -1.0 || x > 1.0 { return .Error { e: .Num } }
+            std.f64.acos(x)
+        } else if fn_name == "ATAN" {
+            std.f64.atan(x)
+        } else if fn_name == "SINH" {
+            0.5 * (std.f64.exp(x) - std.f64.exp(-x))
+        } else if fn_name == "COSH" {
+            0.5 * (std.f64.exp(x) + std.f64.exp(-x))
+        } else if fn_name == "TANH" {
+            if x > 20.0 { 1.0 } else if x < -20.0 { -1.0 } else {
+                let ep = std.f64.exp(x)
+                let em = std.f64.exp(-x)
+                (ep - em) / (ep + em)
+            }
+        } else if fn_name == "RADIANS" {
+            x * (std.f64.PI / 180.0)
+        } else {
+            x * (180.0 / std.f64.PI)
+        }
+        if !std.f64.is_finite(r) { return .Error { e: .Num } }
+        return .Number { v: r }
+    }
+    if fn_name == "ATAN2" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let xv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let yv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let x = try { xv.to_number()? } catch { e => return .Error { e } }
+        let y = try { yv.to_number()? } catch { e => return .Error { e } }
+        if x == 0.0 && y == 0.0 { return .Error { e: .DivZero } }
+        let r = std.f64.atan2(y, x)
+        if !std.f64.is_finite(r) { return .Error { e: .Num } }
+        return .Number { v: r }
+    }
+    if fn_name == "SUMSQ" {
+        let nums = try { collect_numeric_args(wb, sheet_idx, eval_coord, ast, args, depth)? } catch { e => return .Error { e } }
+        let acc: f64 = 0.0
+        for x in nums {
+            acc += x * x
+        }
+        return .Number { v: acc }
+    }
     if fn_name == "LOG" {
         if args.len() < 1u64 || args.len() > 2u64 { return .Error { e: .Value } }
         let xv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
@@ -2170,6 +2239,32 @@ pub fn eval_call_ext(
         return .Error { e: .Num }
     }
 
+    if fn_name == "NORM.S.DIST" {
+        if args.len() < 1u64 || args.len() > 2u64 { return .Error { e: .Value } }
+        let z = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        if !std.f64.is_finite(z) { return .Error { e: .Num } }
+        let is_cum = if args.len() == 2u64 {
+            match eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32) {
+                .Bool { b } => b,
+                .Number { v } => v != 0.0,
+                .Error { e } => return .Error { e },
+                _ => return .Error { e: .Value },
+            }
+        } else {
+            true
+        }
+        return .Number { v: if is_cum { norm_cdf(z, 0.0, 1.0) } else { norm_pdf(z, 0.0, 1.0) } }
+    }
+
+    if fn_name == "NORM.S.INV" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let p = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        if norm_inv(p, 0.0, 1.0) is .Some(val) {
+            return .Number { v: val }
+        }
+        return .Error { e: .Num }
+    }
+
     if fn_name == "LET" {
         return eval_let_call(wb, sheet_idx, eval_coord, ast, args, depth)
     }
@@ -2225,6 +2320,19 @@ pub fn eval_call_ext(
         let x = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
         let df = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
         if t_dist_2t(x, df) is .Some(v) { return .Number { v } }
+        return .Error { e: .Num }
+    }
+
+    if fn_name == "T.DIST.RT" {
+        if args.len() != 2u64 { return .Error { e: .Value } }
+        let x = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        let df = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
+        if df < 1.0 || !std.f64.is_finite(x) || !std.f64.is_finite(df) { return .Error { e: .Num } }
+        if x >= 0.0 {
+            if t_dist_2t(x, df) is .Some(two_t) { return .Number { v: 0.5 * two_t } }
+            return .Error { e: .Num }
+        }
+        if t_dist_2t(-x, df) is .Some(two_t) { return .Number { v: 1.0 - 0.5 * two_t } }
         return .Error { e: .Num }
     }
 
@@ -2670,6 +2778,18 @@ priv fn func_catalog() -> Vec<FuncHint> {
         FuncHint { name: "FORECAST", sig: "FORECAST(x, bilinen_y, bilinen_x)", desc: "Doğrusal tahmin (y = m·x + b)" },
         FuncHint { name: "NORM.DIST", sig: "NORM.DIST(x, ort, ss, birikimli)", desc: "Normal dağılım PDF / CDF" },
         FuncHint { name: "NORM.INV", sig: "NORM.INV(olasılık, ort, ss)", desc: "Ters normal dağılım (kantil)" },
+        FuncHint { name: "NORM.S.DIST", sig: "NORM.S.DIST(z, birikimli)", desc: "Standart normal dağılım PDF / CDF" },
+        FuncHint { name: "NORM.S.INV", sig: "NORM.S.INV(olasılık)", desc: "Ters standart normal dağılım" },
+        FuncHint { name: "SIN", sig: "SIN(radyan)", desc: "Sinüs (trigonometrik)" },
+        FuncHint { name: "COS", sig: "COS(radyan)", desc: "Kosinüs (trigonometrik)" },
+        FuncHint { name: "TAN", sig: "TAN(radyan)", desc: "Tanjant (trigonometrik)" },
+        FuncHint { name: "ASIN", sig: "ASIN(x)", desc: "Ark sinüs (radyan)" },
+        FuncHint { name: "ACOS", sig: "ACOS(x)", desc: "Ark kosinüs (radyan)" },
+        FuncHint { name: "ATAN", sig: "ATAN(x)", desc: "Ark tanjant (radyan)" },
+        FuncHint { name: "ATAN2", sig: "ATAN2(x, y)", desc: "Dört kadranlı ark tanjant" },
+        FuncHint { name: "RADIANS", sig: "RADIANS(derece)", desc: "Dereceyi radyana çevirir" },
+        FuncHint { name: "DEGREES", sig: "DEGREES(radyan)", desc: "Radyanı dereceye çevirir" },
+        FuncHint { name: "SUMSQ", sig: "SUMSQ(sayı1, ...)", desc: "Karelerin toplamı" },
         FuncHint { name: "LET", sig: "LET(ad1, değer1, ..., hesaplama)", desc: "Formül içi yerel değişken tanımı" },
         FuncHint { name: "INDIRECT", sig: "INDIRECT(metin_ref)", desc: "Metinden dinamik hücre/aralık referansı (DOLAYLI)" },
         FuncHint { name: "OFFSET", sig: "OFFSET(ref, satır, sütun, [y], [g])", desc: "Kaydırılmış dinamik aralık (KAYDIR)" },
@@ -2686,6 +2806,7 @@ priv fn func_catalog() -> Vec<FuncHint> {
         FuncHint { name: "QUARTILE", sig: "QUARTILE(aralık, çeyrek)", desc: "Çeyreklik değer (0..4)" },
         FuncHint { name: "T.DIST", sig: "T.DIST(x, df, birikimli)", desc: "Student t dağılımı (PDF/CDF)" },
         FuncHint { name: "T.DIST.2T", sig: "T.DIST.2T(x, df)", desc: "Çift kuyruklu Student t olasılığı" },
+        FuncHint { name: "T.DIST.RT", sig: "T.DIST.RT(x, df)", desc: "Sağ kuyruklu Student t olasılığı" },
         FuncHint { name: "T.INV", sig: "T.INV(p, df)", desc: "Ters Student t değeri" },
         FuncHint { name: "T.INV.2T", sig: "T.INV.2T(p, df)", desc: "Çift kuyruklu kritik t değeri" },
         FuncHint { name: "BINOM.DIST", sig: "BINOM.DIST(k, n, p, birikimli)", desc: "Binom dağılımı" },

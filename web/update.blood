@@ -592,7 +592,13 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .GridPointerMove { x, y } => {
             if s.drag is .SelectRange {
-                if hit_cell_at(s, x, y) is .Some(coord) {
+                let rh_w = s.eff_row_header_w()
+                let grid_top = s.grid_top_y()
+                let grid_bottom = s.viewport_h - FOOTER_H - HSCROLL_H
+                let grid_right = s.viewport_w - VSCROLL_W
+                let cx = if x < rh_w { rh_w } else if x >= grid_right { grid_right - 1.0 } else { x }
+                let cy = if y < grid_top { grid_top } else if y >= grid_bottom { grid_bottom - 1.0 } else { y }
+                if hit_cell_at(s, cx, cy) is .Some(coord) {
                     if coord != s.active {
                         s.active = coord
                     }
@@ -601,6 +607,46 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .GridPointerUp => {
             if s.drag is .SelectRange {
+                s.drag = .None
+            }
+        }
+        .ResizeColDrag { col, dx, phase } => {
+            let sh = s.wb.active_sheet
+            let z = s.zoom_scale()
+            let adj = if z > 0.1 { dx / z } else { dx }
+            if phase == 0u8 {
+                let cur_w = s.wb.get_col_width(sh, col)
+                s.drag = .ResizeCol { col, start_x: 0.0, start_w: cur_w }
+            } else if phase == 1u8 {
+                if s.drag is .ResizeCol { col: dc, start_w, .. } {
+                    s.wb.set_col_width(sh, dc, start_w + adj)
+                }
+            } else {
+                if s.drag is .ResizeCol { col: dc, start_w, .. } {
+                    s.wb.set_col_width(sh, dc, start_w + adj)
+                    let final_w = s.wb.get_col_width(sh, dc).to_u32()
+                    s.status_msg = "${core.col_to_letters(dc)} sütun genişliği: ${final_w} px"
+                }
+                s.drag = .None
+            }
+        }
+        .ResizeRowDrag { row, dy, phase } => {
+            let sh = s.wb.active_sheet
+            let z = s.zoom_scale()
+            let adj = if z > 0.1 { dy / z } else { dy }
+            if phase == 0u8 {
+                let cur_h = s.wb.get_row_height(sh, row)
+                s.drag = .ResizeRow { row, start_y: 0.0, start_h: cur_h }
+            } else if phase == 1u8 {
+                if s.drag is .ResizeRow { row: dr, start_h, .. } {
+                    s.wb.set_row_height(sh, dr, start_h + adj)
+                }
+            } else {
+                if s.drag is .ResizeRow { row: dr, start_h, .. } {
+                    s.wb.set_row_height(sh, dr, start_h + adj)
+                    let final_h = s.wb.get_row_height(sh, dr).to_u32()
+                    s.status_msg = "Satır ${dr + 1u32} yüksekliği: ${final_h} px"
+                }
                 s.drag = .None
             }
         }

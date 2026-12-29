@@ -89,6 +89,8 @@ pub enum Msg {
     GridPointerDown { x: f32, y: f32, shift: bool },
     GridPointerMove { x: f32, y: f32 },
     GridPointerUp,
+    ResizeColDrag { col: u32, dx: f32, phase: u8 },
+    ResizeRowDrag { row: u32, dy: f32, phase: u8 },
     StartTypingInCell { text: str },
     SelectRow { row: u32 },
     SelectCol { col: u32 },

@@ -9,13 +9,29 @@ namespace core
 
 // --- 1. Special Functions (Normal Distribution PDF / CDF / Inverse CDF) ---
 
-/// Error function `erf(x)` via Abramowitz & Stegun 7.1.26 (max error < 1.5e-7).
+/// Complementary error function `erfc(x)` without catastrophic left-tail cancellation:
+/// uses Abramowitz & Stegun 7.1.26 directly for `|x| < 3.5` and Laplace's continued fraction for `|x| >= 3.5`.
+pub fn math_erfc(x: f64) -> f64 {
+    if x < 0.0 {
+        return 2.0 - math_erfc(-x)
+    }
+    if x >= 3.5 {
+        let cf: f64 = 0.0
+        let k: i32 = 20i32
+        while k >= 1i32 {
+            cf = (k.to_f64() * 0.5) / (x + cf)
+            k -= 1i32
+        }
+        return (std.f64.exp(-(x * x)) / std.f64.sqrt(std.f64.PI)) / (x + cf)
+    }
+    let t = 1.0 / (1.0 + 0.3275911 * x)
+    (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * std.f64.exp(-(x * x))
+}
+
+/// Error function `erf(x)` via `1 - erfc(|x|)`.
 pub fn math_erf(x: f64) -> f64 {
     let sign: f64 = if x < 0.0 { -1.0 } else { 1.0 }
-    let ax = std.f64.abs(x)
-    let t = 1.0 / (1.0 + 0.3275911 * ax)
-    let y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * std.f64.exp(-(ax * ax))
-    sign * y
+    sign * (1.0 - math_erfc(std.f64.abs(x)))
 }
 
 pub fn norm_pdf(x: f64, mean: f64, sd: f64) -> f64 {
@@ -27,7 +43,11 @@ pub fn norm_pdf(x: f64, mean: f64, sd: f64) -> f64 {
 pub fn norm_cdf(x: f64, mean: f64, sd: f64) -> f64 {
     if sd <= 0.0 { return 0.0 }
     let z = (x - mean) / (sd * std.f64.sqrt(2.0))
-    0.5 * (1.0 + math_erf(z))
+    if z < 0.0 {
+        0.5 * math_erfc(-z)
+    } else {
+        1.0 - 0.5 * math_erfc(z)
+    }
 }
 
 /// Standard normal inverse CDF `Phi^-1(p)` via Peter Acklam's rational approximation (error < 1.15e-9).
