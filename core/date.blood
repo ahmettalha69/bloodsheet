@@ -1,5 +1,37 @@
 namespace core
 
+/// Offset in days between Excel's 1900 date system and 1904 (Mac) date system.
+/// In 1904 mode serial `0` is `1904-01-01`, which corresponds to serial `1462` in 1900 mode.
+pub const DATE1904_OFFSET: f64 = 1462.0
+
+/// Converts a user-facing serial date into the internal 1900-based serial date.
+pub fn date_in(serial: f64, date1904: bool) -> f64 fails { CellError } {
+    if !std.f64.is_finite(serial) {
+        fail .Num
+    }
+    if !date1904 {
+        return serial
+    }
+    if serial < 0.0 {
+        fail .Num
+    }
+    serial + DATE1904_OFFSET
+}
+
+/// Converts an internal 1900-based serial date into a user-facing serial date.
+pub fn date_out(serial: f64, date1904: bool) -> f64 fails { CellError } {
+    if !std.f64.is_finite(serial) {
+        fail .Num
+    }
+    if !date1904 {
+        return serial
+    }
+    if serial < DATE1904_OFFSET {
+        fail .Num
+    }
+    serial - DATE1904_OFFSET
+}
+
 /// Returns true if `y` is a proleptic Gregorian leap year.
 pub fn is_leap_year(y: i64) -> bool {
     (y % 4i64 == 0i64 && y % 100i64 != 0i64) || (y % 400i64 == 0i64)
@@ -287,9 +319,13 @@ pub fn parse_date_string(raw: str) -> Option<f64> {
     .None
 }
 
-/// Formats an Excel serial date as `YYYY-MM-DD`.
-pub fn format_excel_date_iso(serial: f64) -> str {
-    match try serial_to_ymd(serial) {
+/// Formats an Excel serial date as `YYYY-MM-DD` (respecting `date1904`).
+pub fn format_excel_date_iso_ex(serial: f64, date1904: bool) -> str {
+    let s1900 = match try date_in(serial, date1904) {
+        .Ok(v) => v,
+        .Err(_) => return format_number(serial),
+    }
+    match try serial_to_ymd(s1900) {
         .Ok((y, m, d)) => {
             let mm = if m < 10i64 { "0${m}" } else { "${m}" }
             let dd = if d < 10i64 { "0${d}" } else { "${d}" }
@@ -297,4 +333,9 @@ pub fn format_excel_date_iso(serial: f64) -> str {
         }
         .Err(_) => format_number(serial),
     }
+}
+
+/// Formats an Excel serial date (1900 system) as `YYYY-MM-DD`.
+pub fn format_excel_date_iso(serial: f64) -> str {
+    format_excel_date_iso_ex(serial, false)
 }

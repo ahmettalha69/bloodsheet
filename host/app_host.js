@@ -322,6 +322,10 @@ async function openWindow(bytes, width, height, reduced) {
     exportCsv() {
       return copyOut('sheet_export_csv_len', 'sheet_export_csv_copy')
     },
+    exportCsvSafe() {
+      return copyOut('sheet_export_csv_safe_len', 'sheet_export_csv_copy')
+        || copyOut('sheet_export_csv_len', 'sheet_export_csv_copy')
+    },
     exportPrintCsv() {
       return copyOut('sheet_export_print_csv_len', 'sheet_export_csv_copy')
         || copyOut('sheet_export_csv_len', 'sheet_export_csv_copy')
@@ -330,6 +334,15 @@ async function openWindow(bytes, width, height, reduced) {
       const fn = e.sheet_import_xlsx
       if (typeof fn !== 'function') return null
       return withBytes(bytes, (ptr, len) => fn(handle, ptr, len) >>> 0)
+    },
+    importReportFlags() {
+      const fn = e.sheet_import_report_flags
+      if (typeof fn !== 'function') return 0
+      return fn(handle) >>> 0
+    },
+    importReportText() {
+      const raw = copyOut('sheet_import_report_len', 'sheet_import_report_copy')
+      return raw ? decoder.decode(raw) : ''
     },
     exportXlsx() {
       return copyOut('sheet_export_xlsx_len', 'sheet_export_xlsx_copy')
@@ -1493,11 +1506,11 @@ export async function start(opts = {}) {
     send()
   }
 
-  function saveCsv() {
+  function saveCsv(safe = false) {
     if (tornDown || ui.dead) return
     let bytes
     try {
-      bytes = ui.exportCsv()
+      bytes = safe ? ui.exportCsvSafe() : ui.exportCsv()
     } catch (err) {
       handleOpError(err)
       return
@@ -1850,6 +1863,16 @@ export async function start(opts = {}) {
           return
         }
         ui.importXlsx(bytes)
+        if (ui.hasExport('sheet_import_report_flags')) {
+          const flags = ui.importReportFlags()
+          const reportText = ui.importReportText()
+          if (reportText && (flags & (1 | 2 | 16 | 32))) {
+            const firstLine = reportText.split('\n')[0] || reportText
+            const pill = el('save-status')
+            if (pill) pill.title = reportText
+            showSaveStatus(firstLine, (flags & (2 | 32)) ? 'warn' : 'info', false)
+          }
+        }
       } else if (wantsJson) {
         if (!ui.hasExport('sheet_import_json')) {
           showError('Bu derleme JSON içe aktarmayı desteklemiyor.')
@@ -2381,7 +2404,7 @@ export async function start(opts = {}) {
         }
         if (!action) break
         if (action === 1) openCsvPicker()
-        else if (action === 2) saveCsv()
+        else if (action === 2) saveCsv(false)
         else if (action === 3) void copySelectionToClipboard()
         else if (action === 4) void pasteClipboardToSheet()
         else if (action === 5) saveXlsx()
@@ -2394,6 +2417,7 @@ export async function start(opts = {}) {
         else if (action === 12) openBooksModal()
         else if (action === 13) saveChartSvg()
         else if (action === 14) printActiveSheet()
+        else if (action === 15) saveCsv(true)
       }
     } finally {
       draining = false

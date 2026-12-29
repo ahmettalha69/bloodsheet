@@ -1739,6 +1739,12 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             commit_formula_if_dirty(mut s)
             s.pending_action = ACTION_SAVE_CSV
         }
+        .RequestSaveCsvSafe => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_CSV_SAFE
+        }
         .RequestSaveXlsx => {
             s.context_menu = .None
             s.export_menu_open = false
@@ -2877,7 +2883,22 @@ pub fn AppModel.import_csv_host(mut s: AppModel, data: [u8]) -> u32 {
 pub fn AppModel.prepare_export_csv(mut s: AppModel) -> u32 {
     commit_formula_if_dirty(mut s)
     s.export_cache = io.export_csv_bytes(s.wb, s.wb.active_sheet, io.CsvExportOptions {})
-    s.status_msg = "CSV yerel olarak dışa aktarıldı (${s.export_cache.len()} bayt)"
+    s.status_msg = "CSV (ham) yerel olarak dışa aktarıldı (${s.export_cache.len()} bayt)"
+    s.export_cache.len().to_u32()
+}
+
+pub fn AppModel.prepare_export_csv_safe(mut s: AppModel) -> u32 {
+    commit_formula_if_dirty(mut s)
+    let (bytes, stats) = io.export_csv_bytes_ex(s.wb, s.wb.active_sheet, io.CsvExportOptions {
+        export_formulas: false,
+        sanitize_formulas: true,
+    })
+    s.export_cache = move bytes
+    if stats.guarded > 0u32 {
+        s.status_msg = "Güvenli CSV dışa aktarıldı (${stats.guarded} hücre korundu · ${s.export_cache.len()} bayt)"
+    } else {
+        s.status_msg = "Güvenli CSV yerel olarak dışa aktarıldı (${s.export_cache.len()} bayt)"
+    }
     s.export_cache.len().to_u32()
 }
 
@@ -2891,7 +2912,11 @@ pub fn AppModel.prepare_export_print_csv(mut s: AppModel) -> u32 {
 }
 
 pub fn AppModel.import_xlsx_host(mut s: AppModel, data: [u8]) -> u32 {
-    let res = try io.import_xlsx_bytes(mut s.wb, data)
+    let rep = io.XlsxImportReport.new()
+    let res = try io.import_xlsx_bytes_ex(mut s.wb, data, mut rep)
+    s.import_report_flags = rep.flags()
+    s.import_report_cache.clear()
+    s.import_report_cache.push_str(rep.report_lines_tr())
     match res {
         .Ok(stats) => {
             s.active = core.CellCoord.new(0u32, 0u32)
@@ -2899,11 +2924,22 @@ pub fn AppModel.import_xlsx_host(mut s: AppModel, data: [u8]) -> u32 {
             s.scroll_row = 0u32
             s.scroll_col = 0u32
             sync_formula_from_active(mut s)
-            s.status_msg = "XLSX yüklendi: ${stats.sheets} sayfa · ${stats.cells} hücre"
+            let summary = rep.summary_tr()
+            if !summary.is_empty() {
+                s.status_msg = "XLSX yüklendi: ${stats.sheets} sayfa · ${stats.cells} hücre · ${summary}"
+            } else if rep.date1904 {
+                s.status_msg = "XLSX yüklendi: ${stats.sheets} sayfa · ${stats.cells} hücre · 1904 tarih"
+            } else {
+                s.status_msg = "XLSX yüklendi: ${stats.sheets} sayfa · ${stats.cells} hücre"
+            }
             stats.rows
         }
-        .Err(_) => {
-            s.status_msg = "XLSX ayrıştırma hatası"
+        .Err(err) => {
+            if err is .WrongPassword && rep.is_encrypted_or_xls {
+                s.status_msg = "Şifreli .xlsx veya eski .xls desteklenmiyor"
+            } else {
+                s.status_msg = "XLSX ayrıştırma hatası"
+            }
             0xffff_ffffu32
         }
     }

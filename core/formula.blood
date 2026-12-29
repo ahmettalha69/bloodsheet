@@ -71,6 +71,8 @@ priv enum TokenKind {
     Text { s: str },
     Ident { s: str },
     QuotedSheet { s: str },
+    ErrorLit { e: CellError },
+    Hash,
     LParen,
     RParen,
     Comma,
@@ -106,6 +108,27 @@ priv fn is_digit(b: u8) -> bool {
 
 priv fn is_space(b: u8) -> bool {
     b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn match_error_literal(src: str, start: u64) -> Option<(CellError, u64)> {
+    let rem = src.len() - start
+    if rem < 4u64 || src.byte(start) != 35u8 {
+        return .None
+    }
+    let max_len = if rem < 8u64 { rem } else { 8u64 }
+    let up = ascii_upper(src[start..(start + max_len)].clone())
+    if up.starts_with("#DIV/0!") { return .Some((.DivZero, 7u64)) }
+    if up.starts_with("#VALUE!") { return .Some((.Value, 7u64)) }
+    if up.starts_with("#SPILL!") { return .Some((.Spill, 7u64)) }
+    if up.starts_with("#CYCLE!") { return .Some((.Cycle, 7u64)) }
+    if up.starts_with("#PARSE!") { return .Some((.Parse, 7u64)) }
+    if up.starts_with("#NAME?") { return .Some((.Name, 6u64)) }
+    if up.starts_with("#NULL!") { return .Some((.Value, 6u64)) }
+    if up.starts_with("#CALC!") { return .Some((.Value, 6u64)) }
+    if up.starts_with("#REF!") { return .Some((.Ref, 5u64)) }
+    if up.starts_with("#NUM!") { return .Some((.Num, 5u64)) }
+    if up.starts_with("#N/A") { return .Some((.Na, 4u64)) }
+    .None
 }
 
 priv fn tokenize(src: str) -> Vec<TokenKind> fails { CellError } {
@@ -213,6 +236,19 @@ priv fn tokenize(src: str) -> Vec<TokenKind> fails { CellError } {
             toks.push(.Ident { s: src[start..i].clone() })
             continue
         }
+        if b == 35u8 {
+            if i > 0u64 && is_ident_cont(src.byte(i - 1u64)) {
+                toks.push(.Hash)
+                i += 1u64
+                continue
+            }
+            if match_error_literal(src, i) is .Some((err_val, elen)) {
+                toks.push(.ErrorLit { e: err_val })
+                i += elen
+                continue
+            }
+            fail .Parse
+        }
         if b == 40u8 { toks.push(.LParen); i += 1u64; continue }
         if b == 41u8 { toks.push(.RParen); i += 1u64; continue }
         if b == 44u8 { toks.push(.Comma); i += 1u64; continue }
@@ -276,6 +312,8 @@ priv fn clone_tok(t: TokenKind) -> TokenKind {
         .Text { s } => .Text { s: s.clone() },
         .Ident { s } => .Ident { s: s.clone() },
         .QuotedSheet { s } => .QuotedSheet { s: s.clone() },
+        .ErrorLit { e } => .ErrorLit { e },
+        .Hash => .Hash,
         .LParen => .LParen,
         .RParen => .RParen,
         .Comma => .Comma,
@@ -428,8 +466,62 @@ priv fn parse_pow(mut p: Parser, depth: u32) -> u32 fails { CellError } {
     lhs
 }
 
+/// Strips OOXML future-function prefixes (`_xlfn.`, `_xlws.`, `_xleta.`) from an uppercased function name.
+pub fn strip_fn_prefixes(raw_upper: str) -> str {
+    let cur = raw_upper.clone()
+    while true {
+        if cur.starts_with("_XLFN.") {
+            cur = cur[6u64..cur.len()].clone()
+        } else if cur.starts_with("_XLWS.") {
+            cur = cur[6u64..cur.len()].clone()
+        } else if cur.starts_with("_XLETA.") {
+            cur = cur[7u64..cur.len()].clone()
+        } else {
+            break
+        }
+    }
+    cur
+}
+
+/// Strips OOXML LET parameter prefix (`_xlpm.`) case-insensitively.
+pub fn strip_xlpm_prefix(raw: str) -> str {
+    let up = ascii_upper(raw)
+    if up.starts_with("_XLPM.") && raw.len() > 6u64 {
+        raw[6u64..raw.len()].clone()
+    } else {
+        raw.clone()
+    }
+}
+
+priv fn number_to_row_idx(v: f64) -> Option<u32> {
+    if !std.f64.is_finite(v) || v < 1.0 || v > MAX_ROWS.to_f64() {
+        return .None
+    }
+    let iv = std.f64.trunc(v)
+    if std.f64.abs(v - iv) > 1e-12 {
+        return .None
+    }
+    .Some((iv.to_u64() - 1u64).to_u32())
+}
+
+priv fn parse_tok_row_idx(tok: TokenKind) -> Option<u32> {
+    match tok {
+        .Number { v } => number_to_row_idx(v),
+        .Ident { s } => {
+            if parse_row_part(s) is .Some((r, _)) { .Some(r) } else { .None }
+        }
+        _ => .None,
+    }
+}
+
 priv fn parse_ref_or_range(mut p: Parser, move sheet: Option<str>, first_ident: str) -> u32 fails { CellError } {
     if parse_a1(first_ident) is .Some(start_coord) {
+        if p.peek() is .Hash {
+            p.bump()
+            let anchor_id = p.emit(.Cell { target: CellRef { sheet: move sheet, coord: start_coord } })?
+            let args: Vec<u32> = [anchor_id]
+            return p.emit(.Call { name: "ANCHORARRAY", args })?
+        }
         if p.peek() is .Colon {
             p.bump()
             match p.peek() {
@@ -444,10 +536,65 @@ priv fn parse_ref_or_range(mut p: Parser, move sheet: Option<str>, first_ident: 
         }
         return p.emit(.Cell { target: CellRef { sheet: move sheet, coord: start_coord } })?
     }
+    if p.peek() is .Colon {
+        if parse_col_part(first_ident) is .Some((c1, _)) {
+            p.bump()
+            match p.peek() {
+                .Ident { s: second } => {
+                    p.bump()
+                    let .Some((c2, _)) = parse_col_part(second) else { fail .Ref }
+                    let range = CellRange {
+                        start: CellCoord { row: 0u32, col: c1 },
+                        end: CellCoord { row: MAX_ROWS - 1u32, col: c2 },
+                    }.normalized()
+                    return p.emit(.Range { target: RangeRef { sheet: move sheet, range } })?
+                }
+                _ => fail .Parse,
+            }
+        }
+        if parse_row_part(first_ident) is .Some((r1, _)) {
+            p.bump()
+            let .Some(r2) = parse_tok_row_idx(p.peek()) else { fail .Ref }
+            p.bump()
+            let range = CellRange {
+                start: CellCoord { row: r1, col: 0u32 },
+                end: CellCoord { row: r2, col: MAX_COLS - 1u32 },
+            }.normalized()
+            return p.emit(.Range { target: RangeRef { sheet: move sheet, range } })?
+        }
+    }
     if sheet is .None && !(p.peek() is .Colon) && !first_ident.contains("$$") {
-        return p.emit(.Named { name: first_ident.clone() })?
+        let clean = strip_xlpm_prefix(first_ident)
+        return p.emit(.Named { name: clean })?
     }
     fail .Name
+}
+
+priv fn parse_sheet_qualified_ref(mut p: Parser, sheet_name: str) -> u32 fails { CellError } {
+    match p.peek() {
+        .Ident { s: cell_ident } => {
+            p.bump()
+            parse_ref_or_range(mut p, .Some(sheet_name.clone()), cell_ident)?
+        }
+        .Number { v } => {
+            if number_to_row_idx(v) is .Some(r1) {
+                if p.peek_at(1u64) is .Colon {
+                    if parse_tok_row_idx(p.peek_at(2u64)) is .Some(r2) {
+                        p.bump()
+                        p.bump()
+                        p.bump()
+                        let range = CellRange {
+                            start: CellCoord { row: r1, col: 0u32 },
+                            end: CellCoord { row: r2, col: MAX_COLS - 1u32 },
+                        }.normalized()
+                        return p.emit(.Range { target: RangeRef { sheet: .Some(sheet_name.clone()), range } })?
+                    }
+                }
+            }
+            fail .Ref
+        }
+        _ => fail .Ref,
+    }
 }
 
 priv fn parse_primary(mut p: Parser, depth: u32) -> u32 fails { CellError } {
@@ -456,12 +603,30 @@ priv fn parse_primary(mut p: Parser, depth: u32) -> u32 fails { CellError } {
     }
     match p.peek() {
         .Number { v } => {
+            if number_to_row_idx(v) is .Some(r1) {
+                if p.peek_at(1u64) is .Colon {
+                    if parse_tok_row_idx(p.peek_at(2u64)) is .Some(r2) {
+                        p.bump()
+                        p.bump()
+                        p.bump()
+                        let range = CellRange {
+                            start: CellCoord { row: r1, col: 0u32 },
+                            end: CellCoord { row: r2, col: MAX_COLS - 1u32 },
+                        }.normalized()
+                        return p.emit(.Range { target: RangeRef { sheet: .None, range } })?
+                    }
+                }
+            }
             p.bump()
             p.emit(.Number { v })?
         }
         .Text { s } => {
             p.bump()
             p.emit(.Text { s: s.clone() })?
+        }
+        .ErrorLit { e } => {
+            p.bump()
+            p.emit(.Error { e })?
         }
         .LParen => {
             p.bump()
@@ -478,25 +643,13 @@ priv fn parse_primary(mut p: Parser, depth: u32) -> u32 fails { CellError } {
                 fail .Parse
             }
             p.bump()
-            match p.peek() {
-                .Ident { s: cell_ident } => {
-                    p.bump()
-                    parse_ref_or_range(mut p, .Some(sheet_name.clone()), cell_ident)?
-                }
-                _ => fail .Ref,
-            }
+            parse_sheet_qualified_ref(mut p, sheet_name)?
         }
         .Ident { s: ident } => {
             if p.peek_at(1u64) is .Bang {
                 p.bump()
                 p.bump()
-                match p.peek() {
-                    .Ident { s: cell_ident } => {
-                        p.bump()
-                        return parse_ref_or_range(mut p, .Some(ident.clone()), cell_ident)?
-                    }
-                    _ => fail .Ref,
-                }
+                return parse_sheet_qualified_ref(mut p, ident)?
             }
             if p.peek_at(1u64) is .LParen {
                 p.bump()
@@ -517,7 +670,7 @@ priv fn parse_primary(mut p: Parser, depth: u32) -> u32 fails { CellError } {
                     fail .Parse
                 }
                 p.bump()
-                return p.emit(.Call { name: ascii_upper(ident), args })?
+                return p.emit(.Call { name: strip_fn_prefixes(ascii_upper(ident)), args })?
             }
             p.bump()
             let up = ascii_upper(ident)
@@ -607,16 +760,60 @@ pub fn extract_formula_refs_lenient(raw: str) -> Vec<DepRef> {
                     i += 2u64
                 }
             }
+            .Number { v } => {
+                if number_to_row_idx(v) is .Some(r1) {
+                    if i + 2u64 < n && toks[i + 1u64] is .Colon {
+                        if parse_tok_row_idx(toks[i + 2u64]) is .Some(r2) {
+                            deps.push(.Range {
+                                target: RangeRef {
+                                    sheet: .None,
+                                    range: CellRange {
+                                        start: CellCoord { row: r1, col: 0u32 },
+                                        end: CellCoord { row: r2, col: MAX_COLS - 1u32 },
+                                    }.normalized(),
+                                },
+                            })
+                            i += 3u64
+                            continue
+                        }
+                    }
+                }
+                i += 1u64
+                continue
+            }
             _ => {
                 i += 1u64
                 continue
             }
         }
         if i < n {
-            if toks[i] is .Ident { s: ident } {
+            if toks[i] is .Number { v } {
+                if number_to_row_idx(v) is .Some(r1) {
+                    if i + 2u64 < n && toks[i + 1u64] is .Colon {
+                        if parse_tok_row_idx(toks[i + 2u64]) is .Some(r2) {
+                            deps.push(.Range {
+                                target: RangeRef {
+                                    sheet: move sheet_opt,
+                                    range: CellRange {
+                                        start: CellCoord { row: r1, col: 0u32 },
+                                        end: CellCoord { row: r2, col: MAX_COLS - 1u32 },
+                                    }.normalized(),
+                                },
+                            })
+                            i += 3u64
+                            continue
+                        }
+                    }
+                }
+            } else if toks[i] is .Ident { s: ident } {
                 let is_call = i + 1u64 < n && toks[i + 1u64] is .LParen
                 if !is_call {
                     if parse_a1(ident) is .Some(c1) {
+                        if i + 1u64 < n && toks[i + 1u64] is .Hash {
+                            deps.push(.Cell { target: CellRef { sheet: move sheet_opt, coord: c1 } })
+                            i += 2u64
+                            continue
+                        }
                         if i + 2u64 < n && toks[i + 1u64] is .Colon {
                             if toks[i + 2u64] is .Ident { s: ident2 } {
                                 if parse_a1(ident2) is .Some(c2) {
@@ -634,10 +831,42 @@ pub fn extract_formula_refs_lenient(raw: str) -> Vec<DepRef> {
                         deps.push(.Cell { target: CellRef { sheet: move sheet_opt, coord: c1 } })
                         i += 1u64
                         continue
+                    } else if i + 2u64 < n && toks[i + 1u64] is .Colon {
+                        if parse_col_part(ident) is .Some((col1, _)) {
+                            if toks[i + 2u64] is .Ident { s: ident2 } {
+                                if parse_col_part(ident2) is .Some((col2, _)) {
+                                    deps.push(.Range {
+                                        target: RangeRef {
+                                            sheet: move sheet_opt,
+                                            range: CellRange {
+                                                start: CellCoord { row: 0u32, col: col1 },
+                                                end: CellCoord { row: MAX_ROWS - 1u32, col: col2 },
+                                            }.normalized(),
+                                        },
+                                    })
+                                    i += 3u64
+                                    continue
+                                }
+                            }
+                        } else if parse_row_part(ident) is .Some((row1, _)) {
+                            if parse_tok_row_idx(toks[i + 2u64]) is .Some(row2) {
+                                deps.push(.Range {
+                                    target: RangeRef {
+                                        sheet: move sheet_opt,
+                                        range: CellRange {
+                                            start: CellCoord { row: row1, col: 0u32 },
+                                            end: CellCoord { row: row2, col: MAX_COLS - 1u32 },
+                                        }.normalized(),
+                                    },
+                                })
+                                i += 3u64
+                                continue
+                            }
+                        }
                     } else if sheet_opt is .None {
                         let up = ascii_upper(ident)
                         if up != "TRUE" && up != "FALSE" && ident != "DOĞRU" && ident != "YANLIŞ" {
-                            deps.push(.Named { name: ident.clone() })
+                            deps.push(.Named { name: strip_xlpm_prefix(ident) })
                         }
                     }
                 }
@@ -650,7 +879,62 @@ pub fn extract_formula_refs_lenient(raw: str) -> Vec<DepRef> {
     deps
 }
 
-/// Shifts relative (non-`$`) A1 references in `raw` by `(row_delta, col_delta)` for Autofill / Copy-Paste.
+priv fn format_col_part(col: u32, abs_col: bool) -> str {
+    let p = if abs_col { "$$" } else { "" }
+    let l = col_to_letters(col)
+    "${p}${l}"
+}
+
+priv fn format_row_part(row: u32, abs_row: bool) -> str {
+    let p = if abs_row { "$$" } else { "" }
+    let r1 = row.to_u64() + 1u64
+    "${p}${r1}"
+}
+
+priv fn scan_row_or_ident(raw: str, start: u64) -> u64 {
+    let n = raw.len()
+    let j = start
+    if j < n && raw.byte(j) == 36u8 {
+        j += 1u64
+    }
+    while j < n && is_digit(raw.byte(j)) {
+        j += 1u64
+    }
+    j
+}
+
+priv fn shift_axis_structural(a: i64, b: i64, at: i64, delta: i64, max_bound: i64) -> Option<(u32, u32)> {
+    let swapped = a > b
+    let lo = if swapped { b } else { a }
+    let hi = if swapped { a } else { b }
+    let nlo = lo
+    let nhi = hi
+    if delta > 0i64 {
+        if lo >= at { nlo = lo + delta }
+        if hi >= at { nhi = hi + delta }
+    } else if delta < 0i64 {
+        if at < lo {
+            nlo = lo + delta
+            nhi = hi + delta
+        } else if at >= lo && at <= hi {
+            if lo == hi {
+                return .None
+            }
+            nhi = hi + delta
+        }
+    }
+    if nlo < 0i64 || nhi < 0i64 || nlo >= max_bound || nhi >= max_bound {
+        return .None
+    }
+    if swapped {
+        .Some((nhi.to_u32(), nlo.to_u32()))
+    } else {
+        .Some((nlo.to_u32(), nhi.to_u32()))
+    }
+}
+
+/// Shifts relative (non-`$`) A1, full-column (`A:D`), full-row (`1:5`), and spill (`A1#`) references
+/// in `raw` by `(row_delta, col_delta)` for Autofill / Copy-Paste / Shared Formulas.
 pub fn shift_formula_relative(raw: str, row_delta: i32, col_delta: i32) -> str {
     if !raw.trim().starts_with("=") || (row_delta == 0i32 && col_delta == 0i32) {
         return raw.clone()
@@ -698,6 +982,38 @@ pub fn shift_formula_relative(raw: str, row_delta: i32, col_delta: i32) -> str {
             }
             continue
         }
+        // Full-row range starting with digits (e.g., 1:5 or 1:$5)
+        if is_digit(b) {
+            let prev_ok = i == 0u64 || (!is_ident_cont(raw.byte(i - 1u64)) && raw.byte(i - 1u64) != 46u8)
+            let end1 = scan_row_or_ident(raw, i)
+            if prev_ok && end1 < n && raw.byte(end1) == 58u8 {
+                let start2 = end1 + 1u64
+                let end2 = scan_row_or_ident(raw, start2)
+                let after_ok = end2 >= n || (!is_ident_cont(raw.byte(end2)) && raw.byte(end2) != 40u8 && raw.byte(end2) != 33u8)
+                if after_ok && end2 > start2 {
+                    let t1 = raw[i..end1].clone()
+                    let t2 = raw[start2..end2].clone()
+                    if parse_row_part(t1) is .Some((r1, a1)) {
+                        if parse_row_part(t2) is .Some((r2, a2)) {
+                            let nr1 = if a1 { r1.to_i64() } else { r1.to_i64() + row_delta.to_i64() }
+                            let nr2 = if a2 { r2.to_i64() } else { r2.to_i64() + row_delta.to_i64() }
+                            if nr1 < 0i64 || nr1 >= MAX_ROWS.to_i64() || nr2 < 0i64 || nr2 >= MAX_ROWS.to_i64() {
+                                out.push_str("#REF!")
+                            } else {
+                                out.push_str(format_row_part(nr1.to_u32(), a1))
+                                out.push_byte(58u8)
+                                out.push_str(format_row_part(nr2.to_u32(), a2))
+                            }
+                            i = end2
+                            continue
+                        }
+                    }
+                }
+            }
+            out.push_byte(b)
+            i += 1u64
+            continue
+        }
         if is_ident_start(b) {
             let start = i
             i += 1u64
@@ -712,6 +1028,9 @@ pub fn shift_formula_relative(raw: str, row_delta: i32, col_delta: i32) -> str {
                     let nc = if r.abs_col { r.coord.col.to_i64() } else { r.coord.col.to_i64() + col_delta.to_i64() }
                     if nr < 0i64 || nr >= MAX_ROWS.to_i64() || nc < 0i64 || nc >= MAX_COLS.to_i64() {
                         out.push_str("#REF!")
+                        if i < n && raw.byte(i) == 35u8 {
+                            i += 1u64
+                        }
                     } else {
                         let shifted = ParsedA1Ref {
                             coord: CellCoord { row: nr.to_u32(), col: nc.to_u32() },
@@ -721,6 +1040,54 @@ pub fn shift_formula_relative(raw: str, row_delta: i32, col_delta: i32) -> str {
                         out.push_str(format_a1_ref(shifted))
                     }
                     continue
+                }
+                // Full-column range (A:D, $A:$D) or $-prefixed full-row range ($1:$5, $1:5)
+                if next_b == 58u8 {
+                    let start2 = i + 1u64
+                    if parse_col_part(tok) is .Some((c1, a1)) {
+                        if start2 < n && is_ident_start(raw.byte(start2)) {
+                            let end2 = start2 + 1u64
+                            while end2 < n && is_ident_cont(raw.byte(end2)) {
+                                end2 += 1u64
+                            }
+                            let nb2: u8 = if end2 < n { raw.byte(end2) } else { 0u8 }
+                            if nb2 != 40u8 && nb2 != 33u8 {
+                                let tok2 = raw[start2..end2].clone()
+                                if parse_col_part(tok2) is .Some((c2, a2)) {
+                                    let nc1 = if a1 { c1.to_i64() } else { c1.to_i64() + col_delta.to_i64() }
+                                    let nc2 = if a2 { c2.to_i64() } else { c2.to_i64() + col_delta.to_i64() }
+                                    if nc1 < 0i64 || nc1 >= MAX_COLS.to_i64() || nc2 < 0i64 || nc2 >= MAX_COLS.to_i64() {
+                                        out.push_str("#REF!")
+                                    } else {
+                                        out.push_str(format_col_part(nc1.to_u32(), a1))
+                                        out.push_byte(58u8)
+                                        out.push_str(format_col_part(nc2.to_u32(), a2))
+                                    }
+                                    i = end2
+                                    continue
+                                }
+                            }
+                        }
+                    } else if parse_row_part(tok) is .Some((r1, a1)) {
+                        let end2 = scan_row_or_ident(raw, start2)
+                        let after_ok = end2 >= n || (!is_ident_cont(raw.byte(end2)) && raw.byte(end2) != 40u8 && raw.byte(end2) != 33u8)
+                        if after_ok && end2 > start2 {
+                            let tok2 = raw[start2..end2].clone()
+                            if parse_row_part(tok2) is .Some((r2, a2)) {
+                                let nr1 = if a1 { r1.to_i64() } else { r1.to_i64() + row_delta.to_i64() }
+                                let nr2 = if a2 { r2.to_i64() } else { r2.to_i64() + row_delta.to_i64() }
+                                if nr1 < 0i64 || nr1 >= MAX_ROWS.to_i64() || nr2 < 0i64 || nr2 >= MAX_ROWS.to_i64() {
+                                    out.push_str("#REF!")
+                                } else {
+                                    out.push_str(format_row_part(nr1.to_u32(), a1))
+                                    out.push_byte(58u8)
+                                    out.push_str(format_row_part(nr2.to_u32(), a2))
+                                }
+                                i = end2
+                                continue
+                            }
+                        }
+                    }
                 }
             }
             out.push_str(tok)
@@ -739,7 +1106,8 @@ pub struct StructuralShift {
     pub delta: i32
 }
 
-/// Rewrites A1 references in `raw` after a structural row/col insert (`delta = +1`) or delete (`delta = -1`).
+/// Rewrites A1, full-column (`A:D`), full-row (`1:5`), and spill (`A1#`) references in `raw`
+/// after a structural row/col insert (`delta = +1`) or delete (`delta = -1`).
 /// Only rewrites refs targeting `target_sheet_name` (or unqualified local refs when `same_sheet` is true).
 pub fn shift_formula_structural(raw: str, same_sheet: bool, target_sheet_name: str, sh: StructuralShift) -> str {
     if !raw.trim().starts_with("=") || sh.delta == 0i32 {
@@ -802,6 +1170,40 @@ pub fn shift_formula_structural(raw: str, same_sheet: bool, target_sheet_name: s
             }
             continue
         }
+        if is_digit(b) {
+            let applies = if expect_sheet_ref { cur_sheet_matches } else { same_sheet }
+            let prev_ok = i == 0u64 || (!is_ident_cont(raw.byte(i - 1u64)) && raw.byte(i - 1u64) != 46u8)
+            let end1 = scan_row_or_ident(raw, i)
+            if applies && prev_ok && end1 < n && raw.byte(end1) == 58u8 {
+                let start2 = end1 + 1u64
+                let end2 = scan_row_or_ident(raw, start2)
+                let after_ok = end2 >= n || (!is_ident_cont(raw.byte(end2)) && raw.byte(end2) != 40u8 && raw.byte(end2) != 33u8)
+                if after_ok && end2 > start2 {
+                    let t1 = raw[i..end1].clone()
+                    let t2 = raw[start2..end2].clone()
+                    if parse_row_part(t1) is .Some((r1, a1)) {
+                        if parse_row_part(t2) is .Some((r2, a2)) {
+                            expect_sheet_ref = false
+                            if !sh.is_row {
+                                out.push_str(raw[i..end2].clone())
+                            } else if shift_axis_structural(r1.to_i64(), r2.to_i64(), sh.at.to_i64(), sh.delta.to_i64(), MAX_ROWS.to_i64()) is .Some((nr1, nr2)) {
+                                out.push_str(format_row_part(nr1, a1))
+                                out.push_byte(58u8)
+                                out.push_str(format_row_part(nr2, a2))
+                            } else {
+                                out.push_str("#REF!")
+                            }
+                            i = end2
+                            continue
+                        }
+                    }
+                }
+            }
+            expect_sheet_ref = false
+            out.push_byte(b)
+            i += 1u64
+            continue
+        }
         if is_ident_start(b) {
             let start = i
             i += 1u64
@@ -850,6 +1252,9 @@ pub fn shift_formula_structural(raw: str, same_sheet: bool, target_sheet_name: s
                     }
                     if invalid || mut_row < 0i64 || mut_row >= MAX_ROWS.to_i64() || mut_col < 0i64 || mut_col >= MAX_COLS.to_i64() {
                         out.push_str("#REF!")
+                        if i < n && raw.byte(i) == 35u8 {
+                            i += 1u64
+                        }
                     } else {
                         out.push_str(format_a1_ref(ParsedA1Ref {
                             coord: CellCoord { row: mut_row.to_u32(), col: mut_col.to_u32() },
@@ -862,6 +1267,55 @@ pub fn shift_formula_structural(raw: str, same_sheet: bool, target_sheet_name: s
                         expect_sheet_ref = false
                     }
                     continue
+                }
+                if next_b == 58u8 {
+                    let start2 = i + 1u64
+                    if parse_col_part(tok) is .Some((c1, a1)) {
+                        if start2 < n && is_ident_start(raw.byte(start2)) {
+                            let end2 = start2 + 1u64
+                            while end2 < n && is_ident_cont(raw.byte(end2)) {
+                                end2 += 1u64
+                            }
+                            let nb2: u8 = if end2 < n { raw.byte(end2) } else { 0u8 }
+                            if nb2 != 40u8 && nb2 != 33u8 {
+                                let tok2 = raw[start2..end2].clone()
+                                if parse_col_part(tok2) is .Some((c2, a2)) {
+                                    expect_sheet_ref = false
+                                    if sh.is_row {
+                                        out.push_str(raw[start..end2].clone())
+                                    } else if shift_axis_structural(c1.to_i64(), c2.to_i64(), sh.at.to_i64(), sh.delta.to_i64(), MAX_COLS.to_i64()) is .Some((nc1, nc2)) {
+                                        out.push_str(format_col_part(nc1, a1))
+                                        out.push_byte(58u8)
+                                        out.push_str(format_col_part(nc2, a2))
+                                    } else {
+                                        out.push_str("#REF!")
+                                    }
+                                    i = end2
+                                    continue
+                                }
+                            }
+                        }
+                    } else if parse_row_part(tok) is .Some((r1, a1)) {
+                        let end2 = scan_row_or_ident(raw, start2)
+                        let after_ok = end2 >= n || (!is_ident_cont(raw.byte(end2)) && raw.byte(end2) != 40u8 && raw.byte(end2) != 33u8)
+                        if after_ok && end2 > start2 {
+                            let tok2 = raw[start2..end2].clone()
+                            if parse_row_part(tok2) is .Some((r2, a2)) {
+                                expect_sheet_ref = false
+                                if !sh.is_row {
+                                    out.push_str(raw[start..end2].clone())
+                                } else if shift_axis_structural(r1.to_i64(), r2.to_i64(), sh.at.to_i64(), sh.delta.to_i64(), MAX_ROWS.to_i64()) is .Some((nr1, nr2)) {
+                                    out.push_str(format_row_part(nr1, a1))
+                                    out.push_byte(58u8)
+                                    out.push_str(format_row_part(nr2, a2))
+                                } else {
+                                    out.push_str("#REF!")
+                                }
+                                i = end2
+                                continue
+                            }
+                        }
+                    }
                 }
             }
             if next_b != 58u8 {
@@ -877,4 +1331,463 @@ pub fn shift_formula_structural(raw: str, same_sheet: bool, target_sheet_name: s
         i += 1u64
     }
     out.to_str() ?? raw.clone()
+}
+
+/// Translates Turkish spreadsheet function names to canonical Excel OOXML English names
+/// without rewriting distinct Excel functions (e.g., keeping `CEILING`, `CONCATENATE`, `TDIST` intact).
+pub fn export_fn_name_tr_to_en(upper_clean: str) -> str {
+    if upper_clean == "TOPLA" { return "SUM" }
+    if upper_clean == "AVG" || upper_clean == "ORTALAMA" { return "AVERAGE" }
+    if upper_clean == "MAK" { return "MAX" }
+    if upper_clean == "SAY" { return "COUNT" }
+    if upper_clean == "BAĞ_DEĞ_DOLU_SAY" || upper_clean == "BAG_DEG_DOLU_SAY" { return "COUNTA" }
+    if upper_clean == "BOŞLUKSAY" || upper_clean == "BOSLUKSAY" { return "COUNTBLANK" }
+    if upper_clean == "EĞER" || upper_clean == "EGER" { return "IF" }
+    if upper_clean == "VE" { return "AND" }
+    if upper_clean == "VEYA" { return "OR" }
+    if upper_clean == "DEĞİL" || upper_clean == "DEGIL" { return "NOT" }
+    if upper_clean == "EĞERHATA" || upper_clean == "EGERHATA" { return "IFERROR" }
+    if upper_clean == "EĞERYOKSA" || upper_clean == "EGERYOKSA" { return "IFNA" }
+    if upper_clean == "ÇOKEĞER" || upper_clean == "COKEGER" { return "IFS" }
+    if upper_clean == "YUVARLA" { return "ROUND" }
+    if upper_clean == "MUTLAK" { return "ABS" }
+    if upper_clean == "TABANAYUVARLA" { return "FLOOR" }
+    if upper_clean == "TAVANAYUVARLA" { return "CEILING" }
+    if upper_clean == "KAREKÖK" || upper_clean == "KAREKOK" { return "SQRT" }
+    if upper_clean == "KUVVET" { return "POWER" }
+    if upper_clean == "UZUNLUK" { return "LEN" }
+    if upper_clean == "BİRLEŞTİR" || upper_clean == "BIRLESTIR" { return "CONCAT" }
+    if upper_clean == "BÜYÜKHARF" || upper_clean == "BUYUKHARF" { return "UPPER" }
+    if upper_clean == "KÜÇÜKHARF" || upper_clean == "KUCUKHARF" { return "LOWER" }
+    if upper_clean == "KIRP" { return "TRIM" }
+    if upper_clean == "DÜŞEYARA" || upper_clean == "DUSEYARA" { return "VLOOKUP" }
+    if upper_clean == "YATAYARA" { return "HLOOKUP" }
+    if upper_clean == "ÇAPRAZARA" || upper_clean == "CAPRAZARA" { return "XLOOKUP" }
+    if upper_clean == "İNDİS" || upper_clean == "INDIS" { return "INDEX" }
+    if upper_clean == "KAÇINCI" || upper_clean == "KACINCI" { return "MATCH" }
+    if upper_clean == "ELEMAN" { return "CHOOSE" }
+    if upper_clean == "ETOPLA" { return "SUMIF" }
+    if upper_clean == "ÇOKETOPLA" || upper_clean == "COKETOPLA" { return "SUMIFS" }
+    if upper_clean == "EĞERSAY" || upper_clean == "EGERSAY" { return "COUNTIF" }
+    if upper_clean == "ÇOKEĞERSAY" || upper_clean == "COKEGERSAY" { return "COUNTIFS" }
+    if upper_clean == "EĞERORTALAMA" || upper_clean == "EGERORTALAMA" { return "AVERAGEIF" }
+    if upper_clean == "ÇOKEĞERORTALAMA" || upper_clean == "COKEGERORTALAMA" { return "AVERAGEIFS" }
+    if upper_clean == "ÇOKMAK" || upper_clean == "COKMAK" { return "MAXIFS" }
+    if upper_clean == "ÇOKMİN" || upper_clean == "COKMIN" { return "MINIFS" }
+    if upper_clean == "TARİH" || upper_clean == "TARIH" { return "DATE" }
+    if upper_clean == "ZAMAN" { return "TIME" }
+    if upper_clean == "BUGÜN" || upper_clean == "BUGUN" { return "TODAY" }
+    if upper_clean == "ŞİMDİ" || upper_clean == "SIMDI" { return "NOW" }
+    if upper_clean == "YIL" { return "YEAR" }
+    if upper_clean == "AY" { return "MONTH" }
+    if upper_clean == "GÜN" || upper_clean == "GUN" { return "DAY" }
+    if upper_clean == "HAFTANINGÜNÜ" || upper_clean == "HAFTANINGUNU" { return "WEEKDAY" }
+    if upper_clean == "SERİTARİH" || upper_clean == "SERITARIH" { return "EDATE" }
+    if upper_clean == "SERİAY" || upper_clean == "SERIAY" { return "EOMONTH" }
+    if upper_clean == "TAMİŞGÜNÜ" || upper_clean == "TAMISGUNU" { return "NETWORKDAYS" }
+    if upper_clean == "TARİHSAYISI" || upper_clean == "TARIHSAYISI" { return "DATEVALUE" }
+    if upper_clean == "EBOŞSA" || upper_clean == "EBOSSA" { return "ISBLANK" }
+    if upper_clean == "EHATALIYSA" { return "ISERROR" }
+    if upper_clean == "ESAYIYSA" { return "ISNUMBER" }
+    if upper_clean == "EMETİNSE" || upper_clean == "EMETINSE" { return "ISTEXT" }
+    if upper_clean == "SATIR" { return "ROW" }
+    if upper_clean == "SÜTUN" || upper_clean == "SUTUN" { return "COLUMN" }
+    if upper_clean == "SATIRSAY" { return "ROWS" }
+    if upper_clean == "SÜTUNSAY" || upper_clean == "SUTUNSAY" { return "COLUMNS" }
+    if upper_clean == "SOLDAN" { return "LEFT" }
+    if upper_clean == "SAĞDAN" || upper_clean == "SAGDAN" { return "RIGHT" }
+    if upper_clean == "PARÇAAL" || upper_clean == "PARCAAL" { return "MID" }
+    if upper_clean == "BUL" { return "FIND" }
+    if upper_clean == "MBUL" { return "SEARCH" }
+    if upper_clean == "YERİNEKOY" || upper_clean == "YERINEKOY" { return "SUBSTITUTE" }
+    if upper_clean == "DEĞİŞTİR" || upper_clean == "DEGISTIR" { return "REPLACE" }
+    if upper_clean == "METİNBİRLEŞTİR" || upper_clean == "METINBIRLESTIR" { return "TEXTJOIN" }
+    if upper_clean == "SAYIYAÇEVİR" || upper_clean == "SAYIYACEVIR" { return "VALUE" }
+    if upper_clean == "METNEÇEVİR" || upper_clean == "METNECEVIR" { return "TEXT" }
+    if upper_clean == "YİNELE" || upper_clean == "YINELE" { return "REPT" }
+    if upper_clean == "YAZIM.DÜZENİ" || upper_clean == "YAZIM.DUZENI" { return "PROPER" }
+    if upper_clean == "ORTANCA" { return "MEDIAN" }
+    if upper_clean == "ENÇOK_OLAN" { return "MODE.SNGL" }
+    if upper_clean == "STDSAPMA" { return "STDEV.S" }
+    if upper_clean == "TOPLA.ÇARPIM" || upper_clean == "TOPLA.CARPIM" { return "SUMPRODUCT" }
+    if upper_clean == "ALTTOPLAM" { return "SUBTOTAL" }
+    if upper_clean == "TAMSAYI" { return "INT" }
+    if upper_clean == "İŞARET" || upper_clean == "ISARET" { return "SIGN" }
+    if upper_clean == "DEVRESEL_ÖDEME" || upper_clean == "DEVRESEL_ODEME" { return "PMT" }
+    if upper_clean == "GD" { return "FV" }
+    if upper_clean == "BD" { return "PV" }
+    if upper_clean == "NBD" { return "NPV" }
+    if upper_clean == "İÇ_VERİM_ORANI" || upper_clean == "IC_VERIM_ORANI" { return "IRR" }
+    if upper_clean == "FİLTRE" || upper_clean == "FILTRE" { return "FILTER" }
+    if upper_clean == "BENZERSİZ" || upper_clean == "BENZERSIZ" { return "UNIQUE" }
+    if upper_clean == "SIRALA" { return "SORT" }
+    if upper_clean == "SIRA" { return "SEQUENCE" }
+    if upper_clean == "MİNİGRAFİK" || upper_clean == "MINIGRAFIK" { return "SPARKLINE" }
+    if upper_clean == "NORM.DAĞ" || upper_clean == "NORM.DAG" || upper_clean == "NORMDAĞ" { return "NORM.DIST" }
+    if upper_clean == "NORM.TERS" || upper_clean == "NORMTERS" { return "NORM.INV" }
+    if upper_clean == "TAHMİN" || upper_clean == "TAHMIN" { return "FORECAST.LINEAR" }
+    if upper_clean == "KORELASYON" { return "CORREL" }
+    if upper_clean == "EĞİM" || upper_clean == "EGIM" { return "SLOPE" }
+    if upper_clean == "KESME" { return "INTERCEPT" }
+    if upper_clean == "RKARE" { return "RSQ" }
+    if upper_clean == "DETERMİNANT" || upper_clean == "DETERMINANT" { return "MDETERM" }
+    if upper_clean == "DİZİ_TERS" || upper_clean == "DIZI_TERS" { return "MINVERSE" }
+    if upper_clean == "DÇARP" || upper_clean == "DCARP" { return "MMULT" }
+    if upper_clean == "DEVRİK_DÖNÜŞÜM" || upper_clean == "DEVRIK_DONUSUM" { return "TRANSPOSE" }
+    if upper_clean == "BÜYÜK" || upper_clean == "BUYUK" { return "LARGE" }
+    if upper_clean == "KÜÇÜK" || upper_clean == "KUCUK" { return "SMALL" }
+    if upper_clean == "DÖRTTEBİR" || upper_clean == "DORTTEBIR" { return "QUARTILE.INC" }
+    if upper_clean == "DOLAYLI" { return "INDIRECT" }
+    if upper_clean == "KAYDIR" { return "OFFSET" }
+    if upper_clean == "DÜŞEYYIĞ" || upper_clean == "DUSEYYIG" { return "VSTACK" }
+    if upper_clean == "YATAYYIĞ" || upper_clean == "YATAYYIG" { return "HSTACK" }
+    if upper_clean == "SÜTUNA" || upper_clean == "SUTUNA" { return "TOCOL" }
+    if upper_clean == "SATIRA" { return "TOROW" }
+    if upper_clean == "AL" { return "TAKE" }
+    if upper_clean == "BIRAK" { return "DROP" }
+    if upper_clean == "SÜTUNSEÇ" || upper_clean == "SUTUNSEC" { return "CHOOSECOLS" }
+    if upper_clean == "SATIRSEÇ" || upper_clean == "SATIRSEC" { return "CHOOSEROWS" }
+    if upper_clean == "T.TESTİ" { return "T.TEST" }
+    if upper_clean == "GÜVENİLİRLİK.NORM" || upper_clean == "GUVENILIRLIK.NORM" { return "CONFIDENCE.NORM" }
+    if upper_clean == "GÜVENİLİRLİK.T" || upper_clean == "GUVENILIRLIK.T" { return "CONFIDENCE.T" }
+    if upper_clean == "ÇARPIKLIK" || upper_clean == "CARPIKLIK" { return "SKEW" }
+    if upper_clean == "BASIKLIK" { return "KURT" }
+    if upper_clean == "KOVARYANS.P" { return "COVARIANCE.P" }
+    if upper_clean == "KOVARYANS.S" { return "COVARIANCE.S" }
+    if upper_clean == "STHYX" { return "STEYX" }
+    if upper_clean == "KARMAŞIK" || upper_clean == "KARMASIK" { return "COMPLEX" }
+    upper_clean.clone()
+}
+
+priv fn ooxml_fn_prefix(en_upper: str) -> str {
+    if en_upper == "FILTER" || en_upper == "SORT" {
+        return "_xlfn._xlws."
+    }
+    if en_upper == "XLOOKUP" || en_upper == "XMATCH" || en_upper == "IFS" || en_upper == "SWITCH"
+        || en_upper == "IFNA" || en_upper == "XOR" || en_upper == "MAXIFS" || en_upper == "MINIFS"
+        || en_upper == "TEXTJOIN" || en_upper == "CONCAT" || en_upper == "LET" || en_upper == "LAMBDA"
+        || en_upper == "SEQUENCE" || en_upper == "RANDARRAY" || en_upper == "UNIQUE" || en_upper == "SORTBY"
+        || en_upper == "VSTACK" || en_upper == "HSTACK" || en_upper == "TOCOL" || en_upper == "TOROW"
+        || en_upper == "TAKE" || en_upper == "DROP" || en_upper == "CHOOSECOLS" || en_upper == "CHOOSEROWS"
+        || en_upper == "WRAPROWS" || en_upper == "WRAPCOLS" || en_upper == "EXPAND"
+        || en_upper == "TEXTSPLIT" || en_upper == "TEXTBEFORE" || en_upper == "TEXTAFTER"
+        || en_upper == "ANCHORARRAY" || en_upper == "SINGLE"
+        || en_upper == "STDEV.S" || en_upper == "STDEV.P" || en_upper == "VAR.S" || en_upper == "VAR.P"
+        || en_upper == "NORM.DIST" || en_upper == "NORM.INV" || en_upper == "NORM.S.DIST" || en_upper == "NORM.S.INV"
+        || en_upper == "T.DIST" || en_upper == "T.DIST.2T" || en_upper == "T.DIST.RT"
+        || en_upper == "T.INV" || en_upper == "T.INV.2T" || en_upper == "T.TEST"
+        || en_upper == "CHISQ.DIST" || en_upper == "CHISQ.DIST.RT" || en_upper == "CHISQ.INV" || en_upper == "CHISQ.INV.RT" || en_upper == "CHISQ.TEST"
+        || en_upper == "F.DIST" || en_upper == "F.DIST.RT" || en_upper == "F.INV" || en_upper == "F.INV.RT" || en_upper == "F.TEST"
+        || en_upper == "CONFIDENCE.NORM" || en_upper == "CONFIDENCE.T"
+        || en_upper == "COVARIANCE.P" || en_upper == "COVARIANCE.S"
+        || en_upper == "BINOM.DIST" || en_upper == "BINOM.INV" || en_upper == "POISSON.DIST"
+        || en_upper == "EXPON.DIST" || en_upper == "GAMMA.DIST" || en_upper == "LOGNORM.DIST" || en_upper == "WEIBULL.DIST" || en_upper == "Z.TEST"
+        || en_upper == "RANK.EQ" || en_upper == "RANK.AVG"
+        || en_upper == "PERCENTILE.INC" || en_upper == "PERCENTILE.EXC"
+        || en_upper == "QUARTILE.INC" || en_upper == "QUARTILE.EXC"
+        || en_upper == "MODE.SNGL" || en_upper == "MODE.MULT"
+        || en_upper == "FORECAST.LINEAR"
+        || en_upper == "CEILING.MATH" || en_upper == "FLOOR.MATH" || en_upper == "AGGREGATE"
+        || en_upper == "DAYS" || en_upper == "ISOWEEKNUM" || en_upper == "NETWORKDAYS.INTL" || en_upper == "WORKDAY.INTL"
+        || en_upper == "NUMBERVALUE" || en_upper == "UNICHAR" || en_upper == "UNICODE"
+        || en_upper == "FORMULATEXT" || en_upper == "ISFORMULA" || en_upper == "SHEET" || en_upper == "SHEETS"
+        || en_upper == "REGEXTEST" || en_upper == "REGEXEXTRACT" || en_upper == "REGEXREPLACE" {
+        return "_xlfn."
+    }
+    ""
+}
+
+priv fn collect_let_param_names(expr: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parsed = try parse_formula("=${expr}")
+    let .Ok(ast) = parsed else { return out }
+    for nd in ast.nodes {
+        if nd is .Call { name, args } {
+            if normalize_fn_name(name) == "LET" && args.len() >= 3u64 {
+                let ai: u64 = 0u64
+                while ai + 1u64 < args.len() {
+                    let slot = args[ai].to_u64()
+                    if slot < ast.nodes.len() {
+                        if ast.nodes[slot] is .Named { name: pname } {
+                            let up = ascii_upper(strip_xlpm_prefix(pname))
+                            let seen = for prev in out {
+                                if prev == up { break true }
+                            } else {
+                                false
+                            }
+                            if !seen { out.push(up) }
+                        }
+                    }
+                    ai += 2u64
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Cleans an OOXML formula body (without leading `=`) for display/editing in BloodSheet:
+/// strips `_xlfn.`/`_xlws.`/`_xleta.`/`_xlpm.` outside literals and converts `_xlfn.ANCHORARRAY(A1)` to `A1#`.
+pub fn from_ooxml_formula(expr: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(expr.len())
+    let n = expr.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = expr.byte(i)
+        if b == 34u8 {
+            out.push_byte(b)
+            i += 1u64
+            while i < n {
+                let c = expr.byte(i)
+                out.push_byte(c)
+                i += 1u64
+                if c == 34u8 {
+                    if i < n && expr.byte(i) == 34u8 {
+                        out.push_byte(34u8)
+                        i += 1u64
+                    } else {
+                        break
+                    }
+                }
+            }
+            continue
+        }
+        if b == 39u8 {
+            out.push_byte(b)
+            i += 1u64
+            while i < n {
+                let c = expr.byte(i)
+                out.push_byte(c)
+                i += 1u64
+                if c == 39u8 {
+                    if i < n && expr.byte(i) == 39u8 {
+                        out.push_byte(39u8)
+                        i += 1u64
+                    } else {
+                        break
+                    }
+                }
+            }
+            continue
+        }
+        if is_ident_start(b) {
+            let start = i
+            i += 1u64
+            while i < n && is_ident_cont(expr.byte(i)) {
+                i += 1u64
+            }
+            let tok = expr[start..i].clone()
+            let j = i
+            while j < n && is_space(expr.byte(j)) {
+                j += 1u64
+            }
+            let next_nonspace: u8 = if j < n { expr.byte(j) } else { 0u8 }
+            if next_nonspace == 40u8 {
+                let up = ascii_upper(tok)
+                let clean = strip_fn_prefixes(up)
+                // Rewrite ANCHORARRAY(A1) or ANCHORARRAY(Sheet!A1) or ANCHORARRAY('S 2'!$A$1) -> ...#
+                if clean == "ANCHORARRAY" {
+                    let arg_start = j + 1u64
+                    let k = arg_start
+                    let depth_p: i32 = 1i32
+                    let in_q = false
+                    while k < n && depth_p > 0i32 {
+                        let cb = expr.byte(k)
+                        if cb == 39u8 {
+                            in_q = !in_q
+                        } else if !in_q {
+                            if cb == 40u8 { depth_p += 1i32 }
+                            else if cb == 41u8 { depth_p -= 1i32 }
+                        }
+                        if depth_p > 0i32 {
+                            k += 1u64
+                        }
+                    }
+                    if depth_p == 0i32 && k > arg_start {
+                        let inner = expr[arg_start..k].trim()
+                        let bang = try { inner.find("!")? } catch { std.NotFound { .. } => inner.len() }
+                        let cell_part = if bang < inner.len() { inner[(bang + 1u64)..inner.len()].trim() } else { inner.clone() }
+                        if parse_a1_ref(cell_part) is .Some(_) {
+                            out.push_str(inner)
+                            out.push_byte(35u8)
+                            i = k + 1u64
+                            continue
+                        }
+                    }
+                }
+                if clean != up {
+                    let drop_n = up.len() - clean.len()
+                    out.push_str(tok[drop_n..tok.len()].clone())
+                } else {
+                    out.push_str(tok)
+                }
+                continue
+            }
+            if next_nonspace != 33u8 {
+                let clean_var = strip_xlpm_prefix(tok)
+                out.push_str(clean_var)
+                continue
+            }
+            out.push_str(tok)
+            continue
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    out.to_str() ?? expr.clone()
+}
+
+/// Converts a BloodSheet formula body (without leading `=`) to Excel-compatible OOXML `<f>` text:
+/// translates Turkish function names and booleans, converts `;` to `,`, rewrites `A1#` to `_xlfn.ANCHORARRAY(A1)`,
+/// prefixes Excel 2010–365 functions with `_xlfn.` / `_xlfn._xlws.`, and prefixes `LET` params with `_xlpm.`.
+pub fn to_ooxml_formula(expr: str) -> str {
+    let let_params = collect_let_param_names(expr)
+    let out = std.bytes.Bytes.with_capacity(expr.len() + 16u64)
+    let n = expr.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = expr.byte(i)
+        if b == 34u8 {
+            out.push_byte(b)
+            i += 1u64
+            while i < n {
+                let c = expr.byte(i)
+                out.push_byte(c)
+                i += 1u64
+                if c == 34u8 {
+                    if i < n && expr.byte(i) == 34u8 {
+                        out.push_byte(34u8)
+                        i += 1u64
+                    } else {
+                        break
+                    }
+                }
+            }
+            continue
+        }
+        if b == 39u8 {
+            let qstart = i
+            let j = i + 1u64
+            while j < n {
+                let c = expr.byte(j)
+                j += 1u64
+                if c == 39u8 {
+                    if j < n && expr.byte(j) == 39u8 {
+                        j += 1u64
+                    } else {
+                        break
+                    }
+                }
+            }
+            // Check for 'Sheet Name'!A1# -> _xlfn.ANCHORARRAY('Sheet Name'!A1)
+            if j < n && expr.byte(j) == 33u8 {
+                let cstart = j + 1u64
+                if cstart < n && is_ident_start(expr.byte(cstart)) {
+                    let cend = cstart + 1u64
+                    while cend < n && is_ident_cont(expr.byte(cend)) {
+                        cend += 1u64
+                    }
+                    if cend < n && expr.byte(cend) == 35u8 {
+                        let cell_tok = expr[cstart..cend].clone()
+                        if parse_a1_ref(cell_tok) is .Some(_) {
+                            out.push_str("_xlfn.ANCHORARRAY(")
+                            out.push_str(expr[qstart..cend].clone())
+                            out.push_byte(41u8)
+                            i = cend + 1u64
+                            continue
+                        }
+                    }
+                }
+            }
+            out.push_str(expr[qstart..j].clone())
+            i = j
+            continue
+        }
+        if b == 59u8 {
+            out.push_byte(44u8)
+            i += 1u64
+            continue
+        }
+        if is_ident_start(b) {
+            let start = i
+            i += 1u64
+            while i < n && is_ident_cont(expr.byte(i)) {
+                i += 1u64
+            }
+            let tok = expr[start..i].clone()
+            // Check unquoted Sheet!A1# -> _xlfn.ANCHORARRAY(Sheet!A1)
+            if i < n && expr.byte(i) == 33u8 {
+                let cstart = i + 1u64
+                if cstart < n && is_ident_start(expr.byte(cstart)) {
+                    let cend = cstart + 1u64
+                    while cend < n && is_ident_cont(expr.byte(cend)) {
+                        cend += 1u64
+                    }
+                    if cend < n && expr.byte(cend) == 35u8 {
+                        let cell_tok = expr[cstart..cend].clone()
+                        if parse_a1_ref(cell_tok) is .Some(_) {
+                            out.push_str("_xlfn.ANCHORARRAY(")
+                            out.push_str(expr[start..cend].clone())
+                            out.push_byte(41u8)
+                            i = cend + 1u64
+                            continue
+                        }
+                    }
+                }
+                out.push_str(tok)
+                continue
+            }
+            // Local A1# -> _xlfn.ANCHORARRAY(A1)
+            if i < n && expr.byte(i) == 35u8 {
+                if parse_a1_ref(tok) is .Some(_) {
+                    out.push_str("_xlfn.ANCHORARRAY(")
+                    out.push_str(tok)
+                    out.push_byte(41u8)
+                    i += 1u64
+                    continue
+                }
+            }
+            let j = i
+            while j < n && is_space(expr.byte(j)) {
+                j += 1u64
+            }
+            if j < n && expr.byte(j) == 40u8 {
+                let up = ascii_upper(tok)
+                let stripped = strip_fn_prefixes(up)
+                let en = export_fn_name_tr_to_en(stripped)
+                let pfx = ooxml_fn_prefix(en)
+                out.push_str(pfx)
+                out.push_str(en)
+                // Drop any space between function name and '(' (space is range intersection in Excel)
+                i = j
+                continue
+            }
+            if tok == "DOĞRU" || tok == "doğru" {
+                out.push_str("TRUE")
+                continue
+            }
+            if tok == "YANLIŞ" || tok == "yanlış" {
+                out.push_str("FALSE")
+                continue
+            }
+            if let_params.len() > 0u64 && parse_a1_ref(tok) is .None {
+                let up_v = ascii_upper(strip_xlpm_prefix(tok))
+                let is_lp = for lp in let_params {
+                    if lp == up_v { break true }
+                } else {
+                    false
+                }
+                if is_lp {
+                    out.push_str("_xlpm.")
+                    out.push_str(strip_xlpm_prefix(tok))
+                    continue
+                }
+            }
+            out.push_str(tok)
+            continue
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    out.to_str() ?? expr.clone()
 }

@@ -1159,7 +1159,8 @@ priv fn draw_export_menu(pal: Palette, mut v: ui.View<Msg>) {
             v.col("exp-card", ui.Box { w: .Fixed(262.0), h: .Hug, gap: 2.0, style: card_st }) { mut v =>
                 ctx_menu_row(mut v, "ex-xlsx", "Excel Çalışma Kitabı", ".xlsx", item_st, lbl_st, kbd_st, .RequestSaveXlsx)
                 ctx_menu_row(mut v, "ex-ods", "LibreOffice Calc", ".ods", item_st, lbl_st, kbd_st, .RequestSaveOds)
-                ctx_menu_row(mut v, "ex-csv", "Virgülle Ayrılmış", ".csv", item_st, lbl_st, kbd_st, .RequestSaveCsv)
+                ctx_menu_row(mut v, "ex-csv-safe", "Güvenli CSV (Korumalı)", ".csv", item_st, lbl_st, kbd_st, .RequestSaveCsvSafe)
+                ctx_menu_row(mut v, "ex-csv", "Ham CSV (Formüllerle)", ".csv", item_st, lbl_st, kbd_st, .RequestSaveCsv)
                 ctx_menu_row(mut v, "ex-pdf", "PDF Raporu (A4)", ".pdf", item_st, lbl_st, kbd_st, .RequestSavePdf)
                 ctx_menu_row(mut v, "ex-sq", "SQLite 3 Veritabanı", ".sqlite", item_st, lbl_st, kbd_st, .RequestSaveSqlite)
                 ctx_menu_row(mut v, "ex-json", "JSON Dizisi", ".json", item_st, lbl_st, kbd_st, .RequestSaveJson)
@@ -2085,9 +2086,9 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                 let val = s.wb.get_value(sh_idx, coord)
                                 let disp_base = if s.show_formulas {
                                     let raw_s = s.wb.get_raw(sh_idx, coord)
-                                    if raw_s.trim().starts_with("=") { raw_s } else { core.format_value_with_fmt(val, cstyle.num_fmt) }
+                                    if raw_s.trim().starts_with("=") { raw_s } else { core.format_value_with_fmt_ex(val, cstyle.num_fmt, s.wb.date1904) }
                                 } else {
-                                    core.format_value_with_fmt(val, cstyle.num_fmt)
+                                    core.format_value_with_fmt_ex(val, cstyle.num_fmt, s.wb.date1904)
                                 }
                                 let disp = if cf.icon_kind == 1u8 {
                                     "▲ ${disp_base}"
@@ -2278,6 +2279,8 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     || s.status_msg.starts_with("SQL:")
                     || s.status_msg.starts_with("Sayfa korumalı")
                     || s.status_msg.starts_with("Doğrulama:")
+                    || s.status_msg.contains("⚠")
+                    || s.status_msg.contains("Şifreli")
                     || s.status_msg.contains("hata")
                     || s.status_msg.contains("Hata")
                 let foot_status = if !act_note.is_empty() && !show_status_prio { "Not: ${act_note}" } else { s.status_msg.clone() }

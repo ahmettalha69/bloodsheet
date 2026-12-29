@@ -12,6 +12,11 @@ pub struct CsvExportOptions {
 }
 
 @derive(Copy, Eq, Show)
+pub struct CsvExportStats {
+    pub guarded: u32 = 0u32
+}
+
+@derive(Copy, Eq, Show)
 pub struct CsvImportStats {
     pub rows: u32
     pub cols: u32
@@ -133,23 +138,143 @@ pub fn import_csv_bytes(mut wb: core.Workbook, sheet_idx: u64, data: [u8]) -> Cs
     CsvImportStats { rows: row_idx, cols: max_cols, delimiter: delim }
 }
 
-priv fn needs_formula_guard(s: str) -> bool {
-    if s.is_empty() {
+priv fn csv_is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+/// Strict ASCII decimal number matcher: `^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$`.
+/// No spaces, no `inf`/`nan`; mantissa and exponent each need at least one digit.
+priv fn is_strict_decimal_number(s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0u64
+    if i < n && (s.byte(i) == 43u8 || s.byte(i) == 45u8) {
+        i += 1u64
+    }
+    let int_digits: u64 = 0u64
+    while i < n && csv_is_digit(s.byte(i)) {
+        i += 1u64
+        int_digits += 1u64
+    }
+    let frac_digits: u64 = 0u64
+    if i < n && s.byte(i) == 46u8 {
+        i += 1u64
+        while i < n && csv_is_digit(s.byte(i)) {
+            i += 1u64
+            frac_digits += 1u64
+        }
+    }
+    if int_digits + frac_digits == 0u64 {
         return false
     }
-    let b = s.byte(0u64)
-    b == 61u8 || b == 43u8 || b == 45u8 || b == 64u8 || b == 9u8 || b == 13u8
+    if i < n && (s.byte(i) == 101u8 || s.byte(i) == 69u8) {
+        i += 1u64
+        if i < n && (s.byte(i) == 43u8 || s.byte(i) == 45u8) {
+            i += 1u64
+        }
+        let exp_digits: u64 = 0u64
+        while i < n && csv_is_digit(s.byte(i)) {
+            i += 1u64
+            exp_digits += 1u64
+        }
+        if exp_digits == 0u64 {
+            return false
+        }
+    }
+    i == n
+}
+
+/// OWASP / Excel formula-injection check. Returns `true` when `s` must be prefixed with `'` on export.
+priv fn needs_formula_guard(s: str) -> bool {
+    let n = s.len()
+    if n == 0u64 {
+        return false
+    }
+    let first = s.byte(0u64)
+    if first == 39u8 {
+        return false
+    }
+    if first == 9u8 || first == 13u8 {
+        return true
+    }
+    if is_strict_decimal_number(s) {
+        return false
+    }
+    // Skip leading ASCII whitespace and UTF-8 NBSP (C2 A0).
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8 {
+            i += 1u64
+        } else if b == 0xc2u8 && i + 1u64 < n && s.byte(i + 1u64) == 0xa0u8 {
+            i += 2u64
+        } else {
+            break
+        }
+    }
+    if i >= n {
+        return false
+    }
+    let c = s.byte(i)
+    if c == 61u8 || c == 43u8 || c == 45u8 || c == 64u8 {
+        return true
+    }
+    // Fullwidth variants: U+FF1D ＝ (EF BC 9D), U+FF0B ＋ (EF BC 8B), U+FF0D － (EF BC 8D), U+FF20 ＠ (EF BC A0).
+    if c == 0xefu8 && i + 2u64 < n && s.byte(i + 1u64) == 0xbcu8 {
+        let d = s.byte(i + 2u64)
+        if d == 0x9du8 || d == 0x8bu8 || d == 0x8du8 || d == 0xa0u8 {
+            return true
+        }
+    }
+    false
+}
+
+/// Writes one CSV field. Force-quotes anything containing `,`, `;`, TAB, CR, LF or `"` (doubling `"`)
+/// so a field can never split into extra columns under a different locale's delimiter.
+priv fn write_csv_field_safe(mut out: std.bytes.Bytes, text: str, csv_opts: csv.Options) {
+    let n = text.len()
+    let must_quote = false
+    let i: u64 = 0u64
+    while i < n {
+        let b = text.byte(i)
+        if b == 44u8 || b == 59u8 || b == 9u8 || b == 13u8 || b == 10u8 || b == 34u8 {
+            must_quote = true
+            break
+        }
+        i += 1u64
+    }
+    if !must_quote {
+        let plain = std.bytes.of_str(text)
+        csv.write_field(mut out, plain.view_of(), csv_opts)
+        return
+    }
+    out.push_byte(34u8)
+    let j: u64 = 0u64
+    while j < n {
+        let b = text.byte(j)
+        if b == 34u8 {
+            out.push_byte(34u8)
+        }
+        out.push_byte(b)
+        j += 1u64
+    }
+    out.push_byte(34u8)
 }
 
 /// Serializes `sheet_idx` of `wb` into RFC-4180 CSV/TSV UTF-8 bytes.
 pub fn export_csv_bytes(wb: core.Workbook, sheet_idx: u64, export_opts: CsvExportOptions) -> std.bytes.Bytes {
+    export_csv_bytes_ex(wb, sheet_idx, export_opts).0
+}
+
+/// Like `export_csv_bytes`, additionally reporting how many cells were formula-guarded (`'`-prefixed).
+pub fn export_csv_bytes_ex(wb: core.Workbook, sheet_idx: u64, export_opts: CsvExportOptions) -> (std.bytes.Bytes, CsvExportStats) {
     let out = std.bytes.Bytes.new()
+    let guarded: u32 = 0u32
     if sheet_idx >= wb.sheets.len() {
-        return out
+        return (out, CsvExportStats { guarded: 0u32 })
     }
     let (max_row, max_col) = wb.sheet_bounds(sheet_idx)
     if max_row == 0u32 || max_col == 0u32 {
-        return out
+        return (out, CsvExportStats { guarded: 0u32 })
     }
     let csv_opts = csv.Options { delimiter: export_opts.delimiter, quote: 34u8 }
     let r: u32 = 0u32
@@ -173,19 +298,24 @@ pub fn export_csv_bytes(wb: core.Workbook, sheet_idx: u64, export_opts: CsvExpor
             } else {
                 wb.get_display(sheet_idx, coord)
             }
-            let final_text = if export_opts.sanitize_formulas && needs_formula_guard(raw_or_disp) {
-                "'${raw_or_disp}"
+            if export_opts.sanitize_formulas {
+                if needs_formula_guard(raw_or_disp) {
+                    guarded += 1u32
+                    let guarded_text = "'${raw_or_disp}"
+                    write_csv_field_safe(mut out, guarded_text, csv_opts)
+                } else {
+                    write_csv_field_safe(mut out, raw_or_disp, csv_opts)
+                }
             } else {
-                raw_or_disp
+                let bytes = std.bytes.of_str(raw_or_disp)
+                csv.write_field(mut out, bytes.view_of(), csv_opts)
             }
-            let bytes = std.bytes.of_str(final_text)
-            csv.write_field(mut out, bytes.view_of(), csv_opts)
             c += 1u32
         }
         emitted_rows += 1u32
         r += 1u32
     }
-    out
+    (out, CsvExportStats { guarded: guarded })
 }
 
 pub fn export_csv_str(wb: core.Workbook, sheet_idx: u64, export_opts: CsvExportOptions) -> str {

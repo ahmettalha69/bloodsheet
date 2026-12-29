@@ -62,6 +62,16 @@ pub fn CellRange.contains(r: CellRange, c: CellCoord) -> bool {
     c.row >= n.start.row && c.row <= n.end.row && c.col >= n.start.col && c.col <= n.end.col
 }
 
+pub fn CellRange.is_full_col(r: CellRange) -> bool {
+    let n = r.normalized()
+    n.start.row == 0u32 && n.end.row == MAX_ROWS - 1u32
+}
+
+pub fn CellRange.is_full_row(r: CellRange) -> bool {
+    let n = r.normalized()
+    n.start.col == 0u32 && n.end.col == MAX_COLS - 1u32
+}
+
 pub fn CellRange.cell_count(r: CellRange) -> u64 {
     let n = r.normalized()
     let rows = (n.end.row - n.start.row).to_u64() + 1u64
@@ -156,6 +166,16 @@ pub fn format_a1(c: CellCoord) -> str {
 
 pub fn format_range(r: CellRange) -> str {
     let n = r.normalized()
+    if n.is_full_col() && !n.is_full_row() {
+        let a = col_to_letters(n.start.col)
+        let b = col_to_letters(n.end.col)
+        return "${a}:${b}"
+    }
+    if n.is_full_row() && !n.is_full_col() {
+        let a = n.start.row.to_u64() + 1u64
+        let b = n.end.row.to_u64() + 1u64
+        return "${a}:${b}"
+    }
     if n.start == n.end {
         format_a1(n.start)
     } else {
@@ -163,6 +183,62 @@ pub fn format_range(r: CellRange) -> str {
         let b = format_a1(n.end)
         "${a}:${b}"
     }
+}
+
+/// Parses a column-only reference like `A`, `AA`, `$C`, `$XFD` into `(0-based col, abs_col)`.
+pub fn parse_col_part(s: str) -> Option<(u32, bool)> {
+    let n = s.len()
+    if n == 0u64 {
+        return .None
+    }
+    let i: u64 = 0u64
+    let abs_col = false
+    if s.byte(0u64) == 36u8 {
+        abs_col = true
+        i = 1u64
+    }
+    if i >= n || n - i > 4u64 {
+        return .None
+    }
+    let letters = s[i..n].clone()
+    let .Some(col) = letters_to_col(letters) else { return .None }
+    .Some((col, abs_col))
+}
+
+/// Parses a row-only reference like `1`, `100`, `$1`, `$1048576` into `(0-based row, abs_row)`.
+pub fn parse_row_part(s: str) -> Option<(u32, bool)> {
+    let n = s.len()
+    if n == 0u64 {
+        return .None
+    }
+    let i: u64 = 0u64
+    let abs_row = false
+    if s.byte(0u64) == 36u8 {
+        abs_row = true
+        i = 1u64
+    }
+    if i >= n {
+        return .None
+    }
+    let acc: u64 = 0u64
+    let digits: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            acc = acc * 10u64 + (b - 48u8).to_u64()
+            digits += 1u64
+            if acc > MAX_ROWS.to_u64() {
+                return .None
+            }
+            i += 1u64
+        } else {
+            return .None
+        }
+    }
+    if digits == 0u64 || acc == 0u64 {
+        return .None
+    }
+    .Some(((acc - 1u64).to_u32(), abs_row))
 }
 
 @derive(Copy, Eq, Show)
@@ -253,9 +329,31 @@ pub fn parse_range(s: str) -> Option<CellRange> {
         let .Some(c) = parse_a1(trimmed) else { return .None }
         return .Some(CellRange { start: c, end: c })
     }
-    let left = trimmed[0u64..colon].clone()
-    let right = trimmed[(colon + 1u64)..trimmed.len()].clone()
-    let .Some(a) = parse_a1(left) else { return .None }
-    let .Some(b) = parse_a1(right) else { return .None }
-    .Some(CellRange { start: a, end: b }.normalized())
+    let left = trimmed[0u64..colon].trim()
+    let right = trimmed[(colon + 1u64)..trimmed.len()].trim()
+    if parse_a1(left) is .Some(a) {
+        if parse_a1(right) is .Some(b) {
+            return .Some(CellRange { start: a, end: b }.normalized())
+        }
+        return .None
+    }
+    if parse_col_part(left) is .Some((c1, _)) {
+        if parse_col_part(right) is .Some((c2, _)) {
+            return .Some(CellRange {
+                start: CellCoord { row: 0u32, col: c1 },
+                end: CellCoord { row: MAX_ROWS - 1u32, col: c2 },
+            }.normalized())
+        }
+        return .None
+    }
+    if parse_row_part(left) is .Some((r1, _)) {
+        if parse_row_part(right) is .Some((r2, _)) {
+            return .Some(CellRange {
+                start: CellCoord { row: r1, col: 0u32 },
+                end: CellCoord { row: r2, col: MAX_COLS - 1u32 },
+            }.normalized())
+        }
+        return .None
+    }
+    .None
 }

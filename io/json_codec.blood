@@ -18,6 +18,7 @@ pub fn is_json_bytes(data: [u8]) -> bool {
 priv struct JsonCursor {
     pub bytes: [u8]
     pub pos: u64
+    pub date1904: bool
 }
 
 priv fn JsonCursor.skip_ws(mut c: JsonCursor) {
@@ -218,14 +219,157 @@ priv fn JsonCursor.parse_object_pairs(mut c: JsonCursor) -> Vec<(str, str)> fail
     fail .InvalidCsv
 }
 
-/// Imports a JSON array-of-objects (`[{...}, ...]`), single JSON object, or NDJSON stream into `wb`.
+/// Parses a JSON array of record objects (or scalars) starting at `[`.
+priv fn JsonCursor.parse_record_array(mut c: JsonCursor) -> Vec<Vec<(str, str)>> fails { IoCodecError } {
+    let records: Vec<Vec<(str, str)>> = []
+    c.skip_ws()
+    if c.pos >= c.bytes.len() || c.bytes[c.pos] != 91u8 {
+        fail .InvalidCsv
+    }
+    c.pos += 1u64
+    c.skip_ws()
+    if c.pos < c.bytes.len() && c.bytes[c.pos] == 93u8 {
+        c.pos += 1u64
+        return records
+    }
+    while c.pos < c.bytes.len() && records.len() < 100_000u64 {
+        c.skip_ws()
+        if c.pos < c.bytes.len() && c.bytes[c.pos] == 123u8 {
+            let obj = c.parse_object_pairs()?
+            records.push(move obj)
+        } else {
+            let scalar = c.parse_value_flat(1u32)?
+            records.push([("Değer", scalar)])
+        }
+        c.skip_ws()
+        if c.pos < c.bytes.len() && c.bytes[c.pos] == 44u8 {
+            c.pos += 1u64
+        } else if c.pos < c.bytes.len() && c.bytes[c.pos] == 93u8 {
+            c.pos += 1u64
+            break
+        } else {
+            fail .InvalidCsv
+        }
+    }
+    records
+}
+
+/// Non-consuming check for the workbook envelope `{"date1904": true|false, "sheets": [[...], ...]}`.
+/// Plain record objects / NDJSON lines never start with such a key shape, so they keep their old meaning.
+priv fn JsonCursor.looks_like_envelope(mut c: JsonCursor) -> bool {
+    let save = c.pos
+    c.skip_ws()
+    if c.pos >= c.bytes.len() || c.bytes[c.pos] != 123u8 {
+        c.pos = save
+        return false
+    }
+    c.pos += 1u64
+    let key = try {
+        c.parse_string()?
+    } catch {
+        IoCodecError.InvalidCsv | IoCodecError.InvalidUtf8 | IoCodecError.WrongPassword => {
+            c.pos = save
+            return false
+        }
+    }
+    c.skip_ws()
+    let result = false
+    if c.pos < c.bytes.len() && c.bytes[c.pos] == 58u8 {
+        c.pos += 1u64
+        c.skip_ws()
+        if c.pos < c.bytes.len() {
+            let b = c.bytes[c.pos]
+            if key == "date1904" {
+                result = b == 116u8 || b == 102u8
+            } else if key == "sheets" && b == 91u8 {
+                c.pos += 1u64
+                c.skip_ws()
+                result = c.pos < c.bytes.len() && (c.bytes[c.pos] == 91u8 || c.bytes[c.pos] == 93u8)
+            }
+        }
+    }
+    c.pos = save
+    result
+}
+
+/// Parses the workbook envelope; records come from the first sheet and `c.date1904` is set from the top-level flag.
+priv fn JsonCursor.parse_envelope(mut c: JsonCursor) -> Vec<Vec<(str, str)>> fails { IoCodecError } {
+    let records: Vec<Vec<(str, str)>> = []
+    c.skip_ws()
+    if c.pos >= c.bytes.len() || c.bytes[c.pos] != 123u8 {
+        fail .InvalidCsv
+    }
+    c.pos += 1u64
+    c.skip_ws()
+    if c.pos < c.bytes.len() && c.bytes[c.pos] == 125u8 {
+        c.pos += 1u64
+        return records
+    }
+    while c.pos < c.bytes.len() {
+        let key = c.parse_string()?
+        c.skip_ws()
+        if c.pos >= c.bytes.len() || c.bytes[c.pos] != 58u8 {
+            fail .InvalidCsv
+        }
+        c.pos += 1u64
+        c.skip_ws()
+        if key == "sheets" {
+            if c.pos >= c.bytes.len() || c.bytes[c.pos] != 91u8 {
+                fail .InvalidCsv
+            }
+            c.pos += 1u64
+            c.skip_ws()
+            if c.pos < c.bytes.len() && c.bytes[c.pos] == 93u8 {
+                c.pos += 1u64
+            } else {
+                let sheet_no: u64 = 0u64
+                while c.pos < c.bytes.len() {
+                    c.skip_ws()
+                    if sheet_no == 0u64 {
+                        records = c.parse_record_array()?
+                    } else {
+                        let _ = c.parse_value_flat(1u32)?
+                    }
+                    sheet_no += 1u64
+                    c.skip_ws()
+                    if c.pos < c.bytes.len() && c.bytes[c.pos] == 44u8 {
+                        c.pos += 1u64
+                    } else if c.pos < c.bytes.len() && c.bytes[c.pos] == 93u8 {
+                        c.pos += 1u64
+                        break
+                    } else {
+                        fail .InvalidCsv
+                    }
+                }
+            }
+        } else {
+            let v = c.parse_value_flat(1u32)?
+            if key == "date1904" && v == "TRUE" {
+                c.date1904 = true
+            }
+        }
+        c.skip_ws()
+        if c.pos < c.bytes.len() && c.bytes[c.pos] == 44u8 {
+            c.pos += 1u64
+        } else if c.pos < c.bytes.len() && c.bytes[c.pos] == 125u8 {
+            c.pos += 1u64
+            return records
+        } else {
+            fail .InvalidCsv
+        }
+    }
+    fail .InvalidCsv
+}
+
+/// Imports a JSON array-of-objects (`[{...}, ...]`), single JSON object, NDJSON stream, or the
+/// workbook envelope `{"date1904": bool, "sheets": [[{...}, ...]]}` into `wb`.
 pub fn import_json_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats fails { IoCodecError } {
     let start_pos: u64 = if data.len() >= 3u64 && data[0u64] == 0xefu8 && data[1u64] == 0xbbu8 && data[2u64] == 0xbfu8 {
         3u64
     } else {
         0u64
     }
-    let cur = JsonCursor { bytes: data, pos: start_pos }
+    let cur = JsonCursor { bytes: data, pos: start_pos, date1904: false }
     cur.skip_ws()
     if cur.pos >= cur.bytes.len() {
         fail .InvalidCsv
@@ -234,31 +378,10 @@ pub fn import_json_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats f
     let records: Vec<Vec<(str, str)>> = []
     if cur.bytes[cur.pos] == 91u8 {
         // JSON Array
-        cur.pos += 1u64
-        cur.skip_ws()
-        if cur.pos < cur.bytes.len() && cur.bytes[cur.pos] == 93u8 {
-            cur.pos += 1u64
-        } else {
-            while cur.pos < cur.bytes.len() && records.len() < 100_000u64 {
-                cur.skip_ws()
-                if cur.pos < cur.bytes.len() && cur.bytes[cur.pos] == 123u8 {
-                    let obj = cur.parse_object_pairs()?
-                    records.push(move obj)
-                } else {
-                    let scalar = cur.parse_value_flat(1u32)?
-                    records.push([("Değer", scalar)])
-                }
-                cur.skip_ws()
-                if cur.pos < cur.bytes.len() && cur.bytes[cur.pos] == 44u8 {
-                    cur.pos += 1u64
-                } else if cur.pos < cur.bytes.len() && cur.bytes[cur.pos] == 93u8 {
-                    cur.pos += 1u64
-                    break
-                } else {
-                    fail .InvalidCsv
-                }
-            }
-        }
+        records = cur.parse_record_array()?
+    } else if cur.bytes[cur.pos] == 123u8 && cur.looks_like_envelope() {
+        // Workbook envelope with optional top-level `date1904`
+        records = cur.parse_envelope()?
     } else if cur.bytes[cur.pos] == 123u8 {
         // Single JSON object or NDJSON (multiple newline-delimited objects)
         while cur.pos < cur.bytes.len() && records.len() < 100_000u64 {
@@ -312,6 +435,10 @@ pub fn import_json_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats f
         ri += 1u64
     }
     let cell_count = items.len().to_u32()
+    if cur.date1904 {
+        // Applies the 1904 epoch (and rebuilds the graph) before cells are evaluated.
+        next_wb.set_date1904(true)
+    }
     next_wb.set_cells_batch(0u64, items.view_of())
 
     if headers.len() > 0u64 {
@@ -354,7 +481,21 @@ priv fn push_json_escaped(mut out: std.bytes.Bytes, s: str) {
 }
 
 /// Exports `sheet_idx` as a clean pretty-printed JSON array of objects using row 0 as property keys.
+/// When the workbook uses the 1904 date system, the array is wrapped in
+/// `{"date1904": true, "sheets": [ [...] ]}` so the epoch survives a round trip; 1900 workbooks keep the plain array.
 pub fn export_json_bytes(wb: core.Workbook, sheet_idx: u64) -> std.bytes.Bytes {
+    let arr = export_json_array_bytes(wb, sheet_idx)
+    if !wb.date1904 {
+        return arr
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n  \"date1904\": true,\n  \"sheets\": [\n")
+    out.push_str(arr.to_str() ?? "[]\n")
+    out.push_str("  ]\n}\n")
+    out
+}
+
+priv fn export_json_array_bytes(wb: core.Workbook, sheet_idx: u64) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     if sheet_idx >= wb.sheets.len() {
         out.push_str("[]\n")

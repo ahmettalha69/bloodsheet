@@ -1,12 +1,14 @@
 namespace core
 
-/// Normalizes English and Turkish spreadsheet function names to canonical uppercase English names.
-pub fn normalize_fn_name(name: str) -> str {
+/// Normalizes English, OOXML `_xlfn.`/`_xlws.`-prefixed, and Turkish spreadsheet function names to canonical uppercase English names.
+pub fn normalize_fn_name(raw_name: str) -> str {
+    let name = strip_fn_prefixes(ascii_upper(raw_name))
     if name == "TOPLA" { return "SUM" }
     if name == "AVG" || name == "ORTALAMA" { return "AVERAGE" }
     if name == "MAK" { return "MAX" }
     if name == "SAY" { return "COUNT" }
     if name == "BAĞ_DEĞ_DOLU_SAY" || name == "BAG_DEG_DOLU_SAY" { return "COUNTA" }
+    if name == "BOŞLUKSAY" || name == "BOSLUKSAY" { return "COUNTBLANK" }
     if name == "EĞER" || name == "EGER" { return "IF" }
     if name == "VE" { return "AND" }
     if name == "VEYA" { return "OR" }
@@ -183,7 +185,16 @@ pub fn resolve_range_arg(wb: Workbook, sheet_idx: u64, ast: FormulaAst, arg_id: 
 }
 
 priv fn eval_range_coords(wb: Workbook, sh_idx: u64, range: CellRange) -> Vec<CellValue> fails { CellError } {
-    let norm = range.normalized()
+    let raw_norm = range.normalized()
+    let norm = if raw_norm.cell_count() > MAX_RANGE_CELLS {
+        let .Some(clamped) = wb.clamp_to_used(sh_idx, raw_norm) else {
+            let empty_v: Vec<CellValue> = []
+            return empty_v
+        }
+        clamped
+    } else {
+        raw_norm
+    }
     if norm.cell_count() > MAX_RANGE_CELLS {
         fail .Ref
     }
@@ -411,17 +422,17 @@ priv fn eval_date_arg(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: 
     let v = eval_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32)
     match v {
         .Error { e } => fail e,
-        .Number { v: n } => n,
+        .Number { v: n } => date_in(n, wb.date1904)?,
         .Text { s } => {
             if parse_date_string(s) is .Some(d) {
                 d
             } else if parse_f64_strict(s) is .Some(n) {
-                n
+                date_in(n, wb.date1904)?
             } else {
                 fail .Value
             }
         }
-        .Empty => 0.0,
+        .Empty => date_in(0.0, wb.date1904)?,
         .Bool { .. } => fail .Value,
     }
 }
@@ -656,13 +667,13 @@ priv fn to_proper_case(s: str) -> str {
     out.to_str() ?? s.clone()
 }
 
-priv fn eval_text_format(v: f64, fmt_raw: str) -> str {
+priv fn eval_text_format(v: f64, fmt_raw: str, date1904: bool) -> str {
     let f = ascii_lower(fmt_raw.trim())
     if f == "dd.mm.yyyy" || f == "gg.aa.yyyy" {
-        return format_excel_date_tr(v)
+        return format_excel_date_tr_ex(v, date1904)
     }
     if f == "yyyy-mm-dd" || f == "yyyy-aa-gg" {
-        return format_excel_date_iso(v)
+        return format_excel_date_iso_ex(v, date1904)
     }
     if f == "0%" {
         return format_value_with_fmt(.Number { v }, .Percent { decimals: 0u8 })
@@ -726,35 +737,45 @@ pub fn eval_call_ext(
         let ai: u64 = 1u64
         while ai < args.len() {
             if resolve_range_arg(wb, sheet_idx, ast, args[ai]) is .Some((r_sh, rng)) {
-                let norm = rng.normalized()
-                if norm.cell_count() > MAX_RANGE_CELLS { return .Error { e: .Ref } }
-                let r = norm.start.row
-                while r <= norm.end.row {
-                    if !wb.is_row_hidden(r_sh, r) {
-                        let c = norm.start.col
-                        while c <= norm.end.col {
-                            let v = wb.get_value(r_sh, CellCoord.new(r, c))
-                            match v {
-                                .Error { e } => return .Error { e },
-                                .Empty => (),
-                                .Number { v: x } => {
-                                    non_empty += 1u64
-                                    sum += x
-                                    if count == 0u64 {
-                                        min_v = x
-                                        max_v = x
-                                    } else {
-                                        if x < min_v { min_v = x }
-                                        if x > max_v { max_v = x }
+                let raw_norm = rng.normalized()
+                if r_sh == sheet_idx && raw_norm.contains(eval_coord) {
+                    return .Error { e: .Cycle }
+                }
+                let norm_opt: Option<CellRange> = if raw_norm.cell_count() > MAX_RANGE_CELLS {
+                    wb.clamp_to_used(r_sh, raw_norm)
+                } else {
+                    .Some(raw_norm)
+                }
+                if norm_opt is .Some(norm) {
+                    if norm.cell_count() > MAX_RANGE_CELLS { return .Error { e: .Ref } }
+                    let r = norm.start.row
+                    while r <= norm.end.row {
+                        if !wb.is_row_hidden(r_sh, r) {
+                            let c = norm.start.col
+                            while c <= norm.end.col {
+                                let v = wb.get_value(r_sh, CellCoord.new(r, c))
+                                match v {
+                                    .Error { e } => return .Error { e },
+                                    .Empty => (),
+                                    .Number { v: x } => {
+                                        non_empty += 1u64
+                                        sum += x
+                                        if count == 0u64 {
+                                            min_v = x
+                                            max_v = x
+                                        } else {
+                                            if x < min_v { min_v = x }
+                                            if x > max_v { max_v = x }
+                                        }
+                                        count += 1u64
                                     }
-                                    count += 1u64
+                                    _ => { non_empty += 1u64 }
                                 }
-                                _ => { non_empty += 1u64 }
+                                c += 1u32
                             }
-                            c += 1u32
                         }
+                        r += 1u32
                     }
-                    r += 1u32
                 }
             } else {
                 let v = eval_node(wb, sheet_idx, eval_coord, ast, args[ai], depth + 1u32)
@@ -906,14 +927,80 @@ pub fn eval_call_ext(
         return eval_cond_agg(mode, target_vals.view_of(), crit_ranges, crits)
     }
 
+    // 1b. COUNTBLANK (analytical on large/full-axis ranges)
+    if fn_name == "COUNTBLANK" {
+        if args.len() != 1u64 { return .Error { e: .Value } }
+        let .Some((r_sh, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Error { e: .Value } }
+        if r_sh >= wb.sheets.len() { return .Error { e: .Ref } }
+        let norm = rng.normalized()
+        if r_sh == sheet_idx && norm.contains(eval_coord) {
+            return .Error { e: .Cycle }
+        }
+        let total = norm.cell_count()
+        let non_blank: u64 = 0u64
+        if total > 4096u64 {
+            let ckeys = wb.sheets[r_sh].cells.keys_view()
+            for pk in ckeys {
+                let co = CellCoord.unpack(pk)
+                if norm.contains(co) {
+                    let v = wb.get_value(r_sh, co)
+                    let is_blk = match v {
+                        .Empty => true,
+                        .Text { s } => s.is_empty(),
+                        _ => false,
+                    }
+                    if !is_blk { non_blank += 1u64 }
+                }
+            }
+            let skeys = wb.sheets[r_sh].spill_cells.keys_view()
+            for pk in skeys {
+                if wb.sheets[r_sh].cells.contains(pk) { continue }
+                let co = CellCoord.unpack(pk)
+                if norm.contains(co) {
+                    let v = wb.get_value(r_sh, co)
+                    let is_blk = match v {
+                        .Empty => true,
+                        .Text { s } => s.is_empty(),
+                        _ => false,
+                    }
+                    if !is_blk { non_blank += 1u64 }
+                }
+            }
+        } else {
+            let r = norm.start.row
+            while r <= norm.end.row {
+                let c = norm.start.col
+                while c <= norm.end.col {
+                    let v = wb.get_value(r_sh, CellCoord.new(r, c))
+                    let is_blk = match v {
+                        .Empty => true,
+                        .Text { s } => s.is_empty(),
+                        _ => false,
+                    }
+                    if !is_blk { non_blank += 1u64 }
+                    c += 1u32
+                }
+                r += 1u32
+            }
+        }
+        let blanks = if total >= non_blank { total - non_blank } else { 0u64 }
+        return .Number { v: blanks.to_f64() }
+    }
+
     // 2. Date & Time
     if fn_name == "TODAY" {
         if args.len() != 0u64 { return .Error { e: .Value } }
-        return .Number { v: wb.today_serial }
+        return match try date_out(wb.today_serial, wb.date1904) {
+            .Ok(v) => .Number { v },
+            .Err(e) => .Error { e },
+        }
     }
     if fn_name == "NOW" {
         if args.len() != 0u64 { return .Error { e: .Value } }
-        return .Number { v: wb.now_serial }
+        return match try date_out(wb.now_serial, wb.date1904) {
+            .Ok(v) => .Number { v },
+            .Err(e) => .Error { e },
+        }
     }
     if fn_name == "DATE" {
         if args.len() != 3u64 { return .Error { e: .Value } }
@@ -923,7 +1010,8 @@ pub fn eval_call_ext(
         let y = try { std.f64.trunc(yv.to_number()?).to_i64() } catch { e => return .Error { e } }
         let m = try { std.f64.trunc(mv.to_number()?).to_i64() } catch { e => return .Error { e } }
         let d = try { std.f64.trunc(dv.to_number()?).to_i64() } catch { e => return .Error { e } }
-        return match try ymd_to_serial(y, m, d) {
+        let s1900 = try { ymd_to_serial(y, m, d)? } catch { e => return .Error { e } }
+        return match try date_out(s1900, wb.date1904) {
             .Ok(s) => .Number { v: s },
             .Err(e) => .Error { e },
         }
@@ -970,7 +1058,10 @@ pub fn eval_call_ext(
         let m = try { std.f64.trunc(mv.to_number()?).to_i64() } catch { e => return .Error { e } }
         let res = if fn_name == "EDATE" { try excel_edate(s, m) } else { try excel_eomonth(s, m) }
         return match res {
-            .Ok(v) => .Number { v },
+            .Ok(v) => match try date_out(v, wb.date1904) {
+                .Ok(vo) => .Number { v: vo },
+                .Err(e) => .Error { e },
+            },
             .Err(e) => .Error { e },
         }
     }
@@ -996,7 +1087,10 @@ pub fn eval_call_ext(
             for hv in hvals {
                 match hv {
                     .Error { e } => return .Error { e },
-                    .Number { v } => holidays.push(v),
+                    .Number { v } => {
+                        let d1900 = try { date_in(v, wb.date1904)? } catch { e => return .Error { e } }
+                        holidays.push(d1900)
+                    }
                     .Text { s } => {
                         if parse_date_string(s) is .Some(ds) { holidays.push(ds) }
                     }
@@ -1014,7 +1108,10 @@ pub fn eval_call_ext(
         let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
         if v is .Error { e } { return .Error { e } }
         if parse_date_string(v.to_text()) is .Some(d) {
-            return .Number { v: d }
+            return match try date_out(d, wb.date1904) {
+                .Ok(dout) => .Number { v: dout },
+                .Err(e) => .Error { e },
+            }
         }
         return .Error { e: .Value }
     }
@@ -1424,7 +1521,12 @@ pub fn eval_call_ext(
         if v is .Error { e } { return .Error { e } }
         let s = v.to_text().trim()
         if parse_f64_strict(s) is .Some(x) { return .Number { v: x } }
-        if parse_date_string(s) is .Some(d) { return .Number { v: d } }
+        if parse_date_string(s) is .Some(d) {
+            return match try date_out(d, wb.date1904) {
+                .Ok(dout) => .Number { v: dout },
+                .Err(e) => .Error { e },
+            }
+        }
         return .Error { e: .Value }
     }
     if fn_name == "TEXT" {
@@ -1437,7 +1539,7 @@ pub fn eval_call_ext(
             .Ok(x) => x,
             .Err(_) => return .Text { s: vv.to_text() },
         }
-        return .Text { s: eval_text_format(num, fv.to_text()) }
+        return .Text { s: eval_text_format(num, fv.to_text(), wb.date1904) }
     }
     if fn_name == "REPT" {
         if args.len() != 2u64 { return .Error { e: .Value } }
@@ -2210,12 +2312,16 @@ pub fn eval_call_ext(
         for dv in raw_dates {
             match dv {
                 .Error { e } => return .Error { e },
-                .Number { v } => dates.push(v),
+                .Number { v } => {
+                    let d1900 = try { date_in(v, wb.date1904)? } catch { e => return .Error { e } }
+                    dates.push(d1900)
+                }
                 .Text { s } => {
                     if parse_date_string(s) is .Some(ser) {
                         dates.push(ser)
                     } else if parse_f64_strict(s) is .Some(n) {
-                        dates.push(n)
+                        let d1900 = try { date_in(n, wb.date1904)? } catch { e => return .Error { e } }
+                        dates.push(d1900)
                     } else {
                         return .Error { e: .Value }
                     }
@@ -2238,12 +2344,16 @@ pub fn eval_call_ext(
         for dv in raw_dates {
             match dv {
                 .Error { e } => return .Error { e },
-                .Number { v } => dates.push(v),
+                .Number { v } => {
+                    let d1900 = try { date_in(v, wb.date1904)? } catch { e => return .Error { e } }
+                    dates.push(d1900)
+                }
                 .Text { s } => {
                     if parse_date_string(s) is .Some(ser) {
                         dates.push(ser)
                     } else if parse_f64_strict(s) is .Some(n) {
-                        dates.push(n)
+                        let d1900 = try { date_in(n, wb.date1904)? } catch { e => return .Error { e } }
+                        dates.push(d1900)
                     } else {
                         return .Error { e: .Value }
                     }

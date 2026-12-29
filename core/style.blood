@@ -186,27 +186,25 @@ priv fn format_fixed_grouped(raw: f64, decimals_u8: u8, thousands: bool, thou_se
     out.to_str() ?? "0"
 }
 
-/// Converts an Excel serial date (days since 1899-12-30) to `DD.MM.YYYY` using Hinnant's civil algorithm.
-pub fn format_excel_date_tr(serial: f64) -> str {
-    if !std.f64.is_finite(serial) || serial < 1.0 || serial > 2_958_465.0 {
-        return format_number(serial)
+/// Converts an Excel serial date (days since 1899-12-30, or 1904-01-01 when `date1904` is true) to `DD.MM.YYYY`.
+pub fn format_excel_date_tr_ex(serial: f64, date1904: bool) -> str {
+    let s1900 = match try date_in(serial, date1904) {
+        .Ok(v) => v,
+        .Err(_) => return format_number(serial),
     }
-    let days_i = std.f64.floor(serial).to_i64()
-    // Excel serial 25569 == 1970-01-01 (Unix epoch)
-    let z = (days_i - 25569i64) + 719468i64
-    let era: i64 = (if z >= 0i64 { z } else { z - 146096i64 }) / 146097i64
-    let doe: u64 = (z - era * 146097i64).to_u64()
-    let yoe: u64 = (doe - doe / 1460u64 + doe / 36524u64 - doe / 146096u64) / 365u64
-    let y_base: i64 = yoe.to_i64() + era * 400i64
-    let doy: u64 = doe - (365u64 * yoe + yoe / 4u64 - yoe / 100u64)
-    let mp: u64 = (5u64 * doy + 2u64) / 153u64
-    let d: u64 = doy - (153u64 * mp + 2u64) / 5u64 + 1u64
-    let m: u64 = if mp < 10u64 { mp + 3u64 } else { mp - 9u64 }
-    let y: i64 = if m <= 2u64 { y_base + 1i64 } else { y_base }
+    match try serial_to_ymd(s1900) {
+        .Ok((y, m, d)) => {
+            let dd = if d < 10i64 { "0${d}" } else { "${d}" }
+            let mm = if m < 10i64 { "0${m}" } else { "${m}" }
+            "${dd}.${mm}.${y}"
+        }
+        .Err(_) => format_number(serial),
+    }
+}
 
-    let dd = if d < 10u64 { "0${d}" } else { "${d}" }
-    let mm = if m < 10u64 { "0${m}" } else { "${m}" }
-    "${dd}.${mm}.${y}"
+/// Converts an Excel serial date (1900 system) to `DD.MM.YYYY`.
+pub fn format_excel_date_tr(serial: f64) -> str {
+    format_excel_date_tr_ex(serial, false)
 }
 
 priv fn format_scientific(raw: f64, decimals_u8: u8) -> str {
@@ -226,7 +224,7 @@ priv fn format_scientific(raw: f64, decimals_u8: u8) -> str {
     "${m_str}e${sign}${exp_i}"
 }
 
-pub fn format_value_with_fmt(val: CellValue, fmt: NumFormat) -> str {
+pub fn format_value_with_fmt_ex(val: CellValue, fmt: NumFormat, date1904: bool) -> str {
     match val {
         .Number { v } => {
             match fmt {
@@ -248,7 +246,7 @@ pub fn format_value_with_fmt(val: CellValue, fmt: NumFormat) -> str {
                     let s = format_fixed_grouped(v * 100.0, decimals, false, 46u8, 44u8)
                     "${s}%"
                 }
-                .DateTr => format_excel_date_tr(v),
+                .DateTr => format_excel_date_tr_ex(v, date1904),
                 .Scientific { decimals } => format_scientific(v, decimals),
             }
         }
@@ -261,6 +259,10 @@ pub fn format_value_with_fmt(val: CellValue, fmt: NumFormat) -> str {
         }
         _ => val.display(),
     }
+}
+
+pub fn format_value_with_fmt(val: CellValue, fmt: NumFormat) -> str {
+    format_value_with_fmt_ex(val, fmt, false)
 }
 
 /// Linearly interpolates RGB color between red (`0xf43f5e`), amber (`0xf59e0b`), and emerald (`0x10b981`).

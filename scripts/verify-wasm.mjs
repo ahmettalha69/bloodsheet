@@ -74,14 +74,26 @@ function readText(handle, h) {
   }
 }
 
-function withBytes(str, fn) {
-  const raw = encoder.encode(str)
+function withBytes(strOrBytes, fn) {
+  const raw = (strOrBytes instanceof Uint8Array) ? strOrBytes : encoder.encode(strOrBytes)
   const ptr = alloc(Math.max(1, raw.length))
   try {
     new Uint8Array(e.memory.buffer, ptr, raw.length).set(raw)
     return fn(ptr, raw.length)
   } finally {
     e.blood_free(ptr, Math.max(1, raw.length))
+  }
+}
+
+function copyOutBytes(lenFn, copyFn, handle) {
+  const n = lenFn(handle) >>> 0
+  if (n === 0) return new Uint8Array(0)
+  const ptr = alloc(n)
+  try {
+    const got = copyFn(handle, ptr, n) >>> 0
+    return new Uint8Array(e.memory.buffer, ptr, Math.min(got, n)).slice()
+  } finally {
+    e.blood_free(ptr, n)
   }
 }
 
@@ -487,6 +499,46 @@ try {
   // 16b. Stage C+D: Standalone SVG vector chart export check
   const svgStr = copyOut(e.sheet_export_chart_svg_len, e.sheet_export_chart_svg_copy, handle)
   assert(svgStr.startsWith('<svg ') && svgStr.trimEnd().endsWith('</svg>'), `invalid SVG chart export: ${svgStr.slice(0, 80)}`)
+
+  // 16c. Asama 2: Safe CSV formula-injection guard + A:A / A1# XLSX roundtrip + Import Report ABI
+  assert(typeof e.sheet_export_csv_safe_len === 'function', 'missing sheet_export_csv_safe_len export')
+  assert(typeof e.sheet_import_report_flags === 'function', 'missing sheet_import_report_flags export')
+  assert(typeof e.sheet_import_report_len === 'function', 'missing sheet_import_report_len export')
+  assert(typeof e.sheet_import_report_copy === 'function', 'missing sheet_import_report_copy export')
+
+  // Reset active sheet to sheet 0 before importing Asama 2 test CSV so XLSX roundtrip stays on sheet 0
+  const resetRes = withBytes(xlsxBytes, (ptr, len) => e.sheet_import_xlsx(handle, ptr, len) >>> 0)
+  assert(resetRes > 0 && resetRes !== 0xffffffff, `reset to sheet 0 failed: ${resetRes}`)
+
+  const safeCsvInput = '10,-42.5,-5 TL,@SUM(1;2),"=SEQUENCE(3,1,10,5)","=SUM(A:A)","=SUM(E1#)"\n20,100,ok,plain,,,\n'
+  const impSafe = withBytes(safeCsvInput, (ptr, len) => e.sheet_import_csv(handle, ptr, len) >>> 0)
+  assert.equal(impSafe, 2, `Asama 2 CSV import expected 2 rows, got ${impSafe}`)
+
+  const safeOut = copyOut(e.sheet_export_csv_safe_len, e.sheet_export_csv_copy, handle)
+  assert(safeOut.includes('-42.5') && !safeOut.includes("'-42.5"), `safe CSV must NOT mangle negative number -42.5: ${safeOut}`)
+  assert(safeOut.includes("'-5 TL"), `safe CSV must guard leading '-' text: ${safeOut}`)
+  assert(safeOut.includes("'@SUM(1;2)"), `safe CSV must guard leading '@' text: ${safeOut}`)
+  assert(safeOut.includes('30') && safeOut.includes('45'), `expected SUM(A:A)=30 and SUM(E1#)=45 in safe CSV: ${safeOut}`)
+
+  // XLSX export -> re-import roundtrip of A:A, SEQUENCE dynamic array, and E1# (ANCHORARRAY)
+  const a2XlsxLen = e.sheet_export_xlsx_len(handle) >>> 0
+  assert(a2XlsxLen > 200, `Asama 2 XLSX export too small: ${a2XlsxLen}`)
+  const a2Xlsx = copyOutBytes(e.sheet_export_xlsx_len, e.sheet_export_xlsx_copy, handle)
+  const a2Imp = withBytes(a2Xlsx, (ptr, len) => e.sheet_import_xlsx(handle, ptr, len) >>> 0)
+  assert(a2Imp > 0 && a2Imp !== 0xffffffff, `Asama 2 XLSX re-import failed: ${a2Imp}`)
+  const a2Flags = e.sheet_import_report_flags(handle) >>> 0
+  assert.equal(a2Flags & 16, 0, `Asama 2 XLSX roundtrip had value mismatches (flags=${a2Flags})`)
+  const a2After = copyOut(e.sheet_export_csv_safe_len, e.sheet_export_csv_copy, handle)
+  assert(a2After.includes('30') && a2After.includes('45'), `Asama 2 XLSX roundtrip lost A:A or E1# values: ${a2After}`)
+
+  // OLE/CFB encrypted .xlsx / legacy .xls magic detection via import report ABI
+  const oleFake = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
+  const oleRes = withBytes(oleFake, (ptr, len) => e.sheet_import_xlsx(handle, ptr, len) >>> 0)
+  assert.equal(oleRes, 0xffffffff, `OLE/CFB input must fail sheet_import_xlsx`)
+  const oleFlags = e.sheet_import_report_flags(handle) >>> 0
+  assert((oleFlags & 32) !== 0, `OLE/CFB must set XLSX_FLAG_ENCRYPTED_OR_XLS (32), got flags=${oleFlags}`)
+  const oleRep = copyOut(e.sheet_import_report_len, e.sheet_import_report_copy, handle)
+  assert(oleRep.includes('OLE/CFB') || oleRep.includes('Şifreli'), `expected OLE/CFB message in import report: ${oleRep}`)
 
   // 17. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
   for (let i = 0; i < 600; i++) {

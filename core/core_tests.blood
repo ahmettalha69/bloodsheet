@@ -1741,3 +1741,179 @@ test "spill_anchors and dynamic_ref_cells live recalc cleanup and structural und
     wb.set_cell(0u64, CellCoord.new(4u32, 1u32), "")
     assert wb.sheets[0u64].dynamic_ref_cells.len() == 0u64
 }
+
+test "full column/row refs, cycles, error literals and formula shifting" {
+    let wb = Workbook.new()
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "10")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "20")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "30")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "Elma")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "Armut")
+    wb.set_cell(0u64, CellCoord.new(2u32, 1u32), "Kiraz")
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "100")
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "200")
+    wb.set_cell(0u64, CellCoord.new(2u32, 2u32), "300")
+
+    // Full-column aggregates, lookups, MATCH, ROWS, COLUMNS, COUNTBLANK
+    wb.set_cell(0u64, CellCoord.new(0u32, 4u32), "=SUM(A:A)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 4u32), "=SUM($$A:$$A)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 4u32), "=SUM(1:1)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 4u32), "=VLOOKUP(\"Armut\", B:C, 2, FALSE)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 4u32), "=MATCH(\"Kiraz\", B:B, 0)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 4u32), "=ROWS(A:A)")
+    wb.set_cell(0u64, CellCoord.new(6u32, 4u32), "=COLUMNS(1:1)")
+    wb.set_cell(0u64, CellCoord.new(7u32, 4u32), "=COUNTBLANK(A:A)")
+
+    assert wb.get_value(0u64, CellCoord.new(0u32, 4u32)) == .Number { v: 60.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 4u32)) == .Number { v: 60.0 }
+    // Row 1 has A1=10, C1=100, E1=60 -> 170
+    assert wb.get_value(0u64, CellCoord.new(2u32, 4u32)) == .Number { v: 170.0 }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 4u32)) == .Number { v: 200.0 }
+    assert wb.get_value(0u64, CellCoord.new(4u32, 4u32)) == .Number { v: 3.0 }
+    assert wb.get_value(0u64, CellCoord.new(5u32, 4u32)) == .Number { v: 1_048_576.0 }
+    assert wb.get_value(0u64, CellCoord.new(6u32, 4u32)) == .Number { v: 16_384.0 }
+    assert wb.get_value(0u64, CellCoord.new(7u32, 4u32)) == .Number { v: 1_048_573.0 }
+
+    // Cross-sheet full-column and full-row references
+    let s2 = wb.add_sheet("Veri 2")
+    wb.set_cell(s2, CellCoord.new(0u32, 0u32), "7")
+    wb.set_cell(s2, CellCoord.new(1u32, 0u32), "8")
+    wb.set_cell(0u64, CellCoord.new(8u32, 4u32), "=SUM('Veri 2'!A:A)")
+    wb.set_cell(0u64, CellCoord.new(9u32, 4u32), "=SUM('Veri 2'!1:2)")
+    assert wb.get_value(0u64, CellCoord.new(8u32, 4u32)) == .Number { v: 15.0 }
+    assert wb.get_value(0u64, CellCoord.new(9u32, 4u32)) == .Number { v: 15.0 }
+
+    // Self-reference in full-column aggregate must report #CYCLE! instead of drifting
+    wb.set_cell(0u64, CellCoord.new(5u32, 0u32), "=SUM(A:A)")
+    assert wb.get_value(0u64, CellCoord.new(5u32, 0u32)) == .Error { e: .Cycle }
+
+    // Error literal parses cleanly as .Error (not #PARSE!)
+    wb.set_cell(0u64, CellCoord.new(6u32, 0u32), "=#REF!")
+    assert wb.get_value(0u64, CellCoord.new(6u32, 0u32)) == .Error { e: .Ref }
+
+    // Relative and structural shifts on full-col / full-row ranges
+    assert shift_formula_relative("=SUM(A:A)", 2i32, 1i32) == "=SUM(B:B)"
+    assert shift_formula_relative("=SUM($$A:$$B)", 2i32, 1i32) == "=SUM($$A:$$B)"
+    assert shift_formula_relative("=SUM(1:2)", 3i32, 1i32) == "=SUM(4:5)"
+    assert shift_formula_structural("=SUM(A:A)", true, "Sayfa1", StructuralShift { is_row: true, at: 0u32, delta: 1i32 }) == "=SUM(A:A)"
+    assert shift_formula_structural("=SUM(A:D)", true, "Sayfa1", StructuralShift { is_row: false, at: 3u32, delta: -1i32 }) == "=SUM(A:C)"
+    assert shift_formula_structural("=SUM(A:A)", true, "Sayfa1", StructuralShift { is_row: false, at: 0u32, delta: -1i32 }) == "=SUM(#REF!)"
+}
+
+test "spill range A1# ANCHORARRAY and topological recalc order" {
+    let wb = Workbook.new()
+    // Put consumer C1=SORT(A5#) BEFORE producer A5=SEQUENCE(4,1,40,-10) to verify topological ordering!
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "=SORT(A5#)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 0u32), "=SEQUENCE(4, 1, 40, -10)")
+    wb.set_cell(0u64, CellCoord.new(0u32, 4u32), "=SUM(A5#)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 4u32), "=SUM(C1#)")
+
+    // A5:A8 = 40, 30, 20, 10 -> C1:C4 sorted = 10, 20, 30, 40
+    assert wb.get_value(0u64, CellCoord.new(0u32, 2u32)) == .Number { v: 10.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 2u32)) == .Number { v: 20.0 }
+    assert wb.get_value(0u64, CellCoord.new(2u32, 2u32)) == .Number { v: 30.0 }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 2u32)) == .Number { v: 40.0 }
+    assert wb.get_value(0u64, CellCoord.new(0u32, 4u32)) == .Number { v: 100.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 4u32)) == .Number { v: 100.0 }
+
+    // 1x1 dynamic array spill bounds + scalar dereference
+    wb.set_cell(0u64, CellCoord.new(0u32, 6u32), "=SEQUENCE(1, 1, 42)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 6u32), "=G1# + 8")
+    assert wb.get_value(0u64, CellCoord.new(1u32, 6u32)) == .Number { v: 50.0 }
+
+    // Non-spill scalar cell referenced with `#` returns #REF!
+    wb.set_cell(0u64, CellCoord.new(0u32, 7u32), "99")
+    wb.set_cell(0u64, CellCoord.new(1u32, 7u32), "=H1#")
+    assert wb.get_value(0u64, CellCoord.new(1u32, 7u32)) == .Error { e: .Ref }
+
+    // Cross-sheet spill ref and INDIRECT("A5#")
+    let s2 = wb.add_sheet("Ozet")
+    wb.set_cell(s2, CellCoord.new(0u32, 0u32), "=SUM(Sayfa1!A5#)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 4u32), "=SUM(INDIRECT(\"A5#\"))")
+    assert wb.get_value(s2, CellCoord.new(0u32, 0u32)) == .Number { v: 100.0 }
+    assert wb.get_value(0u64, CellCoord.new(2u32, 4u32)) == .Number { v: 100.0 }
+
+    // Standalone `=A5#` must spill all 4 values without being clobbered by dyn_cells scalar re-eval
+    wb.set_cell(0u64, CellCoord.new(0u32, 5u32), "=A5#")
+    assert wb.get_value(0u64, CellCoord.new(0u32, 5u32)) == .Number { v: 40.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 5u32)) == .Number { v: 30.0 }
+    assert wb.get_value(0u64, CellCoord.new(2u32, 5u32)) == .Number { v: 20.0 }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 5u32)) == .Number { v: 10.0 }
+
+    // Blocked spill anchor propagates `#SPILL!` through `J1#` (not `#REF!`)
+    wb.set_cell(0u64, CellCoord.new(1u32, 9u32), "blocker")
+    wb.set_cell(0u64, CellCoord.new(0u32, 9u32), "=SEQUENCE(2)")
+    wb.set_cell(0u64, CellCoord.new(0u32, 10u32), "=J1#")
+    assert wb.get_value(0u64, CellCoord.new(0u32, 9u32)) == .Error { e: .Spill }
+    assert wb.get_value(0u64, CellCoord.new(0u32, 10u32)) == .Error { e: .Spill }
+
+    // Anchor M1 referencing only non-anchor spill children (L6:L8) of L5=SEQUENCE(4,1,40,-10) after fresh rebuild
+    wb.set_cell(0u64, CellCoord.new(0u32, 12u32), "=SORT(L6:L8)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 11u32), "=SEQUENCE(4, 1, 40, -10)")
+    wb.rebuild_graph_and_recalc()
+    assert wb.get_value(0u64, CellCoord.new(0u32, 12u32)) == .Number { v: 10.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 12u32)) == .Number { v: 20.0 }
+    assert wb.get_value(0u64, CellCoord.new(2u32, 12u32)) == .Number { v: 30.0 }
+
+    // Shifting A1# out of bounds consumes trailing `#` so it becomes `#REF!`, not `#REF!#`
+    assert shift_formula_relative("=SUM(A1#)", -1i32, 0i32) == "=SUM(#REF!)"
+}
+
+test "date1904 epoch system across date functions and formatting" {
+    let wb = Workbook.new()
+    wb.set_today_serial(46022.0, 46022.5)
+    wb.set_date1904(true)
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "=DATE(1904, 1, 1)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "=YEAR(0)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "=MONTH(0)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 0u32), "=DAY(0)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 0u32), "=DATE(1903, 12, 31)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 0u32), "=TODAY()")
+    wb.set_cell(0u64, CellCoord.new(6u32, 0u32), "=TEXT(0, \"dd.mm.yyyy\")")
+    wb.set_cell(0u64, CellCoord.new(7u32, 0u32), "=DATE(2025, 12, 31)")
+    wb.set_cell(0u64, CellCoord.new(8u32, 0u32), "=EDATE(0, 1)")
+
+    assert wb.get_value(0u64, CellCoord.new(0u32, 0u32)) == .Number { v: 0.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 0u32)) == .Number { v: 1904.0 }
+    assert wb.get_value(0u64, CellCoord.new(2u32, 0u32)) == .Number { v: 1.0 }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 0u32)) == .Number { v: 1.0 }
+    assert wb.get_value(0u64, CellCoord.new(4u32, 0u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(5u32, 0u32)) == .Number { v: 44560.0 }
+    assert wb.get_value(0u64, CellCoord.new(6u32, 0u32)) == .Text { s: "01.01.1904" }
+    assert wb.get_value(0u64, CellCoord.new(7u32, 0u32)) == .Number { v: 44560.0 }
+    assert wb.get_value(0u64, CellCoord.new(8u32, 0u32)) == .Number { v: 31.0 }
+
+    // Display formatting respects workbook.date1904
+    wb.set_cell_style(0u64, CellCoord.new(0u32, 0u32), CellStyle { num_fmt: .DateTr })
+    assert wb.get_formatted_display(0u64, CellCoord.new(0u32, 0u32)) == "01.01.1904"
+}
+
+test "xlfn and xlpm OOXML formula roundtrip and Turkish export" {
+    let wb = Workbook.new()
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "Elma")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "Armut")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "10")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "25")
+
+    // Import/eval of _xlfn., _xlfn._xlws., _xlpm. prefixed formulas
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "=_xlfn.XLOOKUP(\"Armut\", A1:A2, B1:B2)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "=_xlfn.LET(_xlpm.x, 7, _xlpm.x * 6)")
+    wb.set_cell(0u64, CellCoord.new(0u32, 3u32), "=_xlfn._xlws.SORT(B1:B2)")
+    assert wb.get_value(0u64, CellCoord.new(0u32, 2u32)) == .Number { v: 25.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 2u32)) == .Number { v: 42.0 }
+    assert wb.get_value(0u64, CellCoord.new(0u32, 3u32)) == .Number { v: 10.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 3u32)) == .Number { v: 25.0 }
+
+    // Lexical OOXML export conversions (strings and sheet names stay untouched)
+    assert to_ooxml_formula("EĞER(A1>0;TOPLA(B:B);0)") == "IF(A1>0,SUM(B:B),0)"
+    assert to_ooxml_formula("STDEV.S(A1:A5)") == "_xlfn.STDEV.S(A1:A5)"
+    assert to_ooxml_formula("SORT(A1#)") == "_xlfn._xlws.SORT(_xlfn.ANCHORARRAY(A1))"
+    assert to_ooxml_formula("IF(A1=\"_xlfn.X;TOPLA\", 'FILTER'!A1, DOĞRU)") == "IF(A1=\"_xlfn.X;TOPLA\", 'FILTER'!A1, TRUE)"
+    assert to_ooxml_formula("LET(x, 5, x + 1)") == "_xlfn.LET(_xlpm.x, 5, _xlpm.x + 1)"
+
+    // Lexical OOXML import cleanup
+    assert from_ooxml_formula("_xlfn._xlws.SORT(_xlfn.ANCHORARRAY(A1))") == "SORT(A1#)"
+    assert from_ooxml_formula("_xlfn.LET(_xlpm.k, 3, _xlpm.k*2)") == "LET(k, 3, k*2)"
+    assert from_ooxml_formula("IF(A1=\"_xlfn.X\", 'SORT'!A1, 1)") == "IF(A1=\"_xlfn.X\", 'SORT'!A1, 1)"
+}

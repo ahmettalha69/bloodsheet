@@ -40,6 +40,7 @@ pub struct Sheet {
     pub validations: Vec<ValidationRule>
     pub spill_cells: std.SecureMap<u64, CellValue>
     pub spill_owners: std.SecureMap<u64, u64>
+    pub spill_bounds: std.SecureMap<u64, CellRange>
     pub spill_anchors: std.SecureMap<u64, bool>
     pub dynamic_ref_cells: std.SecureMap<u64, bool>
     pub large_range_cells: std.SecureMap<u64, bool>
@@ -115,6 +116,7 @@ pub struct Workbook {
     pub last_pivot: Option<PivotSpec> = .None
     pub today_serial: f64 = 46022.0
     pub now_serial: f64 = 46022.5
+    pub date1904: bool = false
     pub undo_stack: Vec<UndoEntry>
     pub redo_stack: Vec<UndoEntry>
     pub edit_rev: u64 = 0u64
@@ -138,6 +140,7 @@ pub fn Sheet.new(name: str, salt: u64) -> Sheet {
         validations: [],
         spill_cells: std.SecureMap.with_key<u64, CellValue>(make_sip_key(salt ^ 0xaabb_8844u64)),
         spill_owners: std.SecureMap.with_key<u64, u64>(make_sip_key(salt ^ 0xbbcc_9955u64)),
+        spill_bounds: std.SecureMap.with_key<u64, CellRange>(make_sip_key(salt ^ 0xbcde_7744u64)),
         spill_anchors: std.SecureMap.with_key<u64, bool>(make_sip_key(salt ^ 0xaaaa_1111u64)),
         dynamic_ref_cells: std.SecureMap.with_key<u64, bool>(make_sip_key(salt ^ 0xbbbb_2222u64)),
         large_range_cells: std.SecureMap.with_key<u64, bool>(make_sip_key(salt ^ 0xcccc_3333u64)),
@@ -435,7 +438,7 @@ pub fn Workbook.clear_range_styles(mut wb: Workbook, sheet_idx: u64, range: Cell
 pub fn Workbook.get_formatted_display(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> str {
     let val = wb.get_value(sheet_idx, coord)
     let st = wb.get_cell_style(sheet_idx, coord)
-    format_value_with_fmt(val, st.num_fmt)
+    format_value_with_fmt_ex(val, st.num_fmt, wb.date1904)
 }
 
 priv fn ranges_overlap(a: CellRange, b: CellRange) -> bool {
@@ -779,6 +782,43 @@ pub fn Workbook.set_today_serial(mut wb: Workbook, today: f64, now_val: f64) {
     }
 }
 
+/// Switches the workbook between 1900 (default) and 1904 (Mac Excel) date serial systems without shifting raw numbers.
+pub fn Workbook.set_date1904(mut wb: Workbook, enabled: bool) {
+    if wb.date1904 != enabled {
+        wb.date1904 = enabled
+        wb.edit_rev += 1u64
+        wb.rebuild_graph_and_recalc()
+    }
+}
+
+/// Clamps an oversized range (`cell_count > MAX_RANGE_CELLS`, such as `A:A` or `1:1`) to the sheet's used bounds.
+/// Only clamps axes that exceed the used bounds so narrow full-column lookups keep their exact width.
+pub fn Workbook.clamp_to_used(wb: Workbook, sh_idx: u64, r: CellRange) -> Option<CellRange> {
+    let norm = r.normalized()
+    if norm.cell_count() <= MAX_RANGE_CELLS {
+        return .Some(norm)
+    }
+    if sh_idx >= wb.sheets.len() {
+        return .None
+    }
+    let mr = wb.sheets[sh_idx].max_row
+    let mc = wb.sheets[sh_idx].max_col
+    if mr == 0u32 || mc == 0u32 {
+        return .None
+    }
+    let r0 = norm.start.row
+    let r1 = if norm.end.row >= mr { mr - 1u32 } else { norm.end.row }
+    let c0 = norm.start.col
+    let c1 = if norm.end.col >= mc { mc - 1u32 } else { norm.end.col }
+    if r0 > r1 || c0 > c1 {
+        return .None
+    }
+    .Some(CellRange {
+        start: CellCoord { row: r0, col: c0 },
+        end: CellCoord { row: r1, col: c1 },
+    })
+}
+
 pub fn Workbook.sheet_count(wb: Workbook) -> u64 {
     wb.sheets.len()
 }
@@ -1059,7 +1099,16 @@ priv fn apply_raw_without_recalc(mut wb: Workbook, sheet_idx: u64, coord: CellCo
 
 pub fn eval_range_values(wb: Workbook, current_sheet: u64, target: RangeRef) -> Vec<CellValue> fails { CellError } {
     let .Some(sh_idx) = resolve_sheet_idx(wb, current_sheet, target.sheet) else { fail .Ref }
-    let norm = target.range.normalized()
+    let raw_norm = target.range.normalized()
+    let norm = if raw_norm.cell_count() > MAX_RANGE_CELLS {
+        let .Some(clamped) = wb.clamp_to_used(sh_idx, raw_norm) else {
+            let empty_v: Vec<CellValue> = []
+            return empty_v
+        }
+        clamped
+    } else {
+        raw_norm
+    }
     if norm.cell_count() > MAX_RANGE_CELLS {
         fail .Ref
     }
@@ -1089,34 +1138,48 @@ pub fn collect_arg_values(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, a
             }
             .Named { name } => {
                 let .Some(nt) = wb.resolve_name(name) else { fail .Name }
-                let norm = nt.range.normalized()
-                if norm.cell_count() > MAX_RANGE_CELLS {
-                    fail .Ref
+                let raw_norm = nt.range.normalized()
+                let norm_opt: Option<CellRange> = if raw_norm.cell_count() > MAX_RANGE_CELLS {
+                    wb.clamp_to_used(nt.sheet_idx, raw_norm)
+                } else {
+                    .Some(raw_norm)
                 }
-                let r = norm.start.row
-                while r <= norm.end.row {
-                    let c = norm.start.col
-                    while c <= norm.end.col {
-                        out.push(wb.get_value(nt.sheet_idx, CellCoord { row: r, col: c }))
-                        c += 1u32
+                if norm_opt is .Some(norm) {
+                    if norm.cell_count() > MAX_RANGE_CELLS {
+                        fail .Ref
                     }
-                    r += 1u32
+                    let r = norm.start.row
+                    while r <= norm.end.row {
+                        let c = norm.start.col
+                        while c <= norm.end.col {
+                            out.push(wb.get_value(nt.sheet_idx, CellCoord { row: r, col: c }))
+                            c += 1u32
+                        }
+                        r += 1u32
+                    }
                 }
             }
             _ => {
                 if resolve_dynamic_ref_call(wb, sheet_idx, eval_coord, ast, arg_id, depth) is .Some((sh_d, rng_d)) {
-                    let norm_d = rng_d.normalized()
-                    if norm_d.cell_count() > MAX_RANGE_CELLS {
-                        fail .Ref
+                    let raw_d = rng_d.normalized()
+                    let norm_d_opt: Option<CellRange> = if raw_d.cell_count() > MAX_RANGE_CELLS {
+                        wb.clamp_to_used(sh_d, raw_d)
+                    } else {
+                        .Some(raw_d)
                     }
-                    let rd = norm_d.start.row
-                    while rd <= norm_d.end.row {
-                        let cd = norm_d.start.col
-                        while cd <= norm_d.end.col {
-                            out.push(wb.get_value(sh_d, CellCoord { row: rd, col: cd }))
-                            cd += 1u32
+                    if norm_d_opt is .Some(norm_d) {
+                        if norm_d.cell_count() > MAX_RANGE_CELLS {
+                            fail .Ref
                         }
-                        rd += 1u32
+                        let rd = norm_d.start.row
+                        while rd <= norm_d.end.row {
+                            let cd = norm_d.start.col
+                            while cd <= norm_d.end.col {
+                                out.push(wb.get_value(sh_d, CellCoord { row: rd, col: cd }))
+                                cd += 1u32
+                            }
+                            rd += 1u32
+                        }
                     }
                 } else {
                     let v = eval_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32)
@@ -1193,6 +1256,9 @@ priv fn eval_aggregate_stream(
                 return .Error { e: .Ref }
             }
             let norm = rng.normalized()
+            if rsh == sheet_idx && norm.contains(eval_coord) {
+                return .Error { e: .Cycle }
+            }
             if norm.cell_count() > 4096u64 {
                 let ckeys = wb.sheets[rsh].cells.keys_view()
                 for pk in ckeys {
@@ -1363,6 +1429,39 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: Form
         } else {
             return .Bool { b: false }
         }
+    }
+
+    if fn_name == "SINGLE" {
+        if args.len() != 1u64 {
+            return .Error { e: .Value }
+        }
+        return eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+    }
+
+    if fn_name == "ANCHORARRAY" {
+        if args.len() != 1u64 {
+            return .Error { e: .Value }
+        }
+        let a_idx = args[0u64].to_u64()
+        if a_idx >= ast.nodes.len() {
+            return .Error { e: .Ref }
+        }
+        if ast.nodes[a_idx] is .Cell { target } {
+            let .Some(sh) = resolve_sheet_idx(wb, sheet_idx, target.sheet) else { return .Error { e: .Ref } }
+            if sh < wb.sheets.len() {
+                if wb.sheets[sh].spill_bounds.get_cloned(target.coord.pack()) is .Some(bounds) {
+                    let bn = bounds.normalized()
+                    if bn.start == bn.end {
+                        return wb.get_value(sh, bn.start)
+                    }
+                    return .Error { e: .Value }
+                }
+                if wb.get_value(sh, target.coord) is .Error { e } {
+                    return .Error { e }
+                }
+            }
+        }
+        return .Error { e: .Ref }
     }
 
     if fn_name == "IFERROR" {
@@ -1796,7 +1895,7 @@ priv fn ast_has_dynamic_ref(ast: FormulaAst) -> bool {
     for nd in ast.nodes {
         if nd is .Call { name, .. } {
             let fn_name = normalize_fn_name(name)
-            if fn_name == "INDIRECT" || fn_name == "OFFSET" {
+            if fn_name == "INDIRECT" || fn_name == "OFFSET" || fn_name == "ANCHORARRAY" {
                 return true
             }
         }
@@ -1847,17 +1946,14 @@ priv fn recalc_from_seeds(mut wb: Workbook, seeds: [u64]) {
         }
         cnt_i += 1u64
     }
-    // Two-pass spill recalculation handles chained dynamic arrays (e.g. A1=MMULT(D1:E2, ...), D1=MINVERSE(...))
-    if anchor_count > 0u64 {
-        wb.recalc_all_spills()
-        if anchor_count >= 2u64 {
-            wb.recalc_all_spills()
+    if anchor_count > 0u64 || has_stale_spill {
+        let bounds_changed = wb.recalc_all_spills()
+        if anchor_count >= 2u64 && bounds_changed {
+            let _ = wb.recalc_all_spills()
         }
-    } else if has_stale_spill {
-        wb.recalc_all_spills()
     }
 
-    // Re-evaluate any formula depending on active spill cells, volatile dynamic refs (INDIRECT / OFFSET),
+    // Re-evaluate any formula depending on active spill cells, volatile dynamic refs (INDIRECT / OFFSET / ANCHORARRAY),
     // or large-range aggregates whose range dependencies are not expanded into the graph.
     let extra_seeds: Vec<u64> = []
     let dyn_cells: Vec<u64> = []
@@ -1869,6 +1965,9 @@ priv fn recalc_from_seeds(mut wb: Workbook, seeds: [u64]) {
         }
         let dyn_keys = wb.sheets[sh_i].dynamic_ref_cells.keys()
         for ck in dyn_keys {
+            if wb.sheets[sh_i].spill_anchors.contains(ck) {
+                continue
+            }
             if wb.sheets[sh_i].cells.get_view(ck) is .Some(cell) {
                 if cell.ast is .Some(_) {
                     dyn_cells.push(pack_sheet_cell(sh_i.to_u32(), CellCoord.unpack(ck)))
@@ -1881,6 +1980,9 @@ priv fn recalc_from_seeds(mut wb: Workbook, seeds: [u64]) {
         }
         let lr_keys = wb.sheets[sh_i].large_range_cells.keys()
         for lk in lr_keys {
+            if wb.sheets[sh_i].spill_anchors.contains(lk) {
+                continue
+            }
             if wb.sheets[sh_i].cells.get_view(lk) is .Some(cell) {
                 if cell.ast is .Some(_) {
                     extra_seeds.push(pack_sheet_cell(sh_i.to_u32(), CellCoord.unpack(lk)))
@@ -1900,10 +2002,11 @@ priv fn recalc_from_seeds(mut wb: Workbook, seeds: [u64]) {
     if extra_seeds.len() > 0u64 {
         let plan2 = wb.graph.plan_recalc(extra_seeds.view_of())
         for k in plan2.order {
-            // Skip spill shadow cells themselves (only re-evaluate actual cells referencing them)
+            // Skip spill shadow cells and spill anchors (anchors are owned by recalc_all_spills)
             let sh = unpack_sheet_idx(k).to_u64()
             let co = unpack_sheet_coord(k)
-            if sh < wb.sheets.len() && wb.sheets[sh].cells.contains(co.pack()) {
+            let pk = co.pack()
+            if sh < wb.sheets.len() && wb.sheets[sh].cells.contains(pk) && !wb.sheets[sh].spill_anchors.contains(pk) {
                 eval_single_cell(mut wb, k)
             }
         }

@@ -16,6 +16,7 @@ pub fn is_dynamic_array_ast(ast: FormulaAst) -> bool {
                 || fn_name == "TRANSPOSE" || fn_name == "MINVERSE" || fn_name == "MMULT"
                 || fn_name == "VSTACK" || fn_name == "HSTACK" || fn_name == "TOCOL" || fn_name == "TOROW"
                 || fn_name == "TAKE" || fn_name == "DROP" || fn_name == "CHOOSECOLS" || fn_name == "CHOOSEROWS"
+                || fn_name == "ANCHORARRAY"
         }
         _ => false,
     }
@@ -68,7 +69,16 @@ pub fn Workbook.sparkline_series(wb: Workbook, sheet_idx: u64, coord: CellCoord)
 }
 
 priv fn read_2d_range(wb: Workbook, sh_idx: u64, range: CellRange) -> Vec<Vec<CellValue>> fails { CellError } {
-    let norm = range.normalized()
+    let raw_norm = range.normalized()
+    let norm = if raw_norm.cell_count() > MAX_SPILL_CELLS {
+        let .Some(clamped) = wb.clamp_to_used(sh_idx, raw_norm) else {
+            let empty_mat: Vec<Vec<CellValue>> = []
+            return empty_mat
+        }
+        clamped
+    } else {
+        raw_norm
+    }
     if norm.cell_count() > MAX_SPILL_CELLS {
         fail .Ref
     }
@@ -644,31 +654,72 @@ pub fn eval_dynamic_array(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, a
             if fn_name == "CHOOSEROWS" {
                 return eval_choose_rc(wb, sheet_idx, eval_coord, ast, args.view_of(), false)?
             }
+            if fn_name == "ANCHORARRAY" {
+                if args.len() != 1u64 { fail .Value }
+                if resolve_dynamic_ref_call(wb, sheet_idx, eval_coord, ast, ast.root, 1u32) is .Some((t_sh, bounds)) {
+                    return read_2d_range(wb, t_sh, bounds)?
+                }
+                let a_idx = args[0u64].to_u64()
+                if a_idx < ast.nodes.len() {
+                    if ast.nodes[a_idx] is .Cell { target } {
+                        if resolve_sheet_idx(wb, sheet_idx, target.sheet) is .Some(sh) {
+                            if wb.get_value(sh, target.coord) is .Error { e } {
+                                fail e
+                            }
+                        }
+                    }
+                }
+                fail .Ref
+            }
             fail .Name
         }
         _ => fail .Value,
     }
 }
 
-/// Recomputes all Dynamic Array (Spill) formulas across all sheets cleanly, checking for `#SPILL!` collisions.
-pub fn Workbook.recalc_all_spills(mut wb: Workbook) {
+priv fn spill_ranges_overlap(a: CellRange, b: CellRange) -> bool {
+    let na = a.normalized()
+    let nb = b.normalized()
+    na.start.row <= nb.end.row && na.end.row >= nb.start.row && na.start.col <= nb.end.col && na.end.col >= nb.start.col
+}
+
+/// Recomputes all Dynamic Array (Spill) formulas across all sheets in topological dependency order,
+/// checking for `#SPILL!` collisions and recording exact `spill_bounds` (including 1x1 dynamic arrays) for `A1#`.
+/// Returns `true` if any anchor's `spill_bounds` changed compared to the previous pass.
+pub fn Workbook.recalc_all_spills(mut wb: Workbook) -> bool {
+    // 1. Snapshot previous spill bounds across all sheets before clearing, then collect all anchors
+    let prev_bounds: Vec<std.SecureMap<u64, CellRange>> = []
+    let anchors_sh: Vec<u64> = []
+    let anchors_co: Vec<CellCoord> = []
+
     let sh_i: u64 = 0u64
     while sh_i < wb.sheets.len() {
+        let snap = std.SecureMap.with_key<u64, CellRange>(make_sip_key(0x5b01u64 ^ sh_i))
+        let bkeys = wb.sheets[sh_i].spill_bounds.keys()
+        for bk in bkeys {
+            if wb.sheets[sh_i].spill_bounds.get_cloned(bk) is .Some(br) {
+                snap.insert(bk, br)
+            }
+        }
+        prev_bounds.push(move snap)
+
         if wb.sheets[sh_i].spill_cells.len() > 0u64 {
             wb.sheets[sh_i].spill_cells.clear()
         }
         if wb.sheets[sh_i].spill_owners.len() > 0u64 {
             wb.sheets[sh_i].spill_owners.clear()
         }
+        if wb.sheets[sh_i].spill_bounds.len() > 0u64 {
+            wb.sheets[sh_i].spill_bounds.clear()
+        }
 
-        // Collect tracked dynamic array anchors in deterministic row-major order
-        let anchors: Vec<CellCoord> = []
+        let sh_anchors: Vec<CellCoord> = []
         let keys = wb.sheets[sh_i].spill_anchors.keys()
         for packed in keys {
             if wb.sheets[sh_i].cells.get_view(packed) is .Some(cell) {
                 if cell.ast is .Some(ast) {
                     if is_dynamic_array_ast(ast) {
-                        anchors.push(CellCoord.unpack(packed))
+                        sh_anchors.push(CellCoord.unpack(packed))
                     } else {
                         let _ = wb.sheets[sh_i].spill_anchors.remove(packed)
                     }
@@ -679,107 +730,245 @@ pub fn Workbook.recalc_all_spills(mut wb: Workbook) {
                 let _ = wb.sheets[sh_i].spill_anchors.remove(packed)
             }
         }
-        if anchors.len() == 0u64 {
-            sh_i += 1u64
-            continue
-        }
-        // Sort anchors by (row, col)
+        // Sort anchors within each sheet by (row, col) for deterministic tie-breaking
         let ai: u64 = 1u64
-        while ai < anchors.len() {
-            let cur = anchors[ai]
+        while ai < sh_anchors.len() {
+            let cur = sh_anchors[ai]
             let j = ai
             while j > 0u64 {
-                let prev = anchors[j - 1u64]
+                let prev = sh_anchors[j - 1u64]
                 if prev.row > cur.row || (prev.row == cur.row && prev.col > cur.col) {
-                    anchors[j] = prev
+                    sh_anchors[j] = prev
                     j -= 1u64
                 } else {
                     break
                 }
             }
-            anchors[j] = cur
+            sh_anchors[j] = cur
             ai += 1u64
         }
-
-        for anchor in anchors {
-            let apacked = anchor.pack()
-            let mat_res: Option<Vec<Vec<CellValue>>> = .None
-            let err_opt: Option<CellError> = .None
-            if wb.sheets[sh_i].cells.get_view(apacked) is .Some(cell) {
-                if cell.ast is .Some(ast) {
-                    match try eval_dynamic_array(wb, sh_i, anchor, ast) {
-                        .Ok(m) => { mat_res = .Some(move m) }
-                        .Err(e) => { err_opt = .Some(e) }
-                    }
-                }
-            }
-
-            if err_opt is .Some(e) {
-                if wb.sheets[sh_i].cells.remove(apacked) is .Some(old_c) {
-                    wb.sheets[sh_i].cells.insert(apacked, Cell { raw: old_c.raw, ast: old_c.ast, value: .Error { e } })
-                }
-                continue
-            }
-
-            let .Some(mat) = mat_res else { continue }
-            if mat.len() == 0u64 || mat[0u64].len() == 0u64 {
-                continue
-            }
-
-            // Collision check: every target cell (other than anchor) must have no user raw cell and no prior spill
-            let blocked = false
-            let dr: u64 = 0u64
-            while dr < mat.len() && !blocked {
-                let dc: u64 = 0u64
-                while dc < mat[dr].len() {
-                    if dr != 0u64 || dc != 0u64 {
-                        let tr = anchor.row.to_u64() + dr
-                        let tc = anchor.col.to_u64() + dc
-                        if tr >= MAX_ROWS.to_u64() || tc >= MAX_COLS.to_u64() {
-                            blocked = true
-                            break
-                        }
-                        let tp = CellCoord.new(tr.to_u32(), tc.to_u32()).pack()
-                        if wb.sheets[sh_i].cells.get_view(tp) is .Some(_) || wb.sheets[sh_i].spill_owners.get_cloned(tp) is .Some(_) {
-                            blocked = true
-                            break
-                        }
-                    }
-                    dc += 1u64
-                }
-                dr += 1u64
-            }
-
-            if blocked {
-                if wb.sheets[sh_i].cells.remove(apacked) is .Some(old_c) {
-                    wb.sheets[sh_i].cells.insert(apacked, Cell { raw: old_c.raw, ast: old_c.ast, value: .Error { e: .Spill } })
-                }
-                continue
-            }
-
-            // Write top-left value to anchor cell and spill remaining values into spill_cells
-            let top_left = mat[0u64][0u64].clone_val()
-            if wb.sheets[sh_i].cells.remove(apacked) is .Some(old_c) {
-                wb.sheets[sh_i].cells.insert(apacked, Cell { raw: old_c.raw, ast: old_c.ast, value: move top_left })
-            }
-            let r2: u64 = 0u64
-            while r2 < mat.len() {
-                let c2: u64 = 0u64
-                while c2 < mat[r2].len() {
-                    if r2 != 0u64 || c2 != 0u64 {
-                        let tr = (anchor.row.to_u64() + r2).to_u32()
-                        let tc = (anchor.col.to_u64() + c2).to_u32()
-                        let tp = CellCoord.new(tr, tc).pack()
-                        wb.sheets[sh_i].spill_cells.insert(tp, mat[r2][c2].clone_val())
-                        wb.sheets[sh_i].spill_owners.insert(tp, apacked)
-                        if tr + 1u32 > wb.sheets[sh_i].max_row { wb.sheets[sh_i].max_row = tr + 1u32 }
-                        if tc + 1u32 > wb.sheets[sh_i].max_col { wb.sheets[sh_i].max_col = tc + 1u32 }
-                    }
-                    c2 += 1u64
-                }
-                r2 += 1u64
-            }
+        for c in sh_anchors {
+            anchors_sh.push(sh_i)
+            anchors_co.push(c)
         }
         sh_i += 1u64
     }
+
+    let total_anchors = anchors_co.len()
+    if total_anchors == 0u64 {
+        return false
+    }
+
+    // 2. Build topological order among anchors so `C1=SORT(A5#)` evaluates AFTER `A5`
+    let order: Vec<u64> = []
+    if total_anchors == 1u64 {
+        order.push(0u64)
+    } else {
+        // Compute each anchor's expected footprint (previous spill_bounds, else its own 1x1 anchor cell)
+        let footprints: Vec<CellRange> = []
+        let fi: u64 = 0u64
+        while fi < total_anchors {
+            let sh = anchors_sh[fi]
+            let co = anchors_co[fi]
+            let fp = prev_bounds[sh].get_cloned(co.pack()) ?? CellRange { start: co, end: co }
+            footprints.push(fp)
+            fi += 1u64
+        }
+
+        let indeg: Vec<u64> = []
+        let adj: Vec<Vec<u64>> = []
+        let init_i: u64 = 0u64
+        while init_i < total_anchors {
+            indeg.push(0u64)
+            let empty_adj: Vec<u64> = []
+            adj.push(move empty_adj)
+            init_i += 1u64
+        }
+
+        // Edge y -> x means anchor y must be evaluated before anchor x
+        let xi: u64 = 0u64
+        while xi < total_anchors {
+            let x_sh = anchors_sh[xi]
+            let x_pk = anchors_co[xi].pack()
+            let deps_vec: Vec<DepRef> = []
+            if wb.sheets[x_sh].cells.get_view(x_pk) is .Some(cell) {
+                if cell.ast is .Some(ast) {
+                    deps_vec = collect_deps(ast)
+                }
+            }
+            let yi: u64 = 0u64
+            while yi < total_anchors {
+                if yi != xi {
+                    let y_sh = anchors_sh[yi]
+                    let y_co = anchors_co[yi]
+                    let y_fp = footprints[yi]
+                    let depends = for d in deps_vec {
+                        match d {
+                            .Cell { target } => {
+                                if resolve_sheet_idx(wb, x_sh, target.sheet) is .Some(dsh) {
+                                    if dsh == y_sh && (target.coord == y_co || y_fp.contains(target.coord)) {
+                                        break true
+                                    }
+                                }
+                            }
+                            .Range { target } => {
+                                if resolve_sheet_idx(wb, x_sh, target.sheet) is .Some(dsh) {
+                                    if dsh == y_sh && spill_ranges_overlap(target.range, y_fp) {
+                                        break true
+                                    }
+                                }
+                            }
+                            .Named { name } => {
+                                if wb.resolve_name(name) is .Some(nt) {
+                                    if nt.sheet_idx == y_sh && spill_ranges_overlap(nt.range, y_fp) {
+                                        break true
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        false
+                    }
+                    if depends {
+                        adj[yi].push(xi)
+                        indeg[xi] += 1u64
+                    }
+                }
+                yi += 1u64
+            }
+            xi += 1u64
+        }
+
+        // Kahn's topological sort (lowest index first for determinism)
+        let emitted: Vec<bool> = []
+        let ei: u64 = 0u64
+        while ei < total_anchors { emitted.push(false); ei += 1u64 }
+        while order.len() < total_anchors {
+            let picked: Option<u64> = .None
+            let k: u64 = 0u64
+            while k < total_anchors {
+                if !emitted[k] && indeg[k] == 0u64 {
+                    picked = .Some(k)
+                    break
+                }
+                k += 1u64
+            }
+            let .Some(u) = picked else { break }
+            emitted[u] = true
+            order.push(u)
+            for v in adj[u] {
+                if indeg[v] > 0u64 { indeg[v] -= 1u64 }
+            }
+        }
+        // Any remaining cyclic anchors in deterministic order
+        let rem_i: u64 = 0u64
+        while rem_i < total_anchors {
+            if !emitted[rem_i] {
+                order.push(rem_i)
+            }
+            rem_i += 1u64
+        }
+    }
+
+    // 3. Evaluate anchors in topological order and populate spill_cells, spill_owners, spill_bounds
+    let bounds_changed = false
+    for idx in order {
+        let cur_sh = anchors_sh[idx]
+        let anchor = anchors_co[idx]
+        let apacked = anchor.pack()
+        let mat_res: Option<Vec<Vec<CellValue>>> = .None
+        let err_opt: Option<CellError> = .None
+        if wb.sheets[cur_sh].cells.get_view(apacked) is .Some(cell) {
+            if cell.ast is .Some(ast) {
+                match try eval_dynamic_array(wb, cur_sh, anchor, ast) {
+                    .Ok(m) => { mat_res = .Some(move m) }
+                    .Err(e) => { err_opt = .Some(e) }
+                }
+            }
+        }
+
+        if err_opt is .Some(e) {
+            if wb.sheets[cur_sh].cells.remove(apacked) is .Some(old_c) {
+                wb.sheets[cur_sh].cells.insert(apacked, Cell { raw: old_c.raw, ast: old_c.ast, value: .Error { e } })
+            }
+            continue
+        }
+
+        let .Some(mat) = mat_res else { continue }
+        if mat.len() == 0u64 || mat[0u64].len() == 0u64 {
+            continue
+        }
+
+        // Collision check: every target cell (other than anchor) must have no user raw cell and no prior spill
+        let blocked = false
+        let max_dc: u64 = 0u64
+        let dr: u64 = 0u64
+        while dr < mat.len() && !blocked {
+            let row_len = mat[dr].len()
+            if row_len > max_dc { max_dc = row_len }
+            let dc: u64 = 0u64
+            while dc < row_len {
+                if dr != 0u64 || dc != 0u64 {
+                    let tr = anchor.row.to_u64() + dr
+                    let tc = anchor.col.to_u64() + dc
+                    if tr >= MAX_ROWS.to_u64() || tc >= MAX_COLS.to_u64() {
+                        blocked = true
+                        break
+                    }
+                    let tp = CellCoord.new(tr.to_u32(), tc.to_u32()).pack()
+                    if wb.sheets[cur_sh].cells.get_view(tp) is .Some(_) || wb.sheets[cur_sh].spill_owners.get_cloned(tp) is .Some(_) {
+                        blocked = true
+                        break
+                    }
+                }
+                dc += 1u64
+            }
+            dr += 1u64
+        }
+
+        if blocked {
+            if wb.sheets[cur_sh].cells.remove(apacked) is .Some(old_c) {
+                wb.sheets[cur_sh].cells.insert(apacked, Cell { raw: old_c.raw, ast: old_c.ast, value: .Error { e: .Spill } })
+            }
+            continue
+        }
+
+        // Record exact spill bounds (including 1x1 dynamic arrays) for A1# references
+        let end_r = (anchor.row.to_u64() + mat.len() - 1u64).to_u32()
+        let end_c = (anchor.col.to_u64() + (if max_dc > 0u64 { max_dc - 1u64 } else { 0u64 })).to_u32()
+        let new_bounds = CellRange {
+            start: anchor,
+            end: CellCoord.new(end_r, end_c),
+        }
+        if prev_bounds[cur_sh].get_cloned(apacked) is .Some(old_b) {
+            if old_b != new_bounds { bounds_changed = true }
+        } else {
+            bounds_changed = true
+        }
+        wb.sheets[cur_sh].spill_bounds.insert(apacked, new_bounds)
+
+        // Write top-left value to anchor cell and spill remaining values into spill_cells
+        let top_left = mat[0u64][0u64].clone_val()
+        if wb.sheets[cur_sh].cells.remove(apacked) is .Some(old_c) {
+            wb.sheets[cur_sh].cells.insert(apacked, Cell { raw: old_c.raw, ast: old_c.ast, value: move top_left })
+        }
+        let r2: u64 = 0u64
+        while r2 < mat.len() {
+            let c2: u64 = 0u64
+            while c2 < mat[r2].len() {
+                if r2 != 0u64 || c2 != 0u64 {
+                    let tr = (anchor.row.to_u64() + r2).to_u32()
+                    let tc = (anchor.col.to_u64() + c2).to_u32()
+                    let tp = CellCoord.new(tr, tc).pack()
+                    wb.sheets[cur_sh].spill_cells.insert(tp, mat[r2][c2].clone_val())
+                    wb.sheets[cur_sh].spill_owners.insert(tp, apacked)
+                    if tr + 1u32 > wb.sheets[cur_sh].max_row { wb.sheets[cur_sh].max_row = tr + 1u32 }
+                    if tc + 1u32 > wb.sheets[cur_sh].max_col { wb.sheets[cur_sh].max_col = tc + 1u32 }
+                }
+                c2 += 1u64
+            }
+            r2 += 1u64
+        }
+    }
+    bounds_changed
 }

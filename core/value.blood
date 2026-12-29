@@ -292,6 +292,20 @@ pub fn CellValue.to_bool(val: CellValue) -> bool fails { CellError } {
     }
 }
 
+pub fn parse_error_literal(s: str) -> Option<CellError> {
+    let up = ascii_upper(s.trim())
+    if up == "#DIV/0!" { return .Some(.DivZero) }
+    if up == "#VALUE!" { return .Some(.Value) }
+    if up == "#REF!" { return .Some(.Ref) }
+    if up == "#NAME?" { return .Some(.Name) }
+    if up == "#CYCLE!" { return .Some(.Cycle) }
+    if up == "#PARSE!" { return .Some(.Parse) }
+    if up == "#N/A" { return .Some(.Na) }
+    if up == "#NUM!" { return .Some(.Num) }
+    if up == "#SPILL!" { return .Some(.Spill) }
+    .None
+}
+
 /// Parses a non-formula cell input into a typed `CellValue`.
 pub fn parse_literal(raw: str) -> CellValue {
     if raw.is_empty() {
@@ -303,6 +317,9 @@ pub fn parse_literal(raw: str) -> CellValue {
     let trimmed = raw.trim()
     if trimmed.is_empty() {
         return .Text { s: raw.clone() }
+    }
+    if parse_error_literal(trimmed) is .Some(e) {
+        return .Error { e }
     }
     let up = ascii_upper(trimmed)
     if up == "TRUE" || trimmed == "DOĞRU" || trimmed == "doğru" {

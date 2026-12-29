@@ -611,7 +611,7 @@ priv fn subst_named_in_ast(ast: FormulaAst, outer_first_arg: u32, target_upper: 
                     if slot < protected.len() { protected[slot] = true }
                     if slot < ast.nodes.len() {
                         if ast.nodes[slot] is .Named { name: bname } {
-                            if ascii_upper(bname) == target_upper && shadowed_from is .None {
+                            if ascii_upper(strip_xlpm_prefix(bname)) == target_upper && shadowed_from is .None {
                                 shadowed_from = .Some(ai)
                             }
                         }
@@ -636,7 +636,7 @@ priv fn subst_named_in_ast(ast: FormulaAst, outer_first_arg: u32, target_upper: 
         if !protected[idx] {
             match n {
                 .Named { name } => {
-                    if ascii_upper(name) == target_upper {
+                    if ascii_upper(strip_xlpm_prefix(name)) == target_upper {
                         nodes.push(cell_val_to_literal_node(val))
                     } else {
                         nodes.push(.Named { name: name.clone() })
@@ -668,7 +668,7 @@ pub fn eval_let_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: F
         let name_id = args[i].to_u64()
         if name_id >= ast.nodes.len() { return .Error { e: .Value } }
         let var_name = match ast.nodes[name_id] {
-            .Named { name } => ascii_upper(name),
+            .Named { name } => ascii_upper(strip_xlpm_prefix(name)),
             _ => return .Error { e: .Value },
         }
         let val = eval_node(wb, sheet_idx, eval_coord, cur, args[i + 1u64], depth + 1u32)
@@ -702,16 +702,18 @@ pub fn parse_indirect_target(wb: Workbook, sheet_idx: u64, raw_ref: str) -> Opti
         addr = t[bi + 1u64..t.len()].trim()
     }
     let .Some(sh) = resolve_sheet_idx(wb, sheet_idx, sh_opt) else { return .None }
-    let colon_r = try addr.find(":")
-    if colon_r is .Ok(ci) {
-        let a_s = addr[0u64..ci].trim()
-        let b_s = addr[ci + 1u64..addr.len()].trim()
-        let .Some(c1) = parse_a1(a_s) else { return .None }
-        let .Some(c2) = parse_a1(b_s) else { return .None }
-        return .Some((sh, CellRange { start: c1, end: c2 }.normalized()))
+    if addr.ends_with("#") && addr.len() >= 3u64 {
+        let base = addr[0u64..(addr.len() - 1u64)].trim()
+        let .Some(c0) = parse_a1(base) else { return .None }
+        if wb.sheets[sh].spill_bounds.get_cloned(c0.pack()) is .Some(bounds) {
+            return .Some((sh, bounds.normalized()))
+        }
+        return .None
     }
-    let .Some(c0) = parse_a1(addr) else { return .None }
-    .Some((sh, CellRange { start: c0, end: c0 }))
+    if parse_range(addr) is .Some(rng) {
+        return .Some((sh, rng.normalized()))
+    }
+    .None
 }
 
 /// Resolves `OFFSET(ref, rows, cols, [height], [width])` into `(sheet_idx, CellRange)`.
@@ -765,6 +767,20 @@ pub fn resolve_dynamic_ref_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCo
             }
             if fn_name == "OFFSET" {
                 return resolve_offset_target(wb, sheet_idx, eval_coord, ast, args.view_of(), depth)
+            }
+            if fn_name == "ANCHORARRAY" {
+                if args.len() != 1u64 { return .None }
+                let a_idx = args[0u64].to_u64()
+                if a_idx >= ast.nodes.len() { return .None }
+                if ast.nodes[a_idx] is .Cell { target } {
+                    let .Some(sh) = resolve_sheet_idx(wb, sheet_idx, target.sheet) else { return .None }
+                    if sh < wb.sheets.len() {
+                        if wb.sheets[sh].spill_bounds.get_cloned(target.coord.pack()) is .Some(bounds) {
+                            return .Some((sh, bounds.normalized()))
+                        }
+                    }
+                }
+                return .None
             }
             .None
         }

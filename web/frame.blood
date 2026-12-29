@@ -369,6 +369,13 @@ pub fn sheet_export_csv_len(handle: u64) -> u32 {
     s.model.prepare_export_csv()
 }
 
+@export("sheet_export_csv_safe_len")
+pub fn sheet_export_csv_safe_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.prepare_export_csv_safe()
+}
+
 @export("sheet_export_print_csv_len")
 pub fn sheet_export_print_csv_len(handle: u64) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
@@ -391,6 +398,28 @@ pub fn sheet_import_xlsx(handle: u64, data: [u8]) -> u32 {
     let res = s.model.import_xlsx_host(data)
     s.surface.win.invalidate()
     res
+}
+
+@export("sheet_import_report_flags")
+pub fn sheet_import_report_flags(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.import_report_flags
+}
+
+@export("sheet_import_report_len")
+pub fn sheet_import_report_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.import_report_cache.len().to_u32()
+}
+
+@export("sheet_import_report_copy")
+pub fn sheet_import_report_copy(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    copy_bytes_out(s.model.import_report_cache.view_of(), mut out[0u64..len])
 }
 
 @export("sheet_export_xlsx_len")

@@ -514,3 +514,211 @@ test "asama 0 xlsx rich text comments import via rels and fallback" {
     assert wb3.sheets[0u64].notes.len() == 0u64
     assert wb3.get_note(1u64, core.CellCoord.new(1u32, 1u32)) == "Satır 1: Detay & Not"
 }
+
+test "xlsx import report: shared formulas, dynamic arrays, dropped parts, value mismatch, OLE-CFB" {
+    let content_types = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/></Types>")
+    let root_rels = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")
+    let wb_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Veri\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Gizli\" sheetId=\"2\" state=\"hidden\" r:id=\"rId2\"/></sheets><definedNames><definedName name=\"_xlnm.Print_Area\">Veri!$$A$$1:$$B$$5</definedName></definedNames></workbook>")
+    let wb_rels = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet2.xml\"/></Relationships>")
+    let sheet1_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheetData><row r=\"1\"><c r=\"A1\"><v>10</v></c><c r=\"B1\"><f t=\"shared\" ref=\"B1:B3\" si=\"0\">A1*2</f><v>20</v></c><c r=\"C1\" cm=\"1\"><f t=\"array\" ref=\"C1:C3\">_xlfn._xlws.SORT(A1:A3)</f><v>10</v></c><c r=\"D1\"><f t=\"array\" ref=\"D1:D2\">A1:A2*3</f><v>30</v></c><c r=\"E1\"><f>SUM(A1:A3)</f><v>999</v></c></row><row r=\"2\"><c r=\"A2\"><v>20</v></c><c r=\"B2\"><f t=\"shared\" si=\"0\"/><v>40</v></c><c r=\"C2\"><v>20</v></c></row><row r=\"3\"><c r=\"A3\"><v>30</v></c><c r=\"B3\"><f t=\"shared\" si=\"0\"/><v>60</v></c><c r=\"C3\"><v>30</v></c></row><row r=\"4\"><c r=\"B4\"><f t=\"shared\" si=\"99\"/><v>123</v></c></row></sheetData><hyperlinks><hyperlink ref=\"A1\" r:id=\"rId1\"/></hyperlinks></worksheet>")
+    let sheet2_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>")
+    let chart_bytes = std.bytes.of_str("<chart/>")
+    let vba_bytes = std.bytes.of_str("fake-vba")
+    let pivot_bytes = std.bytes.of_str("<pivot/>")
+
+    let archive = zip.Archive.new()
+    try { archive.put("[Content_Types].xml", content_types.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("_rels/.rels", root_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/workbook.xml", wb_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/_rels/workbook.xml.rels", wb_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/worksheets/sheet1.xml", sheet1_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/worksheets/sheet2.xml", sheet2_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/charts/chart1.xml", chart_bytes.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/vbaProject.bin", vba_bytes.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/pivotTables/pivotTable1.xml", pivot_bytes.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    let bytes = zip.Archive.to_bytes(archive)
+
+    let wb = core.Workbook.new()
+    let rep = XlsxImportReport.new()
+    let st = import_xlsx_bytes_ex(mut wb, bytes.view_of(), mut rep)?
+    assert st.sheets == 2u32
+
+    // Shared formulas expanded from master B1 into empty child tags B2/B3; orphan B4 frozen to cache.
+    assert wb.get_value(0u64, core.CellCoord.new(1u32, 1u32)) == .Number { v: 40.0 }
+    assert wb.get_value(0u64, core.CellCoord.new(2u32, 1u32)) == .Number { v: 60.0 }
+    assert rep.shared_expanded == 2u32
+    assert wb.get_value(0u64, core.CellCoord.new(3u32, 1u32)) == .Number { v: 123.0 }
+    assert rep.shared_orphans == 1u32
+
+    // Dynamic array anchor C1 spills over static cached children C2/C3 without #SPILL!.
+    assert wb.get_value(0u64, core.CellCoord.new(0u32, 2u32)) == .Number { v: 10.0 }
+    assert wb.get_value(0u64, core.CellCoord.new(1u32, 2u32)) == .Number { v: 20.0 }
+    assert wb.get_value(0u64, core.CellCoord.new(2u32, 2u32)) == .Number { v: 30.0 }
+    assert rep.dynamic_arrays == 1u32
+    assert rep.spill_children_skipped == 2u32
+
+    // Legacy CSE multi-cell array freezes to its cached scalar; wrong cached value is reported.
+    assert rep.array_formulas_frozen == 1u32
+    assert wb.get_value(0u64, core.CellCoord.new(0u32, 3u32)) == .Number { v: 30.0 }
+    assert wb.get_value(0u64, core.CellCoord.new(0u32, 4u32)) == .Number { v: 60.0 }
+    assert rep.formula_value_mismatches == 1u32
+    assert rep.mismatch_samples.len() == 1u64
+
+    assert rep.hyperlinks_dropped == 1u32
+    assert rep.charts == 1u32
+    assert rep.pivots == 1u32
+    assert (rep.dropped_parts & XLSX_PART_VBA) != 0u32
+    assert rep.hidden_sheets_shown == 1u32
+    assert rep.defined_names_dropped == 1u32
+    assert rep.loss_count() > 0u32
+    assert (rep.flags() & XLSX_FLAG_VBA) != 0u32
+    assert !rep.summary_tr().is_empty()
+
+    // OLE/CFB magic (legacy .xls or encrypted .xlsx container) fails with WrongPassword.
+    let ole_bytes = std.bytes.Bytes.new()
+    ole_bytes.push_byte(0xd0u8)
+    ole_bytes.push_byte(0xcfu8)
+    ole_bytes.push_byte(0x11u8)
+    ole_bytes.push_byte(0xe0u8)
+    ole_bytes.push_byte(0u8)
+    ole_bytes.push_byte(0u8)
+    let wb_ole = core.Workbook.new()
+    let rep_ole = XlsxImportReport.new()
+    let ole_res = try import_xlsx_bytes_ex(mut wb_ole, ole_bytes.view_of(), mut rep_ole)
+    assert ole_res == .Err(.WrongPassword)
+    assert rep_ole.is_encrypted_or_xls == true
+}
+
+test "xlsx export calcPr, xlfn prefixes, Turkish translation, dynamic array metadata, and date1904 roundtrip" {
+    let wb = core.Workbook.new()
+    wb.set_date1904(true)
+    wb.set_cell(0u64, core.CellCoord.new(0u32, 0u32), "=DATE(1904,1,1)")
+    wb.set_cell_style(0u64, core.CellCoord.new(0u32, 0u32), core.CellStyle { num_fmt: .DateTr })
+    wb.set_cell(0u64, core.CellCoord.new(1u32, 0u32), "=EĞER(A1=0;TOPLA(1;2);0)")
+    wb.set_cell(0u64, core.CellCoord.new(2u32, 0u32), "=STDEV.S(1,2,3)")
+    wb.set_cell(0u64, core.CellCoord.new(0u32, 1u32), "=SEQUENCE(3,1,10,5)")
+    wb.set_cell(0u64, core.CellCoord.new(0u32, 2u32), "=SUM(B1#)")
+    assert wb.get_value(0u64, core.CellCoord.new(0u32, 0u32)) == .Number { v: 0.0 }
+    assert wb.get_value(0u64, core.CellCoord.new(0u32, 2u32)) == .Number { v: 45.0 }
+
+    let bytes = export_xlsx_bytes(wb)?
+    let arc = match try zip.Archive.from_bytes(bytes.view_of()) {
+        .Ok(a) => move a
+        .Err(_) => fail IoCodecError.InvalidCsv
+    }
+    let wb_xml_b = match try arc.bytes("xl/workbook.xml", zip.Options.default()) {
+        .Ok(b) => move b
+        .Err(_) => fail IoCodecError.InvalidCsv
+    }
+    let wb_xml_s = std.text.from_utf8_slice(wb_xml_b.view_of())?
+    assert wb_xml_s.contains("<workbookPr date1904=\"1\"/><sheets>")
+    assert wb_xml_s.contains("<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/>")
+
+    let sheet_b = match try arc.bytes("xl/worksheets/sheet1.xml", zip.Options.default()) {
+        .Ok(b) => move b
+        .Err(_) => fail IoCodecError.InvalidCsv
+    }
+    let sheet_s = std.text.from_utf8_slice(sheet_b.view_of())?
+    assert sheet_s.contains("IF(A1=0,SUM(1,2),0)")
+    assert sheet_s.contains("_xlfn.STDEV.S(1,2,3)")
+    assert sheet_s.contains("_xlfn.SEQUENCE(3,1,10,5)")
+    assert sheet_s.contains("cm=\"1\"")
+    assert sheet_s.contains("t=\"array\" ref=\"B1:B3\"")
+    assert sheet_s.contains("_xlfn.ANCHORARRAY(B1)")
+
+    assert arc.find("xl/metadata.xml") is .Some(_)
+    let meta_b = match try arc.bytes("xl/metadata.xml", zip.Options.default()) {
+        .Ok(b) => move b
+        .Err(_) => fail IoCodecError.InvalidCsv
+    }
+    let meta_s = std.text.from_utf8_slice(meta_b.view_of())?
+    assert meta_s.contains("XLDAPR")
+    assert meta_s.contains("dynamicArrayProperties")
+
+    let ct_b = match try arc.bytes("[Content_Types].xml", zip.Options.default()) {
+        .Ok(b) => move b
+        .Err(_) => fail IoCodecError.InvalidCsv
+    }
+    let ct_s = std.text.from_utf8_slice(ct_b.view_of())?
+    assert ct_s.contains("/xl/metadata.xml")
+    assert ct_s.contains("sheetMetadata+xml")
+
+    let wb2 = core.Workbook.new()
+    let rep2 = XlsxImportReport.new()
+    let _ = import_xlsx_bytes_ex(mut wb2, bytes.view_of(), mut rep2)?
+    assert wb2.date1904 == true
+    assert rep2.date1904 == true
+    assert wb2.get_value(0u64, core.CellCoord.new(0u32, 0u32)) == .Number { v: 0.0 }
+    assert wb2.get_formatted_display(0u64, core.CellCoord.new(0u32, 0u32)) == "01.01.1904"
+    assert wb2.get_value(0u64, core.CellCoord.new(0u32, 1u32)) == .Number { v: 10.0 }
+    assert wb2.get_value(0u64, core.CellCoord.new(1u32, 1u32)) == .Number { v: 15.0 }
+    assert wb2.get_value(0u64, core.CellCoord.new(2u32, 1u32)) == .Number { v: 20.0 }
+    assert wb2.get_value(0u64, core.CellCoord.new(0u32, 2u32)) == .Number { v: 45.0 }
+    assert rep2.dynamic_arrays == 1u32
+    assert rep2.spill_children_skipped == 2u32
+    assert rep2.formula_value_mismatches == 0u32
+}
+
+test "json date1904 roundtrip preserves flag while 1900 stays plain array" {
+    let wb1900 = core.Workbook.new()
+    wb1900.set_cell(0u64, core.CellCoord.new(0u32, 0u32), "Ad")
+    wb1900.set_cell(0u64, core.CellCoord.new(0u32, 1u32), "Deger")
+    wb1900.set_cell(0u64, core.CellCoord.new(1u32, 0u32), "Kalem")
+    wb1900.set_cell(0u64, core.CellCoord.new(1u32, 1u32), "42")
+    let json1900 = export_json_bytes(wb1900, 0u64)
+    let json1900_s = json1900.to_str() ?? ""
+    assert json1900_s.starts_with("[")
+    assert !json1900_s.contains("date1904")
+    let wb_r1900 = core.Workbook.new()
+    let _ = import_json_bytes(mut wb_r1900, json1900.view_of())?
+    assert !wb_r1900.date1904
+    assert wb_r1900.get_display(0u64, core.CellCoord.new(1u32, 0u32)) == "Kalem"
+
+    let wb1904 = core.Workbook.new()
+    wb1904.set_date1904(true)
+    wb1904.set_cell(0u64, core.CellCoord.new(0u32, 0u32), "Ad")
+    wb1904.set_cell(0u64, core.CellCoord.new(0u32, 1u32), "Deger")
+    wb1904.set_cell(0u64, core.CellCoord.new(1u32, 0u32), "Kalem")
+    wb1904.set_cell(0u64, core.CellCoord.new(1u32, 1u32), "42")
+    let json1904 = export_json_bytes(wb1904, 0u64)
+    let json1904_s = json1904.to_str() ?? ""
+    assert json1904_s.starts_with("{")
+    assert json1904_s.contains("\"date1904\": true")
+    let wb2 = core.Workbook.new()
+    let st = import_json_bytes(mut wb2, json1904.view_of())?
+    assert wb2.date1904 == true
+    assert st.rows >= 2u32
+    assert wb2.get_display(0u64, core.CellCoord.new(1u32, 0u32)) == "Kalem"
+}
+
+test "safe CSV export OWASP formula injection guard and semicolon quoting" {
+    let wb = core.Workbook.new()
+    let items: Vec<(core.CellCoord, core.CellValue)> = [
+        (core.CellCoord.new(0u32, 0u32), core.CellValue.Number { v: -42.5 }),
+        (core.CellCoord.new(1u32, 0u32), core.CellValue.Text { s: "+1e5" }),
+        (core.CellCoord.new(2u32, 0u32), core.CellValue.Text { s: "-5 TL" }),
+        (core.CellCoord.new(3u32, 0u32), core.CellValue.Text { s: "@SUM(1,2)" }),
+        (core.CellCoord.new(4u32, 0u32), core.CellValue.Text { s: " =1+1" }),
+        (core.CellCoord.new(5u32, 0u32), core.CellValue.Text { s: "＝1+1" }),
+        (core.CellCoord.new(6u32, 0u32), core.CellValue.Text { s: "a,=HYPERLINK(\"x\")" }),
+    ]
+    wb.set_cells_typed_batch(0u64, items.view_of())
+
+    let (csv_bytes, stats) = export_csv_bytes_ex(wb, 0u64, CsvExportOptions {
+        delimiter: 59u8,
+        sanitize_formulas: true,
+        export_formulas: false,
+        skip_hidden: false,
+    })
+    let csv_s = csv_bytes.to_str() ?? ""
+    assert stats.guarded == 4u32
+    assert csv_s.starts_with("-42.5\n")
+    assert !csv_s.contains("'-42.5")
+    assert csv_s.contains("\n+1e5\n")
+    assert !csv_s.contains("'+1e5")
+    assert csv_s.contains("'-5 TL")
+    assert csv_s.contains("\"'@SUM(1,2)\"")
+    assert csv_s.contains("' =1+1")
+    assert csv_s.contains("'＝1+1")
+    assert csv_s.contains("\"a,=HYPERLINK(\"\"x\"\")\"")
+}
