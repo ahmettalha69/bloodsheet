@@ -1198,13 +1198,76 @@ pub fn eval_call_ext(
         let needle = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
         if needle is .Error { e } { return .Error { e } }
         let .Some((l_sh, l_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[1u64]) else { return .Error { e: .Value } }
-        let vals = try { eval_range_coords(wb, l_sh, l_rng)? } catch { e => return .Error { e } }
         let match_type: i64 = if args.len() == 3u64 {
             let mv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
             try { std.f64.trunc(mv.to_number()?).to_i64() } catch { e => return .Error { e } }
         } else {
             1i64
         }
+        // Sparse O(populated) exact MATCH for large/full-column/full-row 1D vectors (e.g. MATCH(x, A:A, 0) at 100k rows)
+        let norm_m = l_rng.normalized()
+        let is_1d_col = norm_m.start.col == norm_m.end.col
+        let is_1d_row = norm_m.start.row == norm_m.end.row
+        if match_type == 0i64 && norm_m.cell_count() > 4096u64 && (is_1d_col || is_1d_row) && !values_equal(.Empty, needle) {
+            if l_sh >= wb.sheets.len() { return .Error { e: .Ref } }
+            let best_off: Option<u64> = .None
+            let ckeys = wb.sheets[l_sh].cells.keys_view()
+            for pk in ckeys {
+                let co = CellCoord.unpack(pk)
+                if norm_m.contains(co) {
+                    let off: u64 = if is_1d_col {
+                        (co.row - norm_m.start.row).to_u64() + 1u64
+                    } else {
+                        (co.col - norm_m.start.col).to_u64() + 1u64
+                    }
+                    let earlier = match best_off {
+                        .None => true,
+                        .Some(bo) => off < bo,
+                    }
+                    if earlier {
+                        let v = wb.get_value(l_sh, co)
+                        let matched = match needle {
+                            .Text { s } => if has_wildcard(s) { matches_criteria_eq(v, s) } else { values_equal(v, needle) },
+                            _ => values_equal(v, needle),
+                        }
+                        if matched {
+                            best_off = .Some(off)
+                        }
+                    }
+                }
+            }
+            let skeys = wb.sheets[l_sh].spill_cells.keys_view()
+            for pk in skeys {
+                if wb.sheets[l_sh].cells.contains(pk) { continue }
+                let co = CellCoord.unpack(pk)
+                if norm_m.contains(co) {
+                    let off: u64 = if is_1d_col {
+                        (co.row - norm_m.start.row).to_u64() + 1u64
+                    } else {
+                        (co.col - norm_m.start.col).to_u64() + 1u64
+                    }
+                    let earlier = match best_off {
+                        .None => true,
+                        .Some(bo) => off < bo,
+                    }
+                    if earlier {
+                        let v = wb.get_value(l_sh, co)
+                        let matched = match needle {
+                            .Text { s } => if has_wildcard(s) { matches_criteria_eq(v, s) } else { values_equal(v, needle) },
+                            _ => values_equal(v, needle),
+                        }
+                        if matched {
+                            best_off = .Some(off)
+                        }
+                    }
+                }
+            }
+            if best_off is .Some(bo) {
+                return .Number { v: bo.to_f64() }
+            }
+            return .Error { e: .Na }
+        }
+        let vals = try { eval_range_coords(wb, l_sh, l_rng)? } catch { e => return .Error { e } }
         if match_type == 0i64 {
             let i: u64 = 0u64
             while i < vals.len() {

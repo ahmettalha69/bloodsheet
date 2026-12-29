@@ -387,6 +387,151 @@ priv struct ParsedFont {
     fg_rgb: u32 = core.COLOR_UNSET
 }
 
+@derive(Copy, Eq, Show)
+priv struct DxfStyle {
+    bg_rgb: u32 = core.COLOR_UNSET
+    fg_rgb: u32 = core.COLOR_UNSET
+}
+
+/// Parses differential formatting records (`<dxfs><dxf>...</dxf></dxfs>`) in `xl/styles.xml`.
+priv fn parse_dxfs_xml(xml_bytes: [u8]) -> Vec<DxfStyle> {
+    let dxfs: Vec<DxfStyle> = []
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+
+    let in_dxfs = false
+    let in_dxf = false
+    let in_dxf_font = false
+    let in_dxf_fill = false
+    let cur_fg_rgb: u32 = core.COLOR_UNSET
+    let cur_bg_bgcolor: u32 = core.COLOR_UNSET
+    let cur_bg_fgcolor: u32 = core.COLOR_UNSET
+
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof | .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag | .EmptyTag => {
+                        let is_empty = token.kind is .EmptyTag
+                        if token.named(buf, "dxfs") {
+                            if !is_empty {
+                                in_dxfs = true
+                            }
+                        } else if in_dxfs && token.named(buf, "dxf") {
+                            if is_empty {
+                                dxfs.push(DxfStyle {})
+                            } else {
+                                in_dxf = true
+                                in_dxf_font = false
+                                in_dxf_fill = false
+                                cur_fg_rgb = core.COLOR_UNSET
+                                cur_bg_bgcolor = core.COLOR_UNSET
+                                cur_bg_fgcolor = core.COLOR_UNSET
+                            }
+                        } else if in_dxf && token.named(buf, "font") {
+                            if !is_empty {
+                                in_dxf_font = true
+                            }
+                        } else if in_dxf && token.named(buf, "fill") {
+                            if !is_empty {
+                                in_dxf_fill = true
+                            }
+                        } else if in_dxf && in_dxf_font && token.named(buf, "color") {
+                            if token.attr(buf, "rgb") is .Some(a) {
+                                let c = parse_hex_rgb(a.value(buf))
+                                if core.has_rgb(c) {
+                                    cur_fg_rgb = c
+                                }
+                            }
+                        } else if in_dxf && in_dxf_fill && token.named(buf, "bgColor") {
+                            if token.attr(buf, "rgb") is .Some(a) {
+                                let c = parse_hex_rgb(a.value(buf))
+                                if core.has_rgb(c) {
+                                    cur_bg_bgcolor = c
+                                }
+                            }
+                        } else if in_dxf && in_dxf_fill && token.named(buf, "fgColor") {
+                            if token.attr(buf, "rgb") is .Some(a) {
+                                let c = parse_hex_rgb(a.value(buf))
+                                if core.has_rgb(c) {
+                                    cur_bg_fgcolor = c
+                                }
+                            }
+                        }
+                    }
+                    .EndTag => {
+                        if token.named(buf, "font") && in_dxf_font {
+                            in_dxf_font = false
+                        } else if token.named(buf, "fill") && in_dxf_fill {
+                            in_dxf_fill = false
+                        } else if token.named(buf, "dxf") && in_dxf {
+                            let bg = if core.has_rgb(cur_bg_bgcolor) { cur_bg_bgcolor } else { cur_bg_fgcolor }
+                            dxfs.push(DxfStyle { bg_rgb: bg, fg_rgb: cur_fg_rgb })
+                            in_dxf = false
+                        } else if token.named(buf, "dxfs") {
+                            in_dxfs = false
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    dxfs
+}
+
+/// Finds the index of a matching `<dxf>` entry, or `.None` if not present.
+priv fn find_dxf_id(dxfs: [DxfStyle], bg_rgb: u32, fg_rgb: u32) -> Option<u64> {
+    let idx: u64 = 0u64
+    let found: Option<u64> = for d in dxfs {
+        if d.bg_rgb == bg_rgb && d.fg_rgb == fg_rgb {
+            break .Some(idx)
+        }
+        idx += 1u64
+    } else {
+        .None
+    }
+    found
+}
+
+/// Returns true when a conditional formatting rule is a cellIs/containsText rule with dxf colors.
+priv fn cf_rule_uses_dxf(rule: core.CondFormatRule) -> bool {
+    if !core.has_rgb(rule.bg_rgb) && !core.has_rgb(rule.fg_rgb) {
+        return false
+    }
+    match rule.op {
+        .DataBar => false,
+        .ColorScale => false,
+        .Contains => true,
+        _ => true,
+    }
+}
+
+/// Collects deduplicated `<dxf>` entries for all colored cellIs/containsText rules across sheets.
+priv fn collect_cf_dxfs(wb: core.Workbook) -> Vec<DxfStyle> {
+    let dxfs: Vec<DxfStyle> = []
+    let si: u64 = 0u64
+    while si < wb.sheets.len() {
+        let rules = wb.sheets[si].cond_rules.view_of()
+        for rule in rules {
+            if cf_rule_uses_dxf(rule) {
+                if find_dxf_id(dxfs.view_of(), rule.bg_rgb, rule.fg_rgb) is .None {
+                    dxfs.push(DxfStyle { bg_rgb: rule.bg_rgb, fg_rgb: rule.fg_rgb })
+                }
+            }
+        }
+        si += 1u64
+    }
+    dxfs
+}
+
 /// Parses `xl/styles.xml` into a `Vec<core.CellStyle>` indexed by OOXML `s` (cellXfs index).
 priv fn parse_styles_xml(xml_bytes: [u8]) -> Vec<core.CellStyle> {
     let custom_fmts: std.SecureMap<u64, str> = std.SecureMap.with_key<u64, str>(core.make_sip_key(0x5151u64))
@@ -1207,6 +1352,7 @@ priv fn parse_worksheet_full(
     xml_bytes: [u8],
     shared: [str],
     date1904: bool,
+    dxfs: [DxfStyle],
 ) -> ParsedSheetData {
     let items: Vec<(core.CellCoord, str)> = []
     let style_refs: Vec<(core.CellCoord, u64)> = []
@@ -1246,6 +1392,7 @@ priv fn parse_worksheet_full(
     let cur_cf_bar_rgb: u32 = core.COLOR_UNSET
     let cur_cf_bg_rgb: u32 = core.COLOR_UNSET
     let cur_cf_fg_rgb: u32 = core.COLOR_UNSET
+    let cur_cf_dxf_id: Option<u64> = .None
     let cur_cf_f1 = ""
     let cur_cf_f2 = ""
     let in_cf_formula = false
@@ -1365,6 +1512,13 @@ priv fn parse_worksheet_full(
                             cur_cf_bar_rgb = if token.attr(buf, "bsBarRgb") is .Some(a) { parse_hex_rgb(a.value(buf)) } else { core.COLOR_UNSET }
                             cur_cf_bg_rgb = if token.attr(buf, "bsBgRgb") is .Some(a) { parse_hex_rgb(a.value(buf)) } else { core.COLOR_UNSET }
                             cur_cf_fg_rgb = if token.attr(buf, "bsFgRgb") is .Some(a) { parse_hex_rgb(a.value(buf)) } else { core.COLOR_UNSET }
+                            cur_cf_dxf_id = if token.attr(buf, "dxfId") is .Some(a) { .Some(parse_u64_safe(a.value(buf), 0u64)) } else { .None }
+                            if cur_cf_dxf_id is .Some(di) {
+                                if di < dxfs.len() {
+                                    if !core.has_rgb(cur_cf_bg_rgb) { cur_cf_bg_rgb = dxfs[di].bg_rgb }
+                                    if !core.has_rgb(cur_cf_fg_rgb) { cur_cf_fg_rgb = dxfs[di].fg_rgb }
+                                }
+                            }
                             cur_cf_f1 = ""
                             cur_cf_f2 = ""
                             cf_formula_idx = 0u32
@@ -1515,9 +1669,18 @@ priv fn parse_worksheet_full(
                                 let txt = if token.attr(buf, "text") is .Some(a) { a.value(buf) } else { "" }
                                 let bg = if token.attr(buf, "bsBgRgb") is .Some(a) { parse_hex_rgb(a.value(buf)) } else { core.COLOR_UNSET }
                                 let fg = if token.attr(buf, "bsFgRgb") is .Some(a) { parse_hex_rgb(a.value(buf)) } else { core.COLOR_UNSET }
+                                let dxf_id: Option<u64> = if token.attr(buf, "dxfId") is .Some(a) { .Some(parse_u64_safe(a.value(buf), 0u64)) } else { .None }
+                                let out_bg = bg
+                                let out_fg = fg
+                                if dxf_id is .Some(di) {
+                                    if di < dxfs.len() {
+                                        if !core.has_rgb(out_bg) { out_bg = dxfs[di].bg_rgb }
+                                        if !core.has_rgb(out_fg) { out_fg = dxfs[di].fg_rgb }
+                                    }
+                                }
                                 if t == "containsText" && !txt.is_empty() {
                                     for rng in cur_cf_ranges {
-                                        cond_rules.push(core.CondFormatRule { range: rng, op: .Contains, text_query: txt.clone(), bg_rgb: bg, fg_rgb: fg })
+                                        cond_rules.push(core.CondFormatRule { range: rng, op: .Contains, text_query: txt.clone(), bg_rgb: out_bg, fg_rgb: out_fg })
                                     }
                                 } else if t == "colorScale" {
                                     for rng in cur_cf_ranges {
@@ -1657,6 +1820,7 @@ priv fn parse_worksheet_full(
                                 }
                             }
                             cur_cf_type = ""
+                            cur_cf_dxf_id = .None
                         } else if token.named(buf, "conditionalFormatting") {
                             cur_cf_ranges.clear()
                         } else if token.named(buf, "row") {
@@ -2068,10 +2232,11 @@ pub fn import_xlsx_bytes_ex(mut wb: core.Workbook, data: [u8], mut rep: XlsxImpo
     }
     rep.rich_text_flattened = rich_count
 
-    let style_xfs: Vec<core.CellStyle> = if read_zip_entry_opt(archive, "xl/styles.xml", opts) is .Some(st_bytes) {
-        parse_styles_xml(st_bytes.view_of())
-    } else {
-        []
+    let style_xfs: Vec<core.CellStyle> = []
+    let dxfs: Vec<DxfStyle> = []
+    if read_zip_entry_opt(archive, "xl/styles.xml", opts) is .Some(st_bytes) {
+        style_xfs = parse_styles_xml(st_bytes.view_of())
+        dxfs = parse_dxfs_xml(st_bytes.view_of())
     }
 
     let rels: std.SecureMap<str, str> = if read_zip_entry_opt(archive, "xl/_rels/workbook.xml.rels", opts) is .Some(rel_bytes) {
@@ -2135,7 +2300,7 @@ pub fn import_xlsx_bytes_ex(mut wb: core.Workbook, data: [u8], mut rep: XlsxImpo
     let idx: u64 = 0u64
     while idx < meta.sheets.len() {
         if read_zip_entry_opt(archive, meta.sheets[idx].path, opts) is .Some(sh_bytes) {
-            let parsed = parse_worksheet_full(sh_bytes.view_of(), shared.view_of(), meta.date1904)
+            let parsed = parse_worksheet_full(sh_bytes.view_of(), shared.view_of(), meta.date1904, dxfs.view_of())
             total_cells += parsed.cells.len().to_u32()
             if parsed.max_row > total_rows {
                 total_rows = parsed.max_row
@@ -2381,7 +2546,7 @@ priv fn num_fmt_ooxml_id(fmt: core.NumFormat) -> u64 {
     }
 }
 
-priv fn build_styles_xml(table: core.StyleTable) -> std.bytes.Bytes {
+priv fn build_styles_xml(table: core.StyleTable, dxfs: [DxfStyle]) -> std.bytes.Bytes {
     let fonts: Vec<ParsedFont> = [ParsedFont {}]
     let fills: Vec<u32> = [core.COLOR_UNSET, core.COLOR_UNSET] // 0 = none, 1 = gray125
     let borders: Vec<u8> = [0u8]
@@ -2527,11 +2692,23 @@ priv fn build_styles_xml(table: core.StyleTable) -> std.bytes.Bytes {
     out.push_str("<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>")
     out.push_str("<cellXfs count=\"${table.items.len()}\">")
     out.push_bytes(xf_xml.view_of())
-    out.push_str("</cellXfs></styleSheet>")
+    out.push_str("</cellXfs>")
+    out.push_str("<dxfs count=\"${dxfs.len()}\">")
+    for d in dxfs {
+        out.push_str("<dxf>")
+        if core.has_rgb(d.fg_rgb) {
+            out.push_str("<font><color rgb=\"${format_hex_argb(d.fg_rgb)}\"/></font>")
+        }
+        if core.has_rgb(d.bg_rgb) {
+            out.push_str("<fill><patternFill patternType=\"solid\"><bgColor rgb=\"${format_hex_argb(d.bg_rgb)}\"/></patternFill></fill>")
+        }
+        out.push_str("</dxf>")
+    }
+    out.push_str("</dxfs></styleSheet>")
     out
 }
 
-priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedStringTable) -> std.bytes.Bytes {
+priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedStringTable, dxfs: [DxfStyle]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
     out.push_str("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
@@ -2782,6 +2959,9 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
         out.push_str("<conditionalFormatting sqref=\"${sq}\">")
         let bg_attr = if core.has_rgb(rule.bg_rgb) { " bsBgRgb=\"${format_hex_argb(rule.bg_rgb)}\"" } else { "" }
         let fg_attr = if core.has_rgb(rule.fg_rgb) { " bsFgRgb=\"${format_hex_argb(rule.fg_rgb)}\"" } else { "" }
+        let dxf_attr = if cf_rule_uses_dxf(rule) && find_dxf_id(dxfs, rule.bg_rgb, rule.fg_rgb) is .Some(di) {
+            " dxfId=\"${di}\""
+        } else { "" }
         match rule.op {
             .DataBar => {
                 let bcol = if core.has_rgb(rule.bar_rgb) { format_hex_argb(rule.bar_rgb) } else { "FFE11D48" }
@@ -2793,7 +2973,7 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
             .Contains => {
                 out.push_str("<cfRule type=\"containsText\" operator=\"containsText\" priority=\"${r_pri}\" text=\"")
                 xml.escape_attr(mut out, rule.text_query)
-                out.push_str("\"${bg_attr}${fg_attr}/>")
+                out.push_str("\"${bg_attr}${fg_attr}${dxf_attr}/>")
             }
             _ => {
                 let op_s = match rule.op {
@@ -2804,7 +2984,7 @@ priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedSt
                     .Between => "between",
                     _ => "equal",
                 }
-                out.push_str("<cfRule type=\"cellIs\" operator=\"${op_s}\" priority=\"${r_pri}\"${bg_attr}${fg_attr}><formula>${core.format_number(rule.threshold1)}</formula>")
+                out.push_str("<cfRule type=\"cellIs\" operator=\"${op_s}\" priority=\"${r_pri}\"${bg_attr}${fg_attr}${dxf_attr}><formula>${core.format_number(rule.threshold1)}</formula>")
                 if rule.op is .Between {
                     out.push_str("<formula>${core.format_number(rule.threshold2)}</formula>")
                 }
@@ -3028,10 +3208,11 @@ pub fn export_xlsx_bytes(wb: core.Workbook) -> Vec<u8> fails { IoCodecError } {
     let sst = SharedStringTable.new()
     let sheet_count = wb.sheets.len()
     let has_da = workbook_has_dynamic_arrays(wb)
+    let dxfs = collect_cf_dxfs(wb)
 
     let i: u64 = 0u64
     while i < sheet_count {
-        let sh_xml = build_worksheet_xml(wb, i, mut sst)
+        let sh_xml = build_worksheet_xml(wb, i, mut sst, dxfs.view_of())
         let num = i + 1u64
         let path = "xl/worksheets/sheet${num}.xml"
         try { archive.put(path, sh_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
@@ -3050,7 +3231,7 @@ pub fn export_xlsx_bytes(wb: core.Workbook) -> Vec<u8> fails { IoCodecError } {
     let rrels = build_root_rels_xml()
     let wbx = build_workbook_xml(wb)
     let wrels = build_workbook_rels_xml(sheet_count, has_da)
-    let styles = build_styles_xml(wb.styles)
+    let styles = build_styles_xml(wb.styles, dxfs.view_of())
     let ss_xml = build_shared_strings_xml(sst)
 
     try { archive.put("[Content_Types].xml", ct.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }

@@ -69,7 +69,10 @@ pub fn ymd_to_serial(raw_y: i64, raw_m: i64, raw_d: i64) -> f64 fails { CellErro
     let doy = (153i64 * mp + 2i64) / 5i64
     let doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
     let unix_days_first = era * 146097i64 + doe - 719468i64
-    let serial = unix_days_first + 25569i64 + (raw_d - 1i64)
+    let e_first = unix_days_first + 25569i64
+    // Excel 1900 Lotus 1-2-3 leap-year compatibility: serials < 61 map 1 day earlier (1900-01-01 == 1, 1900-02-28 == 59, fake 1900-02-29 == 60, 1900-03-01 == 61)
+    let x_first = if e_first < 61i64 { e_first - 1i64 } else { e_first }
+    let serial = x_first + (raw_d - 1i64)
     if serial < 1i64 || serial > 2_958_465i64 {
         fail .Num
     }
@@ -77,12 +80,17 @@ pub fn ymd_to_serial(raw_y: i64, raw_m: i64, raw_d: i64) -> f64 fails { CellErro
 }
 
 /// Converts an Excel serial date (`>= 1`) into `(year, month, day)`.
+/// Preserves Excel's 1900 Lotus leap-year serial `60` as `(1900, 2, 29)`.
 pub fn serial_to_ymd(serial: f64) -> (i64, i64, i64) fails { CellError } {
     if !std.f64.is_finite(serial) || serial < 1.0 || serial > 2_958_465.0 {
         fail .Num
     }
     let days_i = std.f64.floor(serial).to_i64()
-    let z = (days_i - 25569i64) + 719468i64
+    if days_i == 60i64 {
+        return (1900i64, 2i64, 29i64)
+    }
+    let eff_days = if days_i < 60i64 { days_i + 1i64 } else { days_i }
+    let z = (eff_days - 25569i64) + 719468i64
     let era: i64 = (if z >= 0i64 { z } else { z - 146096i64 }) / 146097i64
     let doe: u64 = (z - era * 146097i64).to_u64()
     let yoe: u64 = (doe - doe / 1460u64 + doe / 36524u64 - doe / 146096u64) / 365u64

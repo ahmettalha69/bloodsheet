@@ -1,0 +1,270 @@
+namespace core
+
+priv fn schema_push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34u8)
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == 34u8 {
+            out.push_str("\\\"")
+        } else if b == 92u8 {
+            out.push_str("\\\\")
+        } else if b == 10u8 {
+            out.push_str("\\n")
+        } else if b == 13u8 {
+            out.push_str("\\r")
+        } else if b == 9u8 {
+            out.push_str("\\t")
+        } else if b < 32u8 {
+            out.push_byte(32u8)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out.push_byte(34u8)
+}
+
+priv fn truncate_utf8_chars(s: str, max_chars: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let count: u64 = 0u64
+    for ch: u32 in s.chars() {
+        if count >= max_chars {
+            break
+        }
+        if ch < 0x80u32 {
+            out.push_byte(ch.to_u8())
+        } else if ch < 0x800u32 {
+            out.push_byte((0xc0u32 | (ch >> 6u32)).to_u8())
+            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+        } else if ch < 0x10000u32 {
+            out.push_byte((0xe0u32 | (ch >> 12u32)).to_u8())
+            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+        } else {
+            out.push_byte((0xf0u32 | (ch >> 18u32)).to_u8())
+            out.push_byte((0x80u32 | ((ch >> 12u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+        }
+        count += 1u64
+    }
+    out.to_str() ?? ""
+}
+
+@derive(Copy)
+priv struct ColTypeCounters {
+    non_empty: u32 = 0u32
+    formulas: u32 = 0u32
+    num_plain: u32 = 0u32
+    num_currency: u32 = 0u32
+    num_percent: u32 = 0u32
+    num_date: u32 = 0u32
+    text_cnt: u32 = 0u32
+    bool_cnt: u32 = 0u32
+    err_cnt: u32 = 0u32
+}
+
+priv fn ColTypeCounters.inferred_type(ct: ColTypeCounters) -> str {
+    if ct.non_empty == 0u32 {
+        return "empty"
+    }
+    let total_num = ct.num_plain + ct.num_currency + ct.num_percent + ct.num_date
+    if total_num > 0u32 && ct.text_cnt == 0u32 && ct.bool_cnt == 0u32 {
+        if ct.num_date > 0u32 && ct.num_date >= ct.num_currency && ct.num_date >= ct.num_percent && ct.num_date >= ct.num_plain {
+            return "date"
+        }
+        if ct.num_currency > 0u32 && ct.num_currency >= ct.num_percent && ct.num_currency >= ct.num_plain {
+            return "currency"
+        }
+        if ct.num_percent > 0u32 && ct.num_percent >= ct.num_plain {
+            return "percent"
+        }
+        return "number"
+    }
+    if ct.text_cnt > 0u32 && total_num == 0u32 && ct.bool_cnt == 0u32 {
+        return "text"
+    }
+    if ct.bool_cnt > 0u32 && total_num == 0u32 && ct.text_cnt == 0u32 {
+        return "bool"
+    }
+    if ct.err_cnt == ct.non_empty {
+        return "error"
+    }
+    "mixed"
+}
+
+/// Extracts a strictly Zero-Data (Schema-Only) JSON summary of `wb`.
+/// NEVER includes any data-row cell values (numbers, strings, formulas, or notes).
+/// Only exports structural metadata: sheet names, dimensions, column letters, optional row-0 text headers,
+/// inferred column data types, formula counts, named range coordinates, and current selection address.
+pub fn extract_workbook_schema_json(
+    wb: Workbook,
+    active_coord: CellCoord,
+    sel_range: CellRange,
+    include_headers: bool,
+) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"version\":1,\"zeroData\":true,\"date1904\":")
+    out.push_str(if wb.date1904 { "true" } else { "false" })
+    out.push_str(",\"activeSheet\":")
+    schema_push_json_str(mut out, wb.active_sheet_name())
+    out.push_str(",\"activeCell\":")
+    schema_push_json_str(mut out, format_a1(active_coord))
+    out.push_str(",\"selection\":")
+    schema_push_json_str(mut out, format_range(sel_range))
+
+    // Named ranges (metadata only: name, sheet, A1 range)
+    out.push_str(",\"namedRanges\":[")
+    let nkeys = wb.named_ranges.keys()
+    let ni: u64 = 0u64
+    let n_emitted: u64 = 0u64
+    while ni < nkeys.len() {
+        if wb.named_ranges.get_view(nkeys[ni]) is .Some(nt) {
+            if nt.sheet_idx < wb.sheets.len() {
+                if n_emitted > 0u64 { out.push_byte(44u8) }
+                out.push_str("{\"name\":")
+                schema_push_json_str(mut out, nt.display_name)
+                out.push_str(",\"sheet\":")
+                schema_push_json_str(mut out, wb.sheets[nt.sheet_idx].name)
+                out.push_str(",\"range\":")
+                schema_push_json_str(mut out, format_range(nt.range))
+                out.push_byte(125u8)
+                n_emitted += 1u64
+            }
+        }
+        ni += 1u64
+    }
+    out.push_str("],\"sheets\":[")
+
+    let sh_i: u64 = 0u64
+    while sh_i < wb.sheets.len() {
+        if sh_i > 0u64 { out.push_byte(44u8) }
+        let (mr, mc) = wb.sheet_bounds(sh_i)
+        let capped_cols = if mc > 128u32 { 128u32 } else { mc }
+        let col_stats: Vec<ColTypeCounters> = []
+        let ci_init: u32 = 0u32
+        while ci_init < capped_cols {
+            col_stats.push(ColTypeCounters {})
+            ci_init += 1u32
+        }
+
+        // Single sparse pass over cells & spill_cells for data rows (row >= 1, or row >= 0 if !include_headers)
+        let min_data_row: u32 = if include_headers { 1u32 } else { 0u32 }
+        let ckeys = wb.sheets[sh_i].cells.keys_view()
+        for pk in ckeys {
+            let co = CellCoord.unpack(pk)
+            if co.col < capped_cols && co.row >= min_data_row {
+                let cidx = co.col.to_u64()
+                let cell_v = wb.get_value(sh_i, co)
+                if wb.sheets[sh_i].cells.get_view(pk) is .Some(cell) {
+                    if cell.raw.trim().starts_with("=") {
+                        col_stats[cidx].formulas += 1u32
+                    }
+                }
+                match cell_v {
+                    .Empty => (),
+                    .Number { .. } => {
+                        col_stats[cidx].non_empty += 1u32
+                        let st = wb.get_cell_style(sh_i, co)
+                        match st.num_fmt {
+                            .DateTr => { col_stats[cidx].num_date += 1u32 }
+                            .CurrencyTry { .. } | .CurrencyUsd { .. } | .CurrencyEur { .. } => { col_stats[cidx].num_currency += 1u32 }
+                            .Percent { .. } => { col_stats[cidx].num_percent += 1u32 }
+                            _ => { col_stats[cidx].num_plain += 1u32 }
+                        }
+                    }
+                    .Text { s } => {
+                        if !s.is_empty() {
+                            col_stats[cidx].non_empty += 1u32
+                            col_stats[cidx].text_cnt += 1u32
+                        }
+                    }
+                    .Bool { .. } => {
+                        col_stats[cidx].non_empty += 1u32
+                        col_stats[cidx].bool_cnt += 1u32
+                    }
+                    .Error { .. } => {
+                        col_stats[cidx].non_empty += 1u32
+                        col_stats[cidx].err_cnt += 1u32
+                    }
+                }
+            }
+        }
+        let skeys = wb.sheets[sh_i].spill_cells.keys_view()
+        for pk in skeys {
+            if wb.sheets[sh_i].cells.contains(pk) { continue }
+            let co = CellCoord.unpack(pk)
+            if co.col < capped_cols && co.row >= min_data_row {
+                let cidx = co.col.to_u64()
+                match wb.get_value(sh_i, co) {
+                    .Empty => (),
+                    .Number { .. } => {
+                        col_stats[cidx].non_empty += 1u32
+                        col_stats[cidx].num_plain += 1u32
+                    }
+                    .Text { s } => {
+                        if !s.is_empty() {
+                            col_stats[cidx].non_empty += 1u32
+                            col_stats[cidx].text_cnt += 1u32
+                        }
+                    }
+                    .Bool { .. } => {
+                        col_stats[cidx].non_empty += 1u32
+                        col_stats[cidx].bool_cnt += 1u32
+                    }
+                    .Error { .. } => {
+                        col_stats[cidx].non_empty += 1u32
+                        col_stats[cidx].err_cnt += 1u32
+                    }
+                }
+            }
+        }
+
+        out.push_str("{\"name\":")
+        schema_push_json_str(mut out, wb.sheets[sh_i].name)
+        out.push_str(",\"rows\":")
+        out.push_u64(mr.to_u64())
+        out.push_str(",\"cols\":")
+        out.push_u64(mc.to_u64())
+        out.push_str(",\"protected\":")
+        out.push_str(if wb.sheets[sh_i].protected { "true" } else { "false" })
+        out.push_str(",\"freezeRows\":")
+        out.push_u64(wb.sheets[sh_i].freeze_rows.to_u64())
+        out.push_str(",\"freezeCols\":")
+        out.push_u64(wb.sheets[sh_i].freeze_cols.to_u64())
+        out.push_str(",\"columns\":[")
+
+        let col_i: u32 = 0u32
+        while col_i < capped_cols {
+            if col_i > 0u32 { out.push_byte(44u8) }
+            let st_c = col_stats[col_i.to_u64()]
+            out.push_str("{\"col\":")
+            schema_push_json_str(mut out, col_to_letters(col_i))
+            if include_headers {
+                // Only expose row-0 text headers (never numeric/formula values)
+                let hdr_val = wb.get_value(sh_i, CellCoord.new(0u32, col_i))
+                let hdr_s = match hdr_val {
+                    .Text { s } => truncate_utf8_chars(s.trim(), 64u64),
+                    _ => "",
+                }
+                out.push_str(",\"header\":")
+                schema_push_json_str(mut out, hdr_s)
+            }
+            out.push_str(",\"type\":")
+            schema_push_json_str(mut out, st_c.inferred_type())
+            out.push_str(",\"nonEmpty\":")
+            out.push_u64(st_c.non_empty.to_u64())
+            out.push_str(",\"formulas\":")
+            out.push_u64(st_c.formulas.to_u64())
+            out.push_byte(125u8)
+            col_i += 1u32
+        }
+        out.push_str("]}")
+        sh_i += 1u64
+    }
+
+    out.push_str("]}")
+    out.to_str() ?? "{}"
+}

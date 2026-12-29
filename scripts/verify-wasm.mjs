@@ -540,6 +540,24 @@ try {
   const oleRep = copyOut(e.sheet_import_report_len, e.sheet_import_report_copy, handle)
   assert(oleRep.includes('OLE/CFB') || oleRep.includes('Şifreli'), `expected OLE/CFB message in import report: ${oleRep}`)
 
+  // 16d. Asama 3: Zero-Data (Schema-Only) Wasm ABI verification (must leak ZERO cell values)
+  assert(typeof e.sheet_export_schema_len === 'function', 'missing sheet_export_schema_len export')
+  assert(typeof e.sheet_export_schema_strict_len === 'function', 'missing sheet_export_schema_strict_len export')
+  assert(typeof e.sheet_export_schema_copy === 'function', 'missing sheet_export_schema_copy export')
+
+  const secretCsv = 'Personel,Tutar\nSECRET_IBAN_TR999999,88776655\n'
+  const impSec = withBytes(secretCsv, (ptr, len) => e.sheet_import_csv(handle, ptr, len) >>> 0)
+  assert.equal(impSec, 2, `secret CSV import expected 2 rows, got ${impSec}`)
+  const schemaRaw = copyOut(e.sheet_export_schema_len, e.sheet_export_schema_copy, handle)
+  const schemaObj = JSON.parse(schemaRaw)
+  assert.equal(schemaObj.zeroData, true, 'schema must declare zeroData: true')
+  assert(Array.isArray(schemaObj.sheets) && schemaObj.sheets.length >= 1, 'schema must list sheets')
+  assert(!schemaRaw.includes('SECRET_IBAN_TR999999'), 'Zero-Data schema MUST NOT leak text cell values')
+  assert(!schemaRaw.includes('88776655'), 'Zero-Data schema MUST NOT leak numeric cell values')
+  assert(schemaRaw.includes('Personel') && schemaRaw.includes('Tutar'), 'schema should include row-0 headers when include_headers=true')
+  const strictSchemaRaw = copyOut(e.sheet_export_schema_strict_len, e.sheet_export_schema_copy, handle)
+  assert(!strictSchemaRaw.includes('Personel') && !strictSchemaRaw.includes('SECRET_IBAN_TR999999'), 'strict schema must omit row-0 headers too')
+
   // 17. 10,000+ row scroll stress test (verify constant bounded virtualized geometry)
   for (let i = 0; i < 600; i++) {
     step(EV.key, 0, 63277, 0) // HOST_KEY_PAGE_DOWN (~20 rows per press => row 12,000+)

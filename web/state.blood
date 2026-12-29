@@ -450,6 +450,7 @@ pub struct AppModel {
     pub name_cache: std.bytes.Bytes = std.bytes.Bytes.new()
     pub import_report_flags: u32 = 0u32
     pub import_report_cache: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub schema_cache: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 pub fn AppModel.new() -> AppModel {

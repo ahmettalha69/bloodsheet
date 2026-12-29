@@ -2880,6 +2880,14 @@ pub fn AppModel.import_csv_host(mut s: AppModel, data: [u8]) -> u32 {
     }
 }
 
+pub fn AppModel.prepare_export_schema(mut s: AppModel, include_headers: bool) -> u32 {
+    commit_formula_if_dirty(mut s)
+    let json = core.extract_workbook_schema_json(s.wb, s.active, s.selection_range(), include_headers)
+    s.schema_cache.clear()
+    s.schema_cache.push_str(json)
+    s.schema_cache.len().to_u32()
+}
+
 pub fn AppModel.prepare_export_csv(mut s: AppModel) -> u32 {
     commit_formula_if_dirty(mut s)
     s.export_cache = io.export_csv_bytes(s.wb, s.wb.active_sheet, io.CsvExportOptions {})

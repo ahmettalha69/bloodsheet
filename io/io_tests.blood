@@ -722,3 +722,65 @@ test "safe CSV export OWASP formula injection guard and semicolon quoting" {
     assert csv_s.contains("'＝1+1")
     assert csv_s.contains("\"a,=HYPERLINK(\"\"x\"\")\"")
 }
+
+test "xlsx dxfId conditional formatting colors import and export" {
+    let content_types = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/></Types>")
+    let root_rels = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")
+    let wb_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Veri\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>")
+    let wb_rels = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>")
+    let styles_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font/></fonts><fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills><borders count=\"1\"><border/></borders><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellXfs><dxfs count=\"1\"><dxf><font><color rgb=\"FF9C0006\"/></font><fill><patternFill patternType=\"solid\"><bgColor rgb=\"FFFFC7CE\"/></patternFill></fill></dxf></dxfs></styleSheet>")
+    let sheet_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\"><v>150</v></c></row></sheetData><conditionalFormatting sqref=\"A1:A5\"><cfRule type=\"cellIs\" operator=\"greaterThan\" dxfId=\"0\" priority=\"1\"><formula>100</formula></cfRule></conditionalFormatting></worksheet>")
+
+    let archive = zip.Archive.new()
+    try { archive.put("[Content_Types].xml", content_types.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("_rels/.rels", root_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/workbook.xml", wb_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/_rels/workbook.xml.rels", wb_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/styles.xml", styles_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/worksheets/sheet1.xml", sheet_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    let bytes = zip.Archive.to_bytes(archive)
+
+    let wb = core.Workbook.new()
+    let st = import_xlsx_bytes(mut wb, bytes.view_of())?
+    assert st.sheets == 1u32
+    assert wb.sheets[0u64].cond_rules.len() == 1u64
+    assert wb.sheets[0u64].cond_rules[0u64].bg_rgb == core.pack_rgb(0xffc7ceu32)
+    assert wb.sheets[0u64].cond_rules[0u64].fg_rgb == core.pack_rgb(0x9c0006u32)
+
+    let wb_exp = core.Workbook.new()
+    wb_exp.set_cell(0u64, core.CellCoord.new(0u32, 0u32), "150")
+    wb_exp.add_cond_rule(0u64, core.CondFormatRule {
+        range: core.CellRange { start: core.CellCoord.new(0u32, 0u32), end: core.CellCoord.new(4u32, 0u32) },
+        op: .Gt,
+        threshold1: 100.0,
+        bg_rgb: core.pack_rgb(0xffc7ceu32),
+        fg_rgb: core.pack_rgb(0x9c0006u32),
+    })
+    let out_bytes = export_xlsx_bytes(wb_exp)?
+
+    let arc = match try zip.Archive.from_bytes(out_bytes.view_of()) {
+        .Ok(a) => move a
+        .Err(_) => fail IoCodecError.InvalidCsv
+    }
+    let st_b = match try arc.bytes("xl/styles.xml", zip.Options.default()) {
+        .Ok(b) => move b
+        .Err(_) => fail IoCodecError.InvalidCsv
+    }
+    let st_s = std.text.from_utf8_slice(st_b.view_of())?
+    assert st_s.contains("<dxfs count=\"1\">")
+    assert st_s.contains("<font><color rgb=\"FF9C0006\"/></font>")
+    assert st_s.contains("<fill><patternFill patternType=\"solid\"><bgColor rgb=\"FFFFC7CE\"/></patternFill></fill>")
+
+    let sh_b = match try arc.bytes("xl/worksheets/sheet1.xml", zip.Options.default()) {
+        .Ok(b) => move b
+        .Err(_) => fail IoCodecError.InvalidCsv
+    }
+    let sh_s = std.text.from_utf8_slice(sh_b.view_of())?
+    assert sh_s.contains("dxfId=\"0\"")
+
+    let wb_rt = core.Workbook.new()
+    let _ = import_xlsx_bytes(mut wb_rt, out_bytes.view_of())?
+    assert wb_rt.sheets[0u64].cond_rules.len() == 1u64
+    assert wb_rt.sheets[0u64].cond_rules[0u64].bg_rgb == core.pack_rgb(0xffc7ceu32)
+    assert wb_rt.sheets[0u64].cond_rules[0u64].fg_rgb == core.pack_rgb(0x9c0006u32)
+}

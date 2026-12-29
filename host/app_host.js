@@ -344,6 +344,11 @@ async function openWindow(bytes, width, height, reduced) {
       const raw = copyOut('sheet_import_report_len', 'sheet_import_report_copy')
       return raw ? decoder.decode(raw) : ''
     },
+    exportSchemaJson(includeHeaders = true) {
+      const lenFn = includeHeaders ? 'sheet_export_schema_len' : 'sheet_export_schema_strict_len'
+      const raw = copyOut(lenFn, 'sheet_export_schema_copy')
+      return raw ? decoder.decode(raw) : ''
+    },
     exportXlsx() {
       return copyOut('sheet_export_xlsx_len', 'sheet_export_xlsx_copy')
     },

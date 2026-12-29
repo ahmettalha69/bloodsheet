@@ -1917,3 +1917,92 @@ test "xlfn and xlpm OOXML formula roundtrip and Turkish export" {
     assert from_ooxml_formula("_xlfn.LET(_xlpm.k, 3, _xlpm.k*2)") == "LET(k, 3, k*2)"
     assert from_ooxml_formula("IF(A1=\"_xlfn.X\", 'SORT'!A1, 1)") == "IF(A1=\"_xlfn.X\", 'SORT'!A1, 1)"
 }
+
+test "date1900 Lotus 1-2-3 leap-year exactness (serial 1, 59, 60, 61)" {
+    let wb = Workbook.new()
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "=DATE(1900, 1, 1)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "=DATE(1900, 2, 28)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "=DATE(1900, 3, 0)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 0u32), "=DATE(1900, 3, 1)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 0u32), "=YEAR(60)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 0u32), "=MONTH(60)")
+    wb.set_cell(0u64, CellCoord.new(6u32, 0u32), "=DAY(60)")
+    wb.set_cell(0u64, CellCoord.new(7u32, 0u32), "=TEXT(1, \"yyyy-mm-dd\")")
+    wb.set_cell(0u64, CellCoord.new(8u32, 0u32), "=TEXT(60, \"dd.mm.yyyy\")")
+    wb.set_cell(0u64, CellCoord.new(9u32, 0u32), "=DATE(2025, 12, 31)")
+
+    assert wb.get_value(0u64, CellCoord.new(0u32, 0u32)) == .Number { v: 1.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 0u32)) == .Number { v: 59.0 }
+    assert wb.get_value(0u64, CellCoord.new(2u32, 0u32)) == .Number { v: 60.0 }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 0u32)) == .Number { v: 61.0 }
+    assert wb.get_value(0u64, CellCoord.new(4u32, 0u32)) == .Number { v: 1900.0 }
+    assert wb.get_value(0u64, CellCoord.new(5u32, 0u32)) == .Number { v: 2.0 }
+    assert wb.get_value(0u64, CellCoord.new(6u32, 0u32)) == .Number { v: 29.0 }
+    assert wb.get_value(0u64, CellCoord.new(7u32, 0u32)) == .Text { s: "1900-01-01" }
+    assert wb.get_value(0u64, CellCoord.new(8u32, 0u32)) == .Text { s: "29.02.1900" }
+    assert wb.get_value(0u64, CellCoord.new(9u32, 0u32)) == .Number { v: 46022.0 }
+}
+
+test "sparse MATCH and INDEX+MATCH over 50k rows and full column A:A" {
+    let wb = Workbook.new()
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "Anahtar")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "Deger")
+    wb.set_cell(0u64, CellCoord.new(45_000u32, 0u32), "SKU-45001")
+    wb.set_cell(0u64, CellCoord.new(45_000u32, 1u32), "9876.5")
+    wb.set_cell(0u64, CellCoord.new(0u32, 3u32), "=MATCH(\"SKU-45001\", A:A, 0)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 3u32), "=INDEX(B:B, MATCH(\"SKU-45001\", A:A, 0))")
+    wb.set_cell(0u64, CellCoord.new(2u32, 3u32), "=MATCH(\"YOK\", A:A, 0)")
+
+    assert wb.get_value(0u64, CellCoord.new(0u32, 3u32)) == .Number { v: 45_001.0 }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 3u32)) == .Number { v: 9876.5 }
+    assert wb.get_value(0u64, CellCoord.new(2u32, 3u32)) == .Error { e: .Na }
+}
+
+test "zero-data schema extractor leaks zero cell values" {
+    let wb = Workbook.new()
+    wb.rename_sheet(0u64, "Maaslar")
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "Personel")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "Maas")
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "Tarih")
+    wb.set_cell(0u64, CellCoord.new(0u32, 3u32), "PrimOrani")
+
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "SECRET_TC_12345678901")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "9988776655")
+    wb.set_cell_style(0u64, CellCoord.new(1u32, 1u32), CellStyle { num_fmt: .CurrencyTry { decimals: 2u8 } })
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "46022")
+    wb.set_cell_style(0u64, CellCoord.new(1u32, 2u32), CellStyle { num_fmt: .DateTr })
+    wb.set_cell(0u64, CellCoord.new(1u32, 3u32), "=0.15")
+    wb.set_cell_style(0u64, CellCoord.new(1u32, 3u32), CellStyle { num_fmt: .Percent { decimals: 1u8 } })
+    let _ = wb.define_name("MaasSutunu", 0u64, CellRange { start: CellCoord.new(1u32, 1u32), end: CellCoord.new(1u32, 1u32) })
+
+    let schema = extract_workbook_schema_json(
+        wb,
+        CellCoord.new(1u32, 1u32),
+        CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(1u32, 3u32) },
+        true,
+    )
+    // Structural metadata present
+    assert schema.contains("\"zeroData\":true")
+    assert schema.contains("\"Maaslar\"")
+    assert schema.contains("\"header\":\"Personel\"")
+    assert schema.contains("\"type\":\"text\"")
+    assert schema.contains("\"type\":\"currency\"")
+    assert schema.contains("\"type\":\"date\"")
+    assert schema.contains("\"type\":\"percent\"")
+    assert schema.contains("\"MaasSutunu\"")
+    // Zero cell data leaked!
+    assert !schema.contains("SECRET_TC_12345678901")
+    assert !schema.contains("9988776655")
+    assert !schema.contains("46022")
+    assert !schema.contains("0.15")
+
+    // Strict no-headers mode also omits row-0 labels
+    let strict_schema = extract_workbook_schema_json(
+        wb,
+        CellCoord.new(0u32, 0u32),
+        CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(1u32, 3u32) },
+        false,
+    )
+    assert !strict_schema.contains("Personel")
+    assert !strict_schema.contains("SECRET_TC_12345678901")
+}
