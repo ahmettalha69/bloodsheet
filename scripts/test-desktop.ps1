@@ -268,7 +268,66 @@ try {
     }
     Write-Host "[test-desktop] Right-click (WM_RBUTTONDOWN) verified on A2: '$($rclickCell.Trim())'"
 
-    # 9. Cleanly close window via WM_CLOSE
+    # 9. Verify Mouse Drag Substring Selection (blue highlight) + partial Ctrl+C in Formula Bar (B1 = "Istanbul_42")
+    # Col A was widened by +90px (~202px total + 52px row header = ~254px), so B1 is around x=290, y=155.
+    $lpCellB1After = [BsDesktopTestWin32]::MakeLParam(290, 155)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONDOWN, [IntPtr]1, $lpCellB1After)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONUP, [IntPtr]::Zero, $lpCellB1After)
+    Start-Sleep -Milliseconds 200
+
+    # Drag across the first ~6 chars ("Istanb") or tail ("_42") in formula bar (y=94, text starts ~x=144)
+    $lpFbStart = [BsDesktopTestWin32]::MakeLParam(144, 94)
+    $lpFbMid = [BsDesktopTestWin32]::MakeLParam(174, 94)
+    $lpFbEnd = [BsDesktopTestWin32]::MakeLParam(205, 94)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONDOWN, [IntPtr]1, $lpFbStart)
+    Start-Sleep -Milliseconds 60
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_MOUSEMOVE, [IntPtr]1, $lpFbMid)
+    Start-Sleep -Milliseconds 60
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_MOUSEMOVE, [IntPtr]1, $lpFbEnd)
+    Start-Sleep -Milliseconds 60
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONUP, [IntPtr]::Zero, $lpFbEnd)
+    Start-Sleep -Milliseconds 200
+
+    Set-Clipboard -Value "__BS_SENTINEL_SUBSTR_FB__"
+    Start-Sleep -Milliseconds 80
+    Send-CtrlKey $VK_C
+    $subFb = Get-Clipboard -Raw -ErrorAction SilentlyContinue
+    if (-not $subFb -or $subFb.Length -lt 3 -or $subFb -eq "Istanbul_42" -or -not ("Istanbul_42".Contains($subFb))) {
+        throw "Formula-bar mouse drag substring copy expected a partial substring of 'Istanbul_42', got: '$subFb'"
+    }
+    Write-Host "[test-desktop] Formula-bar mouse drag substring copy verified: '$subFb' (from 'Istanbul_42')"
+
+    # 10. Verify Mouse Drag Substring Selection + partial Ctrl+C inside In-Cell Editor (F2 on B1 = "Istanbul_42")
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_KEYDOWN, [IntPtr]0x1B, [IntPtr]::Zero)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_KEYUP, [IntPtr]0x1B, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 150
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_KEYDOWN, [IntPtr]0x71, [IntPtr]::Zero) # F2
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_KEYUP, [IntPtr]0x71, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 200
+
+    # B1 in-cell editor starts around x=254, text starts ~x=259, y=151; drag ~44px across prefix
+    $lpIcStart = [BsDesktopTestWin32]::MakeLParam(259, 151)
+    $lpIcMid = [BsDesktopTestWin32]::MakeLParam(281, 151)
+    $lpIcEnd = [BsDesktopTestWin32]::MakeLParam(303, 151)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONDOWN, [IntPtr]1, $lpIcStart)
+    Start-Sleep -Milliseconds 60
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_MOUSEMOVE, [IntPtr]1, $lpIcMid)
+    Start-Sleep -Milliseconds 60
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_MOUSEMOVE, [IntPtr]1, $lpIcEnd)
+    Start-Sleep -Milliseconds 60
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONUP, [IntPtr]::Zero, $lpIcEnd)
+    Start-Sleep -Milliseconds 200
+
+    Set-Clipboard -Value "__BS_SENTINEL_SUBSTR_IC__"
+    Start-Sleep -Milliseconds 80
+    Send-CtrlKey $VK_C
+    $subIc = Get-Clipboard -Raw -ErrorAction SilentlyContinue
+    if (-not $subIc -or $subIc.Length -lt 3 -or $subIc -eq "Istanbul_42" -or -not ("Istanbul_42".Contains($subIc))) {
+        throw "In-cell editor mouse drag substring copy expected a partial substring of 'Istanbul_42', got: '$subIc'"
+    }
+    Write-Host "[test-desktop] In-cell editor mouse drag substring copy verified: '$subIc' (from 'Istanbul_42')"
+
+    # 11. Cleanly close window via WM_CLOSE
     [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
     if (-not $proc.WaitForExit(5000)) {
         throw "bloodsheet.exe did not exit cleanly after WM_CLOSE"
@@ -276,7 +335,7 @@ try {
     if ($proc.ExitCode -ne 0) {
         throw "bloodsheet.exe exited with non-zero code: $($proc.ExitCode)"
     }
-    Write-Host "[test-desktop] DESKTOP_SMOKE_PASS (window, icon, drag-select 2x2, col-resize, right-click, Ctrl+C, Ctrl+V, clean exit)" -ForegroundColor Green
+    Write-Host "[test-desktop] DESKTOP_SMOKE_PASS (window, icon, drag-select 2x2, col-resize, right-click, substring-select, Ctrl+C, Ctrl+V, clean exit)" -ForegroundColor Green
 }
 finally {
     if ($proc -and -not $proc.HasExited) {

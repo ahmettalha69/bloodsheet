@@ -983,6 +983,8 @@ priv fn draw_incell_editor(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
         shadow_alpha: 0.30,
     })
     let pos_pad = ui.Insets { left: cx, top: cy, right: 0.0, bottom: 0.0, specified: true }
+    let ed_pt = 12.5 * s.zoom_scale()
+    let incell_dragging = s.field_drag_active
     v.col("incell-layer", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
         v.text_field(
             "incell-input",
@@ -991,6 +993,47 @@ priv fn draw_incell_editor(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
             ui.FieldSpec { w: .Fixed(ew), h: .Fixed(eh), style: ed_st },
             |move ch| .FormulaChange { change: move ch },
         )
+        v.on_input(|move ev| match ev.kind {
+            .Down { button: .Left, clicks } => .Send(.FormulaPointer {
+                in_cell: true,
+                local_x: ev.x,
+                rect_w: ev.rect.w,
+                pad_x: 5.0,
+                font_pt: ed_pt,
+                clicks,
+                shift: ev.mods.shift,
+                phase: 0u8,
+            }),
+            .Move => if incell_dragging {
+                .Send(.FormulaPointer {
+                    in_cell: true,
+                    local_x: ev.x,
+                    rect_w: ev.rect.w,
+                    pad_x: 5.0,
+                    font_pt: ed_pt,
+                    clicks: 1u32,
+                    shift: false,
+                    phase: 1u8,
+                })
+            } else {
+                .Pass
+            },
+            .Up { .. } | .Cancel => if incell_dragging {
+                .Send(.FormulaPointer {
+                    in_cell: true,
+                    local_x: ev.x,
+                    rect_w: ev.rect.w,
+                    pad_x: 5.0,
+                    font_pt: ed_pt,
+                    clicks: 1u32,
+                    shift: false,
+                    phase: 2u8,
+                })
+            } else {
+                .Pass
+            },
+            _ => .Pass,
+        })
     }
 }
 
@@ -1759,6 +1802,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     tool_btn(mut v, "val-dd-btn", "Liste ▾", if s.val_dropdown_open { accent_btn_st } else { btn_st }, .ToggleValDropdown)
                 }
                 v.text("fx", "fx", fx_st)
+                let fbar_dragging = s.field_drag_active
                 v.text_field(
                     "formula-input",
                     "Formül veya değer (ör. =SUMIFS(...) · =SUBTOTAL(9,E2:E6))",
@@ -1766,6 +1810,47 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: field_st },
                     |move ch| .FormulaChange { change: move ch },
                 )
+                v.on_input(|move ev| match ev.kind {
+                    .Down { button: .Left, clicks } => .Send(.FormulaPointer {
+                        in_cell: false,
+                        local_x: ev.x,
+                        rect_w: ev.rect.w,
+                        pad_x: 8.0,
+                        font_pt: 13.0,
+                        clicks,
+                        shift: ev.mods.shift,
+                        phase: 0u8,
+                    }),
+                    .Move => if fbar_dragging {
+                        .Send(.FormulaPointer {
+                            in_cell: false,
+                            local_x: ev.x,
+                            rect_w: ev.rect.w,
+                            pad_x: 8.0,
+                            font_pt: 13.0,
+                            clicks: 1u32,
+                            shift: false,
+                            phase: 1u8,
+                        })
+                    } else {
+                        .Pass
+                    },
+                    .Up { .. } | .Cancel => if fbar_dragging {
+                        .Send(.FormulaPointer {
+                            in_cell: false,
+                            local_x: ev.x,
+                            rect_w: ev.rect.w,
+                            pad_x: 8.0,
+                            font_pt: 13.0,
+                            clicks: 1u32,
+                            shift: false,
+                            phase: 2u8,
+                        })
+                    } else {
+                        .Pass
+                    },
+                    _ => .Pass,
+                })
                 tool_btn(mut v, "apply-f", "Uygula", accent_btn_st, .CommitFormula)
                 tool_btn(mut v, "cancel-f", "İptal", btn_st, .CancelFormula)
             }

@@ -522,6 +522,114 @@ pub fn note_input_id() -> ui.Id {
     ui.Id.root().child("app-stack").child("root").child("note-bar").child("note-input")
 }
 
+/// Maps a local X offset (pixels from text left edge, including horizontal scroll) to the nearest
+/// UTF-8 scalar boundary byte offset in a monospace text field.
+priv fn mono_byte_at_x(text: str, local_x: f32, char_w: f32) -> u64 {
+    if text.len == 0u64 || !(char_w > 0.0) || local_x <= 0.0 {
+        return 0u64
+    }
+    let best_byte: u64 = 0u64
+    let best_dist: f32 = local_x
+    let at: u64 = 0u64
+    let col: u64 = 0u64
+    while at < text.len {
+        let ch = std.text.decode_char(text, at)
+        let step = if ch.len > 0u64 { ch.len } else { 1u64 }
+        at += step
+        col += 1u64
+        let cx = col.to_f32() * char_w
+        let d = std.f32.abs(local_x - cx)
+        if d < best_dist {
+            best_dist = d
+            best_byte = at
+        }
+    }
+    best_byte
+}
+
+/// Computes pixel X offset of UTF-8 byte position `target` in a monospace text field.
+priv fn mono_x_of_byte(text: str, target: u64, char_w: f32) -> f32 {
+    let at: u64 = 0u64
+    let col: u64 = 0u64
+    let lim = if target < text.len { target } else { text.len }
+    while at < lim {
+        let ch = std.text.decode_char(text, at)
+        let step = if ch.len > 0u64 { ch.len } else { 1u64 }
+        at += step
+        col += 1u64
+    }
+    col.to_f32() * char_w
+}
+
+/// Estimates the current horizontal text scroll for a monospace `TextField`, matching `pkg/ui`.
+priv fn mono_field_scroll(text: str, head_byte: u64, rect_w: f32, pad_x: f32, char_w: f32) -> f32 {
+    let tr_w = rect_w - pad_x * 2.0
+    let room = if tr_w > 1.5 { tr_w - 1.5 } else { 0.0 }
+    if !(room > 0.0) { return 0.0 }
+    let line_w = mono_x_of_byte(text, text.len, char_w)
+    if !(line_w > room) { return 0.0 }
+    let caret_x = mono_x_of_byte(text, head_byte, char_w)
+    let mraw = room * 0.2
+    let margin = if mraw > 14.0 { 14.0 } else if mraw > 0.0 { mraw } else { 0.0 }
+    let want = caret_x - room + margin
+    if want <= 0.0 { 0.0 } else if want > line_w - room { line_w - room } else { want }
+}
+
+priv fn is_word_ch(c: std.text.Char) -> bool {
+    (c >= '0' && c <= '9')
+        || (c >= 'A' && c <= 'Z')
+        || (c >= 'a' && c <= 'z')
+        || c == '_'
+        || c >= 128
+}
+
+/// Returns `(start_byte, end_byte)` of the word/token surrounding `byte_pos` for double-click selection.
+priv fn word_bounds_at(text: str, byte_pos: u64) -> (u64, u64) {
+    if text.len == 0u64 { return (0u64, 0u64) }
+    let pos = if byte_pos >= text.len {
+        let last: u64 = 0u64
+        let at: u64 = 0u64
+        while at < text.len {
+            last = at
+            let ch = std.text.decode_char(text, at)
+            at += if ch.len > 0u64 { ch.len } else { 1u64 }
+        }
+        last
+    } else {
+        byte_pos
+    }
+    let target_ch = std.text.decode_char(text, pos)
+    let want_word = is_word_ch(target_ch.c)
+    let lo: u64 = 0u64
+    let hi: u64 = text.len
+    let cur_run_start: u64 = 0u64
+    let at: u64 = 0u64
+    let in_same = false
+    while at < text.len {
+        let ch = std.text.decode_char(text, at)
+        let step = if ch.len > 0u64 { ch.len } else { 1u64 }
+        let same = is_word_ch(ch.c) == want_word
+        if !same {
+            if at > pos {
+                hi = at
+                break
+            }
+            cur_run_start = at + step
+            in_same = false
+        } else {
+            if !in_same {
+                cur_run_start = at
+                in_same = true
+            }
+            if at <= pos && pos < at + step {
+                lo = cur_run_start
+            }
+        }
+        at += step
+    }
+    (lo, hi)
+}
+
 priv fn close_all_secondary_bars(mut s: AppModel) {
     s.find_open = false
     s.name_bar_open = false
@@ -676,6 +784,49 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                     }
                 }
                 s.drag = .None
+            }
+        }
+        .FormulaPointer { in_cell, local_x, rect_w, pad_x, font_pt, clicks, shift, phase } => {
+            let char_w = font_pt * 0.5859
+            let text = s.formula_field.value.clone()
+            let fid = if in_cell { incell_input_id() } else { formula_input_id() }
+            if phase == 0u8 {
+                let head = s.formula_field.selection.caret
+                let sc = mono_field_scroll(text, head, rect_w, pad_x, char_w)
+                s.field_drag_scroll = sc
+                let at = mono_byte_at_x(text, (local_x - pad_x) + sc, char_w)
+                if clicks >= 3u32 {
+                    s.formula_field.select(0u64, text.len)
+                    s.field_drag_active = false
+                } else if clicks == 2u32 {
+                    let (wlo, whi) = word_bounds_at(text, at)
+                    s.formula_field.select(wlo, whi)
+                    s.field_drag_anchor = wlo
+                    s.field_drag_active = false
+                } else if shift {
+                    let anc = s.formula_field.selection.anchor
+                    s.formula_field.select(anc, at)
+                    s.field_drag_anchor = anc
+                    s.field_drag_active = true
+                } else {
+                    s.formula_field.select(at, at)
+                    s.field_drag_anchor = at
+                    s.field_drag_active = true
+                }
+                cmds.focus(fid)
+            } else if phase == 1u8 {
+                if s.field_drag_active {
+                    let sc = s.field_drag_scroll
+                    let caret = mono_byte_at_x(text, (local_x - pad_x) + sc, char_w)
+                    s.formula_field.select(s.field_drag_anchor, caret)
+                }
+            } else {
+                if s.field_drag_active {
+                    let sc = s.field_drag_scroll
+                    let caret = mono_byte_at_x(text, (local_x - pad_x) + sc, char_w)
+                    s.formula_field.select(s.field_drag_anchor, caret)
+                }
+                s.field_drag_active = false
             }
         }
         .StartTypingInCell { text } => {

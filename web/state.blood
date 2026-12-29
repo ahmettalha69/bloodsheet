@@ -92,6 +92,16 @@ pub enum Msg {
     ResizeColDrag { col: u32, dx: f32, phase: u8 },
     ResizeRowDrag { row: u32, dy: f32, phase: u8 },
     DragFloatingPanel { is_chart: bool, card_w: f32, dx: f32, dy: f32, phase: u8 },
+    FormulaPointer {
+        in_cell: bool,
+        local_x: f32,
+        rect_w: f32,
+        pad_x: f32,
+        font_pt: f32,
+        clicks: u32,
+        shift: bool,
+        phase: u8,
+    },
     StartTypingInCell { text: str },
     SelectRow { row: u32 },
     SelectCol { col: u32 },
@@ -449,6 +459,9 @@ pub struct AppModel {
     pub cond_preset_idx: u64 = 0u64
     pub formula_field: ui.TextField = ui.TextField {}
     pub formula_dirty: bool = false
+    pub field_drag_active: bool = false
+    pub field_drag_anchor: u64 = 0u64
+    pub field_drag_scroll: f32 = 0.0
     pub dark_theme: bool = false
     pub status_msg: str = "Yerel · Çevrimdışı · 0 dış istek"
     pub pending_action: u32 = ACTION_NONE
