@@ -273,6 +273,8 @@ priv fn register_shortcuts(mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'e' }, cmd_mod, .FlashFill)
     v.key(.Char { ch: '`' }, cmd_mod, .ToggleShowFormulas)
     v.key(.Char { ch: 'x' }, cmd_mod, .CutSelection)
+    v.key(.Char { ch: 'c' }, cmd_mod, .RequestCopyTsv)
+    v.key(.Char { ch: 'v' }, cmd_mod, .RequestPasteTsv)
     v.key(.Char { ch: 'z' }, cmd_mod, .Undo)
     v.key(.Char { ch: 'y' }, cmd_mod, .Redo)
     v.key(.Char { ch: 'z' }, cmd_shift, .Redo)
@@ -280,6 +282,8 @@ priv fn register_shortcuts(mut v: ui.View<Msg>) {
     v.key(.Char { ch: 's' }, cmd_mod, .RequestSaveCsv)
     v.key(.Char { ch: 'f' }, cmd_mod, .OpenFind)
     v.key(.Char { ch: 'h' }, cmd_mod, .OpenFind)
+    v.key(.F { n: 10u8 }, shift_mod, .OpenContextMenuAtActive)
+    v.key(.F { n: 12u8 }, none_mod, .OpenContextMenuAtActive)
 }
 
 priv fn ctx_menu_row(
@@ -1465,7 +1469,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
         radius: 5.0,
     })
 
-    let vis_cols_list = visible_col_list(s, vw - s.eff_row_header_w())
+    let vis_cols_list = visible_col_list(s, vw - s.eff_row_header_w() - VSCROLL_W)
     let vis_rows_list = visible_row_list(s, vis_rows)
     let rib_idle_st = v.style(ui.Style {
         bg: .Some(ui.Color.clear()),
@@ -1877,7 +1881,39 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
             let note_dot_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xf59e0bu32, 1.0)), radius: 1.5 })
             let cell_clean_st = v.style(ui.Style { bg: .Some(pal.cell_bg), pad: ui.Insets.xy(6.0, 4.0), clip_children: true })
             let cell_clean_alt_st = v.style(ui.Style { bg: .Some(pal.cell_alt_bg), pad: ui.Insets.xy(6.0, 4.0), clip_children: true })
-            v.col("grid", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            let (used_rows, used_cols) = s.wb.sheet_bounds(sh_idx)
+            let sb_bar_st = v.style(ui.Style {
+                bg: .Some(pal.formula_bg),
+                border_w: 1.0,
+                border: .Some(pal.border),
+            })
+            let sb_track_st = v.style(ui.Style {
+                bg: .Some(pal.header_bg),
+                radius: 5.0,
+            })
+            let sb_thumb_st = v.style(ui.Style {
+                bg: .Some(pal.muted.with_alpha(if s.dark_theme { 0.55 } else { 0.45 })),
+                hover_bg: .Some(pal.muted.with_alpha(0.75)),
+                pressed_bg: .Some(pal.accent),
+                radius: 5.0,
+            })
+            let sb_arrow_st = v.style(ui.Style {
+                bg: .Some(pal.formula_bg),
+                hover_bg: .Some(pal.btn_hover),
+                pressed_bg: .Some(pal.btn_pressed),
+                color: .Some(pal.muted),
+                font: ui.Font.sized(9.5, ui.FACE_SEMIBOLD),
+                text_align: .Some(.Center),
+                pad: ui.Insets.all(0.0),
+            })
+            let sb_lbl_st = v.style(ui.Style {
+                color: .Some(pal.muted),
+                font: ui.Font.sized(10.0, ui.FACE_TABULAR_MONO),
+                text_align: .Some(.Center),
+                pad: ui.Insets.xy(4.0, 0.0),
+            })
+            v.row("grid-area", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("grid", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                 // Column headers (click letter to select full column, '#' to select all)
                 if s.show_headers {
                     v.row("col-headers", ui.Box { w: .Fill, h: .Fixed(HEADER_H) }) { mut v =>
@@ -2236,6 +2272,116 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     }
                     vr_ix += 1u64
                 }
+                }
+                let grid_rh_w = s.eff_row_header_w()
+                let grid_top_lim = s.grid_top_y()
+                let grid_has_modal = s.has_any_modal_popover()
+                let grid_in_edit = s.in_cell_edit
+                let grid_drag_sel = s.drag is .SelectRange
+                v.on_input(|move ev| match ev.kind {
+                    .Down { button: .Left, clicks } => {
+                        let vx = ev.rect.x + ev.x
+                        let vy = ev.rect.y + ev.y
+                        if !grid_has_modal && vx >= grid_rh_w && vy >= grid_top_lim {
+                            if clicks >= 2u32 {
+                                .Send(.FocusFormula)
+                            } else {
+                                .Send(.GridPointerDown { x: vx, y: vy, shift: ev.mods.shift })
+                            }
+                        } else {
+                            .Pass
+                        }
+                    }
+                    .Move => {
+                        if grid_drag_sel {
+                            .Send(.GridPointerMove { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })
+                        } else {
+                            .Pass
+                        }
+                    }
+                    .Up { .. } | .Cancel => {
+                        if grid_drag_sel { .Send(.GridPointerUp) } else { .Pass }
+                    }
+                    .Text { text } => {
+                        if !grid_in_edit && !grid_has_modal && !text.is_empty() {
+                            .Send(.StartTypingInCell { text: text.clone() })
+                        } else {
+                            .Pass
+                        }
+                    }
+                    .Wheel { dx, dy, .. } => {
+                        let dr_raw: i32 = if dy > 0.1 { 3i32 } else if dy < -0.1 { -3i32 } else { 0i32 }
+                        let dc_raw: i32 = if dx > 0.1 { 2i32 } else if dx < -0.1 { -2i32 } else { 0i32 }
+                        let dr: i32 = if ev.mods.shift && dc_raw == 0i32 { 0i32 } else { dr_raw }
+                        let dc: i32 = if ev.mods.shift && dc_raw == 0i32 { dr_raw } else { dc_raw }
+                        if dr != 0i32 || dc != 0i32 { .Send(.ScrollBy { dr, dc }) } else { .Pass }
+                    }
+                    _ => .Pass,
+                })
+
+                // Right Vertical Scrollbar (draggable + clickable arrows)
+                let vis_r: u32 = if vis_rows_list.len() > 0u64 { vis_rows_list.len().to_u32() } else { 18u32 }
+                let min_span_r: u32 = s.scroll_row + vis_r + 10u32
+                let data_span_r: u32 = used_rows + 20u32
+                let base_r: u32 = if data_span_r > min_span_r { data_span_r } else { min_span_r }
+                let total_r: u32 = if base_r < 60u32 { 60u32 } else if base_r > core.MAX_ROWS { core.MAX_ROWS } else { base_r }
+                let max_sc_r: u32 = if total_r > vis_r { total_r - vis_r } else { 1u32 }
+                let grid_area_h: f32 = vh - s.grid_top_y() + s.eff_header_h() - FOOTER_H - HSCROLL_H
+                let v_track_h: f32 = if grid_area_h > 64.0 { grid_area_h - 40.0 } else { 32.0 }
+                let v_thumb_raw: f32 = v_track_h * ui.clamp01(vis_r.to_f32() / total_r.to_f32())
+                let v_thumb_h: f32 = if v_thumb_raw < 28.0 { 28.0 } else if v_thumb_raw > v_track_h { v_track_h } else { v_thumb_raw }
+                let v_avail: f32 = if v_track_h > v_thumb_h { v_track_h - v_thumb_h } else { 0.0 }
+                let v_lead: f32 = v_avail * ui.clamp01(s.scroll_row.to_f32() / max_sc_r.to_f32())
+                v.col("vscroll", ui.Box { w: .Fixed(VSCROLL_W), h: .Fill, style: sb_bar_st }) { mut v =>
+                    v.button_box("vs-up", "▲", .Fill, .Fixed(18.0), sb_arrow_st, .ScrollBy { dr: -5i32, dc: 0i32 })
+                    v.col("vs-track", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(2.0, 2.0), style: sb_track_st }) { mut v =>
+                        v.on_drag(|ev| match ev.kind {
+                            .Start | .Move => .Some(.SetScrollRow {
+                                row: std.f64.round(ev.ratio_y().to_f64() * max_sc_r.to_f64()).to_u32(),
+                            }),
+                            _ => .None,
+                        })
+                        if v_lead > 0.5 {
+                            v.spacer("vs-lead", .Fixed(1.0), .Fixed(v_lead))
+                        }
+                        v.rect("vs-thumb", ui.Box { w: .Fill, h: .Fixed(v_thumb_h), style: sb_thumb_st })
+                        v.space()
+                    }
+                    v.button_box("vs-dn", "▼", .Fill, .Fixed(18.0), sb_arrow_st, .ScrollBy { dr: 5i32, dc: 0i32 })
+                }
+            }
+
+            // 3b. Horizontal Scrollbar (Excel-style draggable track + left/right arrows + visible column span)
+            let vis_c: u32 = if vis_cols_list.len() > 0u64 { vis_cols_list.len().to_u32() } else { 8u32 }
+            let min_span_c: u32 = s.scroll_col + vis_c + 4u32
+            let data_span_c: u32 = used_cols + 8u32
+            let base_c: u32 = if data_span_c > min_span_c { data_span_c } else { min_span_c }
+            let total_c: u32 = if base_c < 26u32 { 26u32 } else if base_c > core.MAX_COLS { core.MAX_COLS } else { base_c }
+            let max_sc_c: u32 = if total_c > vis_c { total_c - vis_c } else { 1u32 }
+            let h_track_w: f32 = if vw > 140.0 { vw - 122.0 } else { 40.0 }
+            let h_thumb_raw: f32 = h_track_w * ui.clamp01(vis_c.to_f32() / total_c.to_f32())
+            let h_thumb_w: f32 = if h_thumb_raw < 36.0 { 36.0 } else if h_thumb_raw > h_track_w { h_track_w } else { h_thumb_raw }
+            let h_avail: f32 = if h_track_w > h_thumb_w { h_track_w - h_thumb_w } else { 0.0 }
+            let h_lead: f32 = h_avail * ui.clamp01(s.scroll_col.to_f32() / max_sc_c.to_f32())
+            let first_c_lbl = if vis_cols_list.len() > 0u64 { core.col_to_letters(vis_cols_list[0u64]) } else { "A" }
+            let last_c_lbl = if vis_cols_list.len() > 0u64 { core.col_to_letters(vis_cols_list[vis_cols_list.len() - 1u64]) } else { "L" }
+            v.row("hscroll", ui.Box { w: .Fill, h: .Fixed(HSCROLL_H), align: .Center, style: sb_bar_st }) { mut v =>
+                v.button_box("hs-lt", "◀", .Fixed(22.0), .Fill, sb_arrow_st, .ScrollBy { dr: 0i32, dc: -2i32 })
+                v.row("hs-track", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(2.0, 2.0), style: sb_track_st }) { mut v =>
+                    v.on_drag(|ev| match ev.kind {
+                        .Start | .Move => .Some(.SetScrollCol {
+                            col: std.f64.round(ev.ratio_x().to_f64() * max_sc_c.to_f64()).to_u32(),
+                        }),
+                        _ => .None,
+                    })
+                    if h_lead > 0.5 {
+                        v.spacer("hs-lead", .Fixed(h_lead), .Fixed(1.0))
+                    }
+                    v.rect("hs-thumb", ui.Box { w: .Fixed(h_thumb_w), h: .Fill, style: sb_thumb_st })
+                    v.space()
+                }
+                v.button_box("hs-rt", "▶", .Fixed(22.0), .Fill, sb_arrow_st, .ScrollBy { dr: 0i32, dc: 2i32 })
+                v.text_box("hs-span", "${first_c_lbl}–${last_c_lbl}", .Fixed(72.0), .Hug, sb_lbl_st)
             }
 
             // 4. Bottom Sheet Tabs + Sheet Actions + Live Summary Stats

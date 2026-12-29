@@ -6,6 +6,8 @@ priv extern service WinDialogHost {
     fn clip_write(text: [u8]) -> u64 = "bs_win_clip_write"
     fn clip_read(mut out: [u8]) -> u64 = "bs_win_clip_read"
     fn write_file(path: [u8], data: [u8]) -> u64 = "bs_win_write_file"
+    fn init_icon() -> u64 = "bs_win_init_icon"
+    fn take_rclick(mut out: [i32]) -> u64 = "bs_win_take_rclick"
 }
 
 priv fn load_file_path(mut model: web.AppModel, path: str) needs { std.sys.Fs } {
@@ -146,10 +148,18 @@ priv fn dispatch_pending_action(mut model: web.AppModel) needs { std.sys.Fs, Win
         return
     }
     if act == web.ACTION_PASTE_TSV {
-        let buf: [u8; 65536] = [0u8; 65536]
-        let n = WinDialogHost.clip_read(mut buf[0u64..65536u64])
-        if n > 0u64 && n <= 65536u64 {
+        let cap: u64 = 1_048_576u64
+        let buf: Vec<u8> = Vec.with_capacity(cap)
+        let i: u64 = 0u64
+        while i < cap {
+            buf.push(0u8)
+            i += 1u64
+        }
+        let n = WinDialogHost.clip_read(mut buf[0u64..cap])
+        if n > 0u64 && n <= cap {
             let _ = model.paste_tsv_host(buf[0u64..n])
+        } else {
+            model.status_msg = "Panoda yapıştırılacak metin bulunamadı"
         }
         return
     }
@@ -169,6 +179,27 @@ priv fn dispatch_pending_action(mut model: web.AppModel) needs { std.sys.Fs, Win
 }
 
 priv fn on_desktop(mut model: web.AppModel, move msg: web.Msg, move cmds: ui.Cmds<web.Msg>) -> ui.Cmds<web.Msg> needs { std.sys.Fs, WinDialogHost } {
+    let rc_buf: [i32; 4] = [0i32; 4]
+    let has_rclick = WinDialogHost.take_rclick(mut rc_buf[0u64..4u64])
+    if rc_buf[2u64] > 0i32 && rc_buf[3u64] > 0i32 {
+        let cw = rc_buf[2u64].to_f32() / 16.0
+        let ch = rc_buf[3u64].to_f32() / 16.0
+        if cw != model.viewport_w || ch != model.viewport_h {
+            let (vr, vc) = web.calc_visible_dims(cw, ch, model.has_secondary_bar())
+            model.viewport_w = cw
+            model.viewport_h = ch
+            model.vis_rows = vr
+            model.vis_cols = vc
+        }
+    }
+    if has_rclick != 0u64 {
+        let rx = rc_buf[0u64].to_f32() / 16.0
+        let ry = rc_buf[1u64].to_f32() / 16.0
+        web.close_all_popovers(mut model)
+        model.in_cell_edit = false
+        model.open_context_menu_at(rx, ry)
+        return cmds
+    }
     let next_cmds = web.on(mut model, move msg, move cmds)
     dispatch_pending_action(mut model)
     next_cmds
@@ -181,6 +212,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
     let model = web.AppModel.new()
     load_initial_file_if_set(mut model)
     provide { ui.WindowHost, WinDialogHost } {
+        let _ = WinDialogHost.init_icon()
         ui.run("BloodSheet", 1280.0, 820.0, move model, web.draw, on_desktop)
     }
 }

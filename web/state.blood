@@ -30,6 +30,8 @@ pub const TOOLBAR_H: f32 = 44.0
 pub const FORMAT_BAR_H: f32 = 32.0
 pub const FORMULA_H: f32 = 36.0
 pub const FIND_BAR_H: f32 = 36.0
+pub const HSCROLL_H: f32 = 16.0
+pub const VSCROLL_W: f32 = 14.0
 pub const FOOTER_H: f32 = 34.0
 pub const CTX_MENU_W: f32 = 238.0
 pub const CTX_MENU_H: f32 = 682.0
@@ -84,6 +86,10 @@ pub enum DragMode {
 pub enum Msg {
     SelectCell { row: u32, col: u32 },
     ExtendCell { row: u32, col: u32 },
+    GridPointerDown { x: f32, y: f32, shift: bool },
+    GridPointerMove { x: f32, y: f32 },
+    GridPointerUp,
+    StartTypingInCell { text: str },
     SelectRow { row: u32 },
     SelectCol { col: u32 },
     SelectAll,
@@ -95,6 +101,8 @@ pub enum Msg {
     InsertSparkline,
     PageMove { dir: i32 },
     ScrollBy { dr: i32, dc: i32 },
+    SetScrollCol { col: u32 },
+    SetScrollRow { row: u32 },
     JumpHome,
     JumpEnd,
     FormulaChange { change: ui.FieldChange },
@@ -137,6 +145,7 @@ pub enum Msg {
     RequestPrintSheet,
     ClearSelection,
     CutSelection,
+    OpenContextMenuAtActive,
     CloseContextMenu,
     Undo,
     Redo,
@@ -435,7 +444,7 @@ pub struct AppModel {
     pub cond_preset_idx: u64 = 0u64
     pub formula_field: ui.TextField = ui.TextField {}
     pub formula_dirty: bool = false
-    pub dark_theme: bool = true
+    pub dark_theme: bool = false
     pub status_msg: str = "Yerel · Çevrimdışı · 0 dış istek"
     pub pending_action: u32 = ACTION_NONE
     pub export_cache: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -519,9 +528,9 @@ pub fn AppModel.grid_top_y(s: AppModel) -> f32 {
 }
 
 pub fn calc_visible_dims(vw: f32, vh: f32, find_open: bool) -> (u32, u32) {
-    let grid_w = vw - ROW_HEADER_W
+    let grid_w = vw - ROW_HEADER_W - VSCROLL_W
     let extra_h = if find_open { FIND_BAR_H } else { 0.0 }
-    let grid_h = vh - TOOLBAR_H - FORMAT_BAR_H - FORMULA_H - extra_h - FOOTER_H - HEADER_H
+    let grid_h = vh - TOOLBAR_H - FORMAT_BAR_H - FORMULA_H - extra_h - FOOTER_H - HSCROLL_H - HEADER_H
     let cols_raw: u32 = if grid_w > core.MIN_COL_WIDTH {
         std.f64.ceil((grid_w / CELL_W).to_f64()).to_u32() + 1u32
     } else {

@@ -1,0 +1,205 @@
+param(
+    [string]$ExePath = ""
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+if (-not $ExePath) {
+    $ExePath = Join-Path $root "dist\bloodsheet.exe"
+}
+if (-not (Test-Path $ExePath)) {
+    throw "Desktop binary not found: $ExePath (run scripts/build-desktop.ps1 first)"
+}
+
+# 1. Verify PE Subsystem == WINDOWS_GUI (2) and embedded icon extraction
+$bytes = [System.IO.File]::ReadAllBytes($ExePath)
+$peOff = [BitConverter]::ToInt32($bytes, 0x3c)
+$subsys = [BitConverter]::ToUInt16($bytes, $peOff + 24 + 68)
+if ($subsys -ne 2) {
+    throw "Expected PE Subsystem=2 (WINDOWS_GUI), got $subsys"
+}
+Add-Type -AssemblyName System.Drawing
+$assocIcon = [System.Drawing.Icon]::ExtractAssociatedIcon($ExePath)
+if (-not $assocIcon -or $assocIcon.Handle -eq [IntPtr]::Zero) {
+    throw "Failed to extract embedded icon from $ExePath"
+}
+$iconSize = "$($assocIcon.Width)x$($assocIcon.Height)"
+$assocIcon.Dispose()
+Write-Host "[test-desktop] PE Subsystem=2 (WINDOWS_GUI), embedded icon=$iconSize OK"
+
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class BsDesktopTestWin32 {
+    [DllImport("user32.dll")]
+    public static extern IntPtr SendMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left, Top, Right, Bottom; }
+
+    public static IntPtr MakeLParam(int x, int y) {
+        return (IntPtr)((y << 16) | (x & 0xffff));
+    }
+}
+"@
+
+$tmpCsv = Join-Path ([System.IO.Path]::GetTempPath()) "bloodsheet_desktop_smoke.csv"
+[System.IO.File]::WriteAllText($tmpCsv, "Urun,Fiyat`r`nElma,42`r`nArmut,99`r`n", (New-Object System.Text.UTF8Encoding($false)))
+
+$origClip = $null
+try { $origClip = Get-Clipboard -Raw -ErrorAction SilentlyContinue } catch {}
+
+$proc = $null
+try {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $ExePath
+    $psi.WorkingDirectory = $root
+    $psi.UseShellExecute = $false
+    $psi.EnvironmentVariables["BLOODSHEET_FILE"] = $tmpCsv
+    $proc = [System.Diagnostics.Process]::Start($psi)
+
+    # Wait up to 8s for main HWND
+    $hwnd = [IntPtr]::Zero
+    for ($i = 0; $i -lt 80; $i++) {
+        Start-Sleep -Milliseconds 100
+        $proc.Refresh()
+        if ($proc.HasExited) {
+            throw "bloodsheet.exe exited prematurely with code $($proc.ExitCode)"
+        }
+        if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
+            $hwnd = $proc.MainWindowHandle
+            break
+        }
+    }
+    if ($hwnd -eq [IntPtr]::Zero) {
+        throw "Timed out waiting for BloodSheet main window handle"
+    }
+    Start-Sleep -Milliseconds 500
+
+    # 2. Check live window icons (WM_GETICON ICON_BIG=1, ICON_SMALL=0)
+    $WM_GETICON = 0x007F
+    $hBig = [BsDesktopTestWin32]::SendMessageW($hwnd, $WM_GETICON, [IntPtr]1, [IntPtr]::Zero)
+    $hSmall = [BsDesktopTestWin32]::SendMessageW($hwnd, $WM_GETICON, [IntPtr]0, [IntPtr]::Zero)
+    if ($hBig -eq [IntPtr]::Zero -and $hSmall -eq [IntPtr]::Zero) {
+        throw "Live window has no icon set (WM_GETICON big=0 small=0)"
+    }
+    Write-Host "[test-desktop] Live window title='$($proc.MainWindowTitle)', icons big=$hBig small=$hSmall OK"
+
+    # 3. Verify Right-Click (WM_RBUTTONDOWN + WM_RBUTTONUP) at cell A1/B2 area does not crash and wakes UI
+    $WM_LBUTTONDOWN = 0x0201
+    $WM_LBUTTONUP = 0x0202
+    $WM_RBUTTONDOWN = 0x0204
+    $WM_RBUTTONUP = 0x0205
+    $WM_KEYDOWN = 0x0100
+    $WM_KEYUP = 0x0101
+    $WM_CLOSE = 0x0010
+
+    # Left click cell A1 (approx x=90, y=155 in logical px -> check client rect)
+    $lpCellA1 = [BsDesktopTestWin32]::MakeLParam(90, 155)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONDOWN, [IntPtr]1, $lpCellA1)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONUP, [IntPtr]::Zero, $lpCellA1)
+    Start-Sleep -Milliseconds 250
+
+    # Right click cell B2 (approx x=200, y=180) -> triggers subclassed WM_RBUTTONDOWN -> context menu
+    $lpCellB2 = [BsDesktopTestWin32]::MakeLParam(200, 180)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_RBUTTONDOWN, [IntPtr]2, $lpCellB2)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_RBUTTONUP, [IntPtr]::Zero, $lpCellB2)
+    Start-Sleep -Milliseconds 300
+
+    # Dismiss context menu with Escape
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_KEYDOWN, [IntPtr]0x1B, [IntPtr]::Zero)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_KEYUP, [IntPtr]0x1B, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 200
+
+    # 4. Verify live Ctrl+C writes active cell A1 ("Urun") to Windows clipboard
+    Set-Clipboard -Value "__BS_SENTINEL_EMPTY__"
+    [void][BsDesktopTestWin32]::SetForegroundWindow($hwnd)
+    Start-Sleep -Milliseconds 150
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONDOWN, [IntPtr]1, $lpCellA1)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_LBUTTONUP, [IntPtr]::Zero, $lpCellA1)
+    Start-Sleep -Milliseconds 200
+
+    $VK_CONTROL = 0x11
+    $VK_C = 0x43
+    $VK_V = 0x56
+    $VK_RIGHT = 0x27
+    $KEYEVENTF_KEYUP = 0x0002
+
+    function Send-CtrlKey([byte]$vk) {
+        [BsDesktopTestWin32]::keybd_event($VK_CONTROL, 0, 0, [UIntPtr]::Zero)
+        [BsDesktopTestWin32]::keybd_event($vk, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 40
+        [BsDesktopTestWin32]::keybd_event($vk, 0, $KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+        [BsDesktopTestWin32]::keybd_event($VK_CONTROL, 0, $KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 260
+    }
+
+    Send-CtrlKey $VK_C
+    $clipVal = Get-Clipboard -Raw -ErrorAction SilentlyContinue
+    if (-not $clipVal -or $clipVal.Trim() -ne "Urun") {
+        throw "Ctrl+C on A1 expected 'Urun', got: '$clipVal'"
+    }
+    Write-Host "[test-desktop] Ctrl+C clipboard verified: '$($clipVal.Trim())'"
+
+    # 5. Move right to B1, set clipboard to Turkish text, Ctrl+V paste, then Ctrl+C readback
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_KEYDOWN, [IntPtr]$VK_RIGHT, [IntPtr]::Zero)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_KEYUP, [IntPtr]$VK_RIGHT, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 150
+    Set-Clipboard -Value "Istanbul_42"
+    Send-CtrlKey $VK_V
+    Set-Clipboard -Value "__BS_SENTINEL_AFTER_PASTE__"
+    Send-CtrlKey $VK_C
+    $pastedBack = Get-Clipboard -Raw -ErrorAction SilentlyContinue
+    if (-not $pastedBack -or $pastedBack.Trim() -ne "Istanbul_42") {
+        throw "Ctrl+V paste roundtrip on B1 expected 'Istanbul_42', got: '$pastedBack'"
+    }
+    Write-Host "[test-desktop] Ctrl+V paste verified on B1: '$($pastedBack.Trim())'"
+
+    # 6. Verify Right-Click (WM_RBUTTONDOWN) on A2 actually reaches open_context_menu_at & selects A2 ("Elma")
+    $lpCellA2 = [BsDesktopTestWin32]::MakeLParam(90, 180)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_RBUTTONDOWN, [IntPtr]2, $lpCellA2)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_RBUTTONUP, [IntPtr]::Zero, $lpCellA2)
+    Start-Sleep -Milliseconds 300
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_KEYDOWN, [IntPtr]0x1B, [IntPtr]::Zero)
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_KEYUP, [IntPtr]0x1B, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 150
+    Set-Clipboard -Value "__BS_SENTINEL_RCLICK__"
+    Send-CtrlKey $VK_C
+    $rclickCell = Get-Clipboard -Raw -ErrorAction SilentlyContinue
+    if (-not $rclickCell -or $rclickCell.Trim() -ne "Elma") {
+        throw "Right-click on A2 expected active cell 'Elma', got: '$rclickCell'"
+    }
+    Write-Host "[test-desktop] Right-click (WM_RBUTTONDOWN) verified on A2: '$($rclickCell.Trim())'"
+
+    # 7. Cleanly close window via WM_CLOSE
+    [void][BsDesktopTestWin32]::PostMessageW($hwnd, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+    if (-not $proc.WaitForExit(5000)) {
+        throw "bloodsheet.exe did not exit cleanly after WM_CLOSE"
+    }
+    if ($proc.ExitCode -ne 0) {
+        throw "bloodsheet.exe exited with non-zero code: $($proc.ExitCode)"
+    }
+    Write-Host "[test-desktop] DESKTOP_SMOKE_PASS (window, icon, right-click, Ctrl+C, Ctrl+V, clean exit)" -ForegroundColor Green
+}
+finally {
+    if ($proc -and -not $proc.HasExited) {
+        try { $proc.Kill() } catch {}
+    }
+    if ($null -ne $origClip) {
+        try { Set-Clipboard -Value $origClip } catch {}
+    }
+    Remove-Item -Force -ErrorAction SilentlyContinue $tmpCsv
+}

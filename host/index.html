@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="tr">
+<html lang="tr" class="theme-light">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none';">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f131a">
+<meta name="theme-color" content="#ffffff">
 <title>BloodSheet</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -177,6 +177,15 @@
     font: inherit;
     cursor: pointer;
   }
+  #save-status[data-kind="warn"] {
+    border-color: rgba(245, 158, 11, 0.55);
+    background: rgba(69, 26, 3, 0.95);
+    color: #fde68a;
+  }
+  #save-status[data-kind="warn"] .save-status-close {
+    color: #fcd34d;
+    border-color: rgba(252, 211, 77, 0.4);
+  }
   #save-status[data-kind="error"] {
     border-color: rgba(226, 72, 86, 0.55);
     background: rgba(64, 20, 26, 0.95);
@@ -195,6 +204,15 @@
   html.theme-light #save-status .save-status-close {
     color: #475569;
     border-color: rgba(100, 116, 139, 0.35);
+  }
+  html.theme-light #save-status[data-kind="warn"] {
+    background: rgba(255, 251, 235, 0.97);
+    color: #92400e;
+    border-color: rgba(217, 119, 6, 0.45);
+  }
+  html.theme-light #save-status[data-kind="warn"] .save-status-close {
+    color: #b45309;
+    border-color: rgba(180, 83, 9, 0.35);
   }
   html.theme-light #save-status[data-kind="error"] {
     background: rgba(255, 241, 242, 0.97);

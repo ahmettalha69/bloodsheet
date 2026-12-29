@@ -1810,6 +1810,7 @@ export async function start(opts = {}) {
     const wantsOds = !wantsBsheet && !wantsParquet && !wantsSqlite && /\.ods$/i.test(fname)
     const wantsXlsx = !wantsBsheet && !wantsParquet && !wantsSqlite && !wantsOds && (/\.xlsx$/i.test(fname) || isZipMagic(bytes))
     const wantsJson = !wantsBsheet && !wantsParquet && !wantsSqlite && !wantsOds && !wantsXlsx && (/\.(json|ndjson)$/i.test(fname) || isJsonMagic(bytes))
+    let pendingImportPill = null
     try {
       if (wantsBsheet) {
         if (!isBsheetMagic(bytes)) {
@@ -1872,10 +1873,11 @@ export async function start(opts = {}) {
           const flags = ui.importReportFlags()
           const reportText = ui.importReportText()
           if (reportText && (flags & (1 | 2 | 16 | 32))) {
-            const firstLine = reportText.split('\n')[0] || reportText
-            const pill = el('save-status')
-            if (pill) pill.title = reportText
-            showSaveStatus(firstLine, (flags & (2 | 32)) ? 'warn' : 'info', false)
+            pendingImportPill = {
+              firstLine: reportText.split('\n')[0] || reportText,
+              reportText,
+              kind: (flags & (2 | 32)) ? 'warn' : 'info',
+            }
           }
         }
       } else if (wantsJson) {
@@ -1896,6 +1898,11 @@ export async function start(opts = {}) {
       return
     }
     send()
+    if (pendingImportPill) {
+      const pill = el('save-status')
+      if (pill) pill.title = pendingImportPill.reportText
+      showSaveStatus(pendingImportPill.firstLine, pendingImportPill.kind, false, true)
+    }
   }
 
   function openCsvPicker() {
@@ -1929,6 +1936,7 @@ export async function start(opts = {}) {
   let autosaveReady = false
   let lastSlot = null
   let saveStatusTimer = 0
+  let saveStatusPinned = false
 
   function openLocalDb() {
     if (typeof indexedDB === 'undefined') return Promise.resolve(null)
@@ -1948,10 +1956,11 @@ export async function start(opts = {}) {
     })
   }
 
-  function showSaveStatus(message, kind = 'info', autoHide = true) {
+  function showSaveStatus(message, kind = 'info', autoHide = true, pinned = false) {
     const pill = el('save-status')
     if (!pill) return
     if (saveStatusTimer) { clearTimeout(saveStatusTimer); saveStatusTimer = 0 }
+    saveStatusPinned = pinned
     const textEl = pill.querySelector('.save-status-text')
     const closeBtn = pill.querySelector('.save-status-close')
     if (textEl) textEl.textContent = message
@@ -1959,11 +1968,13 @@ export async function start(opts = {}) {
     pill.dataset.kind = kind
     pill.hidden = false
     if (autoHide) {
-      saveStatusTimer = setTimeout(() => { saveStatusTimer = 0; pill.hidden = true }, SAVE_STATUS_HIDE_MS)
+      saveStatusTimer = setTimeout(() => { saveStatusTimer = 0; saveStatusPinned = false; pill.hidden = true }, SAVE_STATUS_HIDE_MS)
     }
   }
 
-  function hideSaveStatus() {
+  function hideSaveStatus(force = true) {
+    if (!force && saveStatusPinned) return
+    saveStatusPinned = false
     if (saveStatusTimer) { clearTimeout(saveStatusTimer); saveStatusTimer = 0 }
     const pill = el('save-status')
     if (pill) pill.hidden = true
@@ -2305,7 +2316,7 @@ export async function start(opts = {}) {
       return
     }
     autosaveRetryCount = 0
-    hideSaveStatus()
+    hideSaveStatus(false)
     if (autosaveQueued) {
       autosaveQueued = false
       if (!tornDown && !ui.dead && ui.editRev() !== lastSavedRev) {
@@ -2359,7 +2370,7 @@ export async function start(opts = {}) {
       pendingSaveRev = rev
       autosaveRetryCount = 0
       clearAutosaveRetry()
-      hideSaveStatus()
+      hideSaveStatus(false)
     }
     if (rev === lastSavedRev) return
     if (autosaveInFlight) {

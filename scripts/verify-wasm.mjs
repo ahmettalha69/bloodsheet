@@ -166,7 +166,7 @@ try {
   assert.equal(e.sheet_take_pending_action(handle) >>> 0, 0, 'pending action should clear after take')
 
   // 7. Theme toggle export
-  assert.equal(e.sheet_is_dark_theme(handle) >>> 0, 1, 'default theme should be dark')
+  assert.equal(e.sheet_is_dark_theme(handle) >>> 0, 0, 'default theme should be light')
 
   // 8. CSV import (Turkish semicolon + BOM + cycle + formula) & CSV export round-trip
   const bomCsv = '\uFEFFÜrün;Değer;Sonuç;Döngü\r\nİstanbul;100;=B2*3;=D2+1\r\nİzmir;250;=IF(B3>200,"Yüksek","Normal");42\r\n'

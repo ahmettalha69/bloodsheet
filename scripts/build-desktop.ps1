@@ -76,6 +76,85 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "blood build desktop failed with exit code $LASTEXITCODE"
     }
+
+    # Embed multi-size BloodSheet icon into PE resources (RT_ICON + RT_GROUP_ICON ID 1)
+    $icoPath = Join-Path $root "desktop\bloodsheet.ico"
+    if (Test-Path $icoPath) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+
+public static class BloodSheetPeIcon {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr BeginUpdateResourceW(string pFileName, bool bDeleteExistingResources);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool UpdateResourceW(IntPtr hUpdate, IntPtr lpType, IntPtr lpName, ushort wLanguage, byte[] lpData, uint cbData);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool EndUpdateResourceW(IntPtr hUpdate, bool fDiscard);
+
+    public static void Embed(string exePath, string icoPath) {
+        byte[] ico = File.ReadAllBytes(icoPath);
+        if (ico.Length < 6) throw new InvalidDataException("Invalid .ico file");
+        ushort count = BitConverter.ToUInt16(ico, 4);
+        if (count == 0 || ico.Length < 6 + count * 16) throw new InvalidDataException("Truncated .ico header");
+
+        IntPtr h = BeginUpdateResourceW(exePath, false);
+        if (h == IntPtr.Zero) throw new InvalidOperationException("BeginUpdateResourceW failed: " + Marshal.GetLastWin32Error());
+
+        bool committed = false;
+        try {
+            byte[] grp = new byte[6 + count * 14];
+            Buffer.BlockCopy(ico, 0, grp, 0, 6);
+            for (int i = 0; i < count; i++) {
+                int srcOff = 6 + i * 16;
+                int dstOff = 6 + i * 14;
+                Buffer.BlockCopy(ico, srcOff, grp, dstOff, 12);
+                ushort iconId = (ushort)(i + 1);
+                grp[dstOff + 12] = (byte)(iconId & 0xff);
+                grp[dstOff + 13] = (byte)((iconId >> 8) & 0xff);
+
+                uint bytesInRes = BitConverter.ToUInt32(ico, srcOff + 8);
+                uint imgOff = BitConverter.ToUInt32(ico, srcOff + 12);
+                if ((long)imgOff + bytesInRes > ico.Length) throw new InvalidDataException("Icon entry out of bounds");
+                byte[] img = new byte[bytesInRes];
+                Buffer.BlockCopy(ico, (int)imgOff, img, 0, (int)bytesInRes);
+
+                if (!UpdateResourceW(h, (IntPtr)3, (IntPtr)iconId, 0, img, bytesInRes)) {
+                    throw new InvalidOperationException("UpdateResourceW(RT_ICON) failed: " + Marshal.GetLastWin32Error());
+                }
+            }
+            if (!UpdateResourceW(h, (IntPtr)14, (IntPtr)1, 0, grp, (uint)grp.Length)) {
+                throw new InvalidOperationException("UpdateResourceW(RT_GROUP_ICON) failed: " + Marshal.GetLastWin32Error());
+            }
+            if (!EndUpdateResourceW(h, false)) {
+                throw new InvalidOperationException("EndUpdateResourceW failed: " + Marshal.GetLastWin32Error());
+            }
+            committed = true;
+        } finally {
+            if (!committed) EndUpdateResourceW(h, true);
+        }
+    }
+}
+"@
+        [BloodSheetPeIcon]::Embed($exePath, $icoPath)
+        Write-Host "[bloodsheet] Embedded desktop/bloodsheet.ico into dist/bloodsheet.exe"
+    }
+
+    # Switch PE subsystem from CONSOLE (3) to WINDOWS GUI (2) so no cmd.exe window pops up on launch
+    $editbin = Get-Command "editbin.exe" -ErrorAction SilentlyContinue
+    if ($editbin) {
+        & $editbin.Source /NOLOGO /SUBSYSTEM:WINDOWS $exePath
+        if ($LASTEXITCODE -ne 0) {
+            throw "editbin /SUBSYSTEM:WINDOWS failed with exit code $LASTEXITCODE"
+        }
+        Write-Host "[bloodsheet] Switched dist/bloodsheet.exe PE subsystem to WINDOWS (no console window)"
+    } else {
+        Write-Warning "editbin.exe not found; dist/bloodsheet.exe may open with a console window."
+    }
+
     $exe = Get-Item $exePath -ErrorAction SilentlyContinue
     if ($exe) {
         Write-Host "[bloodsheet] Built native desktop app: dist/bloodsheet.exe ($([math]::Round($exe.Length / 1KB, 1)) KiB)"

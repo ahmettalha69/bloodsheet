@@ -123,9 +123,10 @@ priv fn jump_to_current_match(mut s: AppModel) {
 /// Resolves a viewport point `(x, y)` inside the grid to a cell coordinate respecting variable row heights & zoom.
 pub fn hit_cell_at(s: AppModel, x: f32, y: f32) -> Option<core.CellCoord> {
     let grid_top = s.grid_top_y()
-    let grid_bottom = s.viewport_h - FOOTER_H
+    let grid_bottom = s.viewport_h - FOOTER_H - HSCROLL_H
+    let grid_right = s.viewport_w - VSCROLL_W
     let rh_w = s.eff_row_header_w()
-    if y < grid_top || y >= grid_bottom || x < rh_w {
+    if y < grid_top || y >= grid_bottom || x < rh_w || x >= grid_right {
         return .None
     }
     let sh = s.wb.active_sheet
@@ -142,7 +143,7 @@ pub fn hit_cell_at(s: AppModel, x: f32, y: f32) -> Option<core.CellCoord> {
         cur_y += rh
     }
     let .Some(target_row) = hit_row else { return .None }
-    let cols = visible_col_list(s, s.viewport_w - rh_w)
+    let cols = visible_col_list(s, grid_right - rh_w)
     let cur_x = rh_w
     for col in cols {
         let w = s.wb.get_col_width(sh, col) * z
@@ -189,7 +190,7 @@ pub fn hit_row_border(s: AppModel, x: f32, y: f32) -> Option<u32> {
         return .None
     }
     let grid_top = s.grid_top_y()
-    let grid_bottom = s.viewport_h - FOOTER_H
+    let grid_bottom = s.viewport_h - FOOTER_H - HSCROLL_H
     if x < 0.0 || x > ROW_HEADER_W || y < grid_top || y > grid_bottom {
         return .None
     }
@@ -500,6 +501,10 @@ pub fn find_input_id() -> ui.Id {
     ui.Id.root().child("app-stack").child("root").child("find-bar").child("find-input")
 }
 
+pub fn grid_focus_id() -> ui.Id {
+    ui.Id.root().child("app-stack").child("root").child("grid-area").child("grid")
+}
+
 pub fn name_range_input_id() -> ui.Id {
     ui.Id.root().child("app-stack").child("root").child("name-bar").child("name-range-input")
 }
@@ -572,14 +577,53 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
     match msg {
         .SelectCell { row, col } => {
             move_active(mut s, row, col, false)
+            cmds.focus(grid_focus_id())
         }
         .ExtendCell { row, col } => {
             move_active(mut s, row, col, true)
+            cmds.focus(grid_focus_id())
+        }
+        .GridPointerDown { x, y, shift } => {
+            if hit_cell_at(s, x, y) is .Some(coord) {
+                move_active(mut s, coord.row, coord.col, shift)
+                s.drag = .SelectRange
+                cmds.focus(grid_focus_id())
+            }
+        }
+        .GridPointerMove { x, y } => {
+            if s.drag is .SelectRange {
+                if hit_cell_at(s, x, y) is .Some(coord) {
+                    if coord != s.active {
+                        s.active = coord
+                    }
+                }
+            }
+        }
+        .GridPointerUp => {
+            if s.drag is .SelectRange {
+                s.drag = .None
+            }
+        }
+        .StartTypingInCell { text } => {
+            if !text.is_empty() && !s.has_any_modal_popover() {
+                if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
+                    s.status_msg = "Sayfa korumalı! Kilitli hücre düzenlenemez"
+                } else {
+                    close_all_popovers(mut s)
+                    s.in_cell_edit = true
+                    s.formula_field.set(text.clone())
+                    let len = s.formula_field.value.len()
+                    s.formula_field.select(len, len)
+                    s.formula_dirty = true
+                    cmds.focus(incell_input_id())
+                }
+            }
         }
         .SelectRow { row } => {
             close_all_popovers(mut s)
             s.in_cell_edit = false
             commit_formula_if_dirty(mut s)
+            cmds.focus(grid_focus_id())
             let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
             let end_c = if mc > 0u32 { mc - 1u32 } else { 11u32 }
             s.anchor = core.CellCoord.new(row, 0u32)
@@ -677,6 +721,16 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.sheet_menu = .None
             s.scroll_row = clamp_u32_delta(s.scroll_row, dr, core.MAX_ROWS)
             s.scroll_col = clamp_u32_delta(s.scroll_col, dc, core.MAX_COLS)
+        }
+        .SetScrollCol { col } => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.scroll_col = if col >= core.MAX_COLS { core.MAX_COLS - 1u32 } else { col }
+        }
+        .SetScrollRow { row } => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.scroll_row = if row >= core.MAX_ROWS { core.MAX_ROWS - 1u32 } else { row }
         }
         .JumpHome => {
             move_active(mut s, s.active.row, 0u32, false)
@@ -1116,7 +1170,7 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                             refresh_find_matches(mut s)
                         }
                         s.status_msg = "Hücre kaydedildi"
-                        cmds.focus(ui.Id.none())
+                        cmds.focus(grid_focus_id())
                     }
                 }
             }
@@ -1124,12 +1178,12 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .CancelFormula => {
             if s.has_any_modal_popover() || s.val_dropdown_open {
                 close_all_popovers(mut s)
-                cmds.focus(ui.Id.none())
+                cmds.focus(grid_focus_id())
             } else if s.in_cell_edit {
                 s.in_cell_edit = false
                 sync_formula_from_active(mut s)
                 s.status_msg = "Hücre düzenleme iptal edildi"
-                cmds.focus(ui.Id.none())
+                cmds.focus(grid_focus_id())
             } else if s.chart_open {
                 s.chart_open = false
                 s.status_msg = "Grafik paneli kapatıldı"
@@ -1190,6 +1244,15 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 sync_formula_from_active(mut s)
                 s.pending_action = ACTION_COPY_TSV
                 s.status_msg = "Seçim kesildi"
+            }
+        }
+        .OpenContextMenuAtActive => {
+            close_all_popovers(mut s)
+            s.in_cell_edit = false
+            if active_cell_rect(s) is .Some((cx, cy, cw, ch)) {
+                s.open_context_menu_at(cx + cw * 0.5, cy + ch * 0.5)
+            } else {
+                s.open_context_menu_at(120.0, s.grid_top_y() + 40.0)
             }
         }
         .CloseContextMenu => {

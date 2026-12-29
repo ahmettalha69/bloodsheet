@@ -211,8 +211,11 @@ pub fn step_surface(
             .None => (),
         }
     } else if kind == ui.engine.EV_SCROLL {
-        let dy_rows: i32 = if b < -120i32 { 3i32 } else if b < 0i32 { 1i32 } else if b > 120i32 { -3i32 } else if b > 0i32 { -1i32 } else { 0i32 }
-        let dx_cols: i32 = if a < -120i32 { 2i32 } else if a < 0i32 { 1i32 } else if a > 120i32 { -2i32 } else if a > 0i32 { -1i32 } else { 0i32 }
+        let shift_held = (mods & 2u32) != 0u32
+        let dy_raw: i32 = if b < -120i32 { 3i32 } else if b < 0i32 { 1i32 } else if b > 120i32 { -3i32 } else if b > 0i32 { -1i32 } else { 0i32 }
+        let dx_raw: i32 = if a < -120i32 { 2i32 } else if a < 0i32 { 1i32 } else if a > 120i32 { -2i32 } else if a > 0i32 { -1i32 } else { 0i32 }
+        let dy_rows: i32 = if shift_held && dx_raw == 0i32 { 0i32 } else { dy_raw }
+        let dx_cols: i32 = if shift_held && dx_raw == 0i32 { dy_raw } else { dx_raw }
         if dy_rows != 0i32 || dx_cols != 0i32 {
             let next_r = s.model.scroll_row.to_i64() + dy_rows.to_i64()
             let next_c = s.model.scroll_col.to_i64() + dx_cols.to_i64()
@@ -222,6 +225,7 @@ pub fn step_surface(
             s.model.sheet_menu = .None
             s.surface.win.invalidate()
         }
+        eff_kind = 0u32
     }
     let h = s.surface.step_with(mut s.model, now_ns, eff_kind, mods, a, b, draw, on)
     ui.web.write_header(h, mut header)

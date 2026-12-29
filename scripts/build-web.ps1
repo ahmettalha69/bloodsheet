@@ -20,9 +20,10 @@ try {
     $dist = Join-Path $root "dist"
     New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
-    # Clean stale files from dist/ (keep surface.wasm only when -SkipWasm is passed)
+    # Clean stale web files from dist/ (preserve desktop .exe, promo .mp4, and surface.wasm when -SkipWasm)
     Get-ChildItem -Path $dist -Force | ForEach-Object {
         if ($SkipWasm -and $_.Name -eq "surface.wasm") { return }
+        if ($_.Extension -eq ".exe" -or $_.Extension -eq ".mp4") { return }
         Remove-Item -Force -Recurse $_.FullName
     }
 
