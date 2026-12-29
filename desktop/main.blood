@@ -1,10 +1,14 @@
 namespace desktop
 
-priv fn load_initial_file_if_set(mut model: web.AppModel) needs { std.sys.Env, std.sys.Fs } {
-    let path = match std.sys.Env.var_non_empty("BLOODSHEET_FILE") {
-        .Some(p) => p
-        .None => return
-    }
+priv extern service WinDialogHost {
+    fn open_dialog(mut out: [u8]) -> u64 = "bs_win_open_dialog"
+    fn save_dialog(kind: u32, default_name: [u8], mut out: [u8]) -> u64 = "bs_win_save_dialog"
+    fn clip_write(text: [u8]) -> u64 = "bs_win_clip_write"
+    fn clip_read(mut out: [u8]) -> u64 = "bs_win_clip_read"
+    fn write_file(path: [u8], data: [u8]) -> u64 = "bs_win_write_file"
+}
+
+priv fn load_file_path(mut model: web.AppModel, path: str) needs { std.sys.Fs } {
     let bytes = match try std.sys.Fs.read_regular_bounded(path, 32_000_000u64) {
         .Ok(b) => move b
         .Err(_) => {
@@ -13,17 +17,161 @@ priv fn load_initial_file_if_set(mut model: web.AppModel) needs { std.sys.Env, s
         }
     }
     let slice = bytes.view_of()
-    if io.is_parquet_magic(slice) {
+    let lp = core.ascii_lower(path)
+    if io.is_parquet_magic(slice) || lp.ends_with(".parquet") {
         let _ = model.import_parquet_host(slice)
-    } else if io.is_sqlite_magic(slice) {
+    } else if io.is_sqlite_magic(slice) || lp.ends_with(".sqlite") || lp.ends_with(".db") {
         let _ = model.import_sqlite_host(slice)
-    } else if io.is_ods_archive(slice) {
+    } else if io.is_ods_archive(slice) || lp.ends_with(".ods") {
         let _ = model.import_ods_host(slice)
-    } else if io.is_xlsx_magic(slice) {
+    } else if io.is_xlsx_magic(slice) || io.is_ole_cfb_magic(slice) || lp.ends_with(".xlsx") || lp.ends_with(".xls") {
         let _ = model.import_xlsx_host(slice)
+    } else if lp.ends_with(".json") || lp.ends_with(".ndjson") {
+        let _ = model.import_json_host(slice)
     } else {
         let _ = model.import_csv_host(slice)
     }
+}
+
+priv fn load_initial_file_if_set(mut model: web.AppModel) needs { std.sys.Env, std.sys.Fs } {
+    let path = match std.sys.Env.var_non_empty("BLOODSHEET_FILE") {
+        .Some(p) => p
+        .None => return
+    }
+    load_file_path(mut model, path)
+}
+
+priv fn pick_open_path() -> Option<str> needs { WinDialogHost } {
+    let buf: [u8; 4096] = [0u8; 4096]
+    let n = WinDialogHost.open_dialog(mut buf[0u64..4096u64])
+    if n == 0u64 || n > 4096u64 {
+        return .None
+    }
+    match try std.text.from_utf8_slice(buf[0u64..n]) {
+        .Ok(s) => .Some(s)
+        .Err(_) => .None
+    }
+}
+
+priv fn pick_save_path(kind: u32, default_name: str) -> Option<str> needs { WinDialogHost } {
+    let name_bytes = std.bytes.of_str(default_name)
+    let buf: [u8; 4096] = [0u8; 4096]
+    let n = WinDialogHost.save_dialog(kind, name_bytes.view_of(), mut buf[0u64..4096u64])
+    if n == 0u64 || n > 4096u64 {
+        return .None
+    }
+    match try std.text.from_utf8_slice(buf[0u64..n]) {
+        .Ok(s) => .Some(s)
+        .Err(_) => .None
+    }
+}
+
+priv fn save_bytes_via_dialog(mut model: web.AppModel, kind: u32, ext: str, data: [u8]) needs { WinDialogHost } {
+    if data.len() == 0u64 {
+        return
+    }
+    let base = model.wb.active_sheet_name()
+    let def_name = if base.is_empty() { "bloodsheet${ext}" } else { "${base}${ext}" }
+    let .Some(path) = pick_save_path(kind, def_name) else { return }
+    let pbytes = std.bytes.of_str(path)
+    let ok = WinDialogHost.write_file(pbytes.view_of(), data)
+    if ok != 0u64 {
+        model.status_msg = "Kaydedildi: ${path} (${data.len()} bayt)"
+    } else {
+        model.status_msg = "Dosya yazma hatası: ${path}"
+    }
+}
+
+priv fn dispatch_pending_action(mut model: web.AppModel) needs { std.sys.Fs, WinDialogHost } {
+    let act = model.pending_action
+    if act == web.ACTION_NONE {
+        return
+    }
+    model.pending_action = web.ACTION_NONE
+
+    if act == web.ACTION_OPEN_CSV {
+        if pick_open_path() is .Some(path) {
+            load_file_path(mut model, path)
+        }
+        return
+    }
+    if act == web.ACTION_SAVE_CSV {
+        let _ = model.prepare_export_csv()
+        save_bytes_via_dialog(mut model, 3u32, ".csv", model.export_cache.view_of())
+        return
+    }
+    if act == web.ACTION_SAVE_CSV_SAFE {
+        let _ = model.prepare_export_csv_safe()
+        save_bytes_via_dialog(mut model, 3u32, ".csv", model.export_cache.view_of())
+        return
+    }
+    if act == web.ACTION_SAVE_XLSX {
+        let _ = model.prepare_export_xlsx()
+        save_bytes_via_dialog(mut model, 1u32, ".xlsx", model.xlsx_cache.view_of())
+        return
+    }
+    if act == web.ACTION_SAVE_ODS {
+        let _ = model.prepare_export_ods()
+        save_bytes_via_dialog(mut model, 2u32, ".ods", model.ods_cache.view_of())
+        return
+    }
+    if act == web.ACTION_SAVE_PDF {
+        let _ = model.prepare_export_pdf()
+        save_bytes_via_dialog(mut model, 4u32, ".pdf", model.pdf_cache.view_of())
+        return
+    }
+    if act == web.ACTION_SAVE_SQLITE {
+        let _ = model.prepare_export_sqlite()
+        save_bytes_via_dialog(mut model, 5u32, ".sqlite", model.sqlite_cache.view_of())
+        return
+    }
+    if act == web.ACTION_SAVE_JSON {
+        let _ = model.prepare_export_json()
+        save_bytes_via_dialog(mut model, 6u32, ".json", model.json_cache.view_of())
+        return
+    }
+    if act == web.ACTION_SAVE_CHART_SVG {
+        let _ = model.prepare_export_chart_svg()
+        save_bytes_via_dialog(mut model, 7u32, ".svg", model.svg_cache.view_of())
+        return
+    }
+    if act == web.ACTION_COPY_TSV {
+        let _ = model.prepare_copy_tsv()
+        let _ = WinDialogHost.clip_write(model.tsv_cache.view_of())
+        return
+    }
+    if act == web.ACTION_COPY_MD {
+        let _ = model.prepare_copy_markdown()
+        let _ = WinDialogHost.clip_write(model.md_cache.view_of())
+        return
+    }
+    if act == web.ACTION_PASTE_TSV {
+        let buf: [u8; 65536] = [0u8; 65536]
+        let n = WinDialogHost.clip_read(mut buf[0u64..65536u64])
+        if n > 0u64 && n <= 65536u64 {
+            let _ = model.paste_tsv_host(buf[0u64..n])
+        }
+        return
+    }
+    if act == web.ACTION_SAVE_BSHEET {
+        model.status_msg = "Şifreli .bsheet parola penceresi web (PWA) sürümünde desteklenir"
+        return
+    }
+    if act == web.ACTION_MANAGE_BOOKS {
+        model.status_msg = "Çoklu çalışma kitabı deposu (IndexedDB) web sürümünde desteklenir"
+        return
+    }
+    if act == web.ACTION_PRINT_SHEET {
+        let _ = model.prepare_export_pdf()
+        save_bytes_via_dialog(mut model, 4u32, ".pdf", model.pdf_cache.view_of())
+        return
+    }
+}
+
+priv fn on_desktop(mut model: web.AppModel, move msg: web.Msg, move cmds: ui.Cmds<web.Msg>) -> ui.Cmds<web.Msg> needs { std.sys.Fs, WinDialogHost } {
+    let next_cmds = web.on(mut model, move msg, move cmds)
+    dispatch_pending_action(mut model)
+    next_cmds
 }
 
 /// Launches BloodSheet as a native GPU desktop application
@@ -32,7 +180,7 @@ priv fn load_initial_file_if_set(mut model: web.AppModel) needs { std.sys.Env, s
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
     let model = web.AppModel.new()
     load_initial_file_if_set(mut model)
-    provide { ui.WindowHost } {
-        ui.run("BloodSheet", 1280.0, 820.0, move model, web.draw, web.on)
+    provide { ui.WindowHost, WinDialogHost } {
+        ui.run("BloodSheet", 1280.0, 820.0, move model, web.draw, on_desktop)
     }
 }
