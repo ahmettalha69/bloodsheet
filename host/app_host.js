@@ -1465,6 +1465,8 @@ export async function start(opts = {}) {
     accessOverlay.classList.remove('pointer-focus')
   }
 
+  let lastCopiedTsv = ''
+
   async function copySelectionToClipboard() {
     if (tornDown || ui.dead) return
     let bytes
@@ -1475,30 +1477,30 @@ export async function start(opts = {}) {
       return
     }
     if (!bytes) return
+    const text = decoder.decode(bytes)
+    lastCopiedTsv = text
     try {
-      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
-        showError('Panoya erişim bu ortamda kullanılamıyor.')
-        return
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text)
       }
-      await navigator.clipboard.writeText(decoder.decode(bytes))
-    } catch (err) {
-      showError(`Panoya kopyalanamadı: ${err?.message ?? String(err)}`)
+    } catch {
+      // Keep internal clipboard fallback usable when browser clipboard permission is denied
     }
   }
 
   async function pasteClipboardToSheet() {
     if (tornDown || ui.dead) return
     if (!ui.hasExport('sheet_paste_tsv')) return
-    let text
+    let text = ''
     try {
-      if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
-        showError('Panoya erişim bu ortamda kullanılamıyor.')
-        return
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        text = await navigator.clipboard.readText()
       }
-      text = await navigator.clipboard.readText()
-    } catch (err) {
-      showError(`Panodan okunamadı: ${err?.message ?? String(err)}`)
-      return
+    } catch {
+      text = ''
+    }
+    if ((!text || text.length === 0) && lastCopiedTsv.length > 0) {
+      text = lastCopiedTsv
     }
     if (tornDown || ui.dead || typeof text !== 'string') return
     if (text.length === 0) return
@@ -2643,6 +2645,9 @@ export async function start(opts = {}) {
       e.preventDefault()
       const pt = readPoint(e)
       if (!pt) return
+      if (!access.contains(e.target) && !accessOverlay.contains(e.target) && document.activeElement !== surface) {
+        surface.focus?.({ preventScroll: true })
+      }
       let captured = false
       if (typeof surface.setPointerCapture === 'function') {
         try {
@@ -2652,14 +2657,23 @@ export async function start(opts = {}) {
       }
       pointer = e.pointerId
       pointerCaptured = captured
-      if (!captured) {
+      const attachWindowPointerFallback = () => {
+        if (detachWindowPointer) return
         const capture = { capture: true }
+        window.addEventListener('pointermove', onWindowPointerMove, capture)
         window.addEventListener('pointerup', onPointerUp, capture)
         window.addEventListener('pointercancel', onPointerCancel, capture)
         detachWindowPointer = () => {
+          window.removeEventListener('pointermove', onWindowPointerMove, capture)
           window.removeEventListener('pointerup', onPointerUp, capture)
           window.removeEventListener('pointercancel', onPointerCancel, capture)
         }
+      }
+      const onWindowPointerMove = evm => {
+        if (pointer !== null && evm.pointerId === pointer) point(ev.move, evm)
+      }
+      if (!captured) {
+        attachWindowPointerFallback()
       }
       const frame = send(ev.down, (e.shiftKey ? 2 : 0), pt[0], pt[1])
       if (frame && !tornDown && !access.contains(e.target) && !accessOverlay.contains(e.target)
@@ -2674,7 +2688,27 @@ export async function start(opts = {}) {
     })
     listen(surface, 'pointerup', onPointerUp)
     listen(surface, 'pointerleave', () => { if (pointer === null) send(ev.move, 0, -16, -16) })
-    listen(surface, 'lostpointercapture', onPointerCancel)
+    listen(surface, 'lostpointercapture', e => {
+      if (pointer !== null && (e.buttons & 1) !== 0) {
+        pointerCaptured = false
+        if (!detachWindowPointer) {
+          const capture = { capture: true }
+          const onWinMove = evm => {
+            if (pointer !== null && evm.pointerId === pointer) point(ev.move, evm)
+          }
+          window.addEventListener('pointermove', onWinMove, capture)
+          window.addEventListener('pointerup', onPointerUp, capture)
+          window.addEventListener('pointercancel', onPointerCancel, capture)
+          detachWindowPointer = () => {
+            window.removeEventListener('pointermove', onWinMove, capture)
+            window.removeEventListener('pointerup', onPointerUp, capture)
+            window.removeEventListener('pointercancel', onPointerCancel, capture)
+          }
+        }
+        return
+      }
+      onPointerCancel(e)
+    })
     listen(surface, 'pointercancel', onPointerCancel)
     listen(surface, 'wheel', e => {
       if (tornDown || ui.dead || e.defaultPrevented || e.ctrlKey || e.metaKey) return

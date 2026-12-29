@@ -303,8 +303,7 @@ priv fn paint_ode_canvas(mut c: ui.canvas.Ctx, ts: Vec<f64>, ys: Vec<f64>, dark:
 }
 
 pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
-    let left_x = if s.viewport_w > MATH_CARD_W + 16.0 { s.viewport_w - MATH_CARD_W - 12.0 } else { 12.0 }
-    let top_y = s.grid_top_y() + 8.0
+    let (left_x, top_y) = floating_panel_origin(s, MATH_CARD_W)
     let violet = ui.Color.from_rgb(0x8b5cf6u32, 1.0)
 
     let card_st = v.style(ui.Style {
@@ -368,7 +367,15 @@ pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
     v.col("math-layer", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
         v.col("math-card", ui.Box { w: .Fixed(MATH_CARD_W), h: .Hug, gap: 8.0, style: card_st }) { mut v =>
             v.row("math-hdr", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                v.text_box("math-t", "Yüksek Matematik Laboratuvarı", .Fill, .Hug, title_st)
+                v.row("math-drag", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    v.on_drag(|ev| match ev.kind {
+                        .Start => .Some(.DragFloatingPanel { is_chart: false, card_w: MATH_CARD_W, dx: 0.0, dy: 0.0, phase: 0u8 }),
+                        .Move => .Some(.DragFloatingPanel { is_chart: false, card_w: MATH_CARD_W, dx: ev.dx, dy: ev.dy, phase: 1u8 }),
+                        .End | .Cancel => .Some(.DragFloatingPanel { is_chart: false, card_w: MATH_CARD_W, dx: ev.dx, dy: ev.dy, phase: 2u8 }),
+                    })
+                    v.text("math-grip", "⋮⋮", sub_st)
+                    v.text_box("math-t", "Yüksek Matematik Laboratuvarı", .Fill, .Hug, title_st)
+                }
                 tool_btn_w(mut v, "math-x", "×", 28.0, btn_st, .ToggleMathPanel)
             }
             v.row("math-tabs", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>

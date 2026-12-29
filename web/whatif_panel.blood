@@ -110,8 +110,7 @@ priv fn paint_mc_hist(mut c: ui.canvas.Ctx, bins: [u32; 8], dark: bool) {
 }
 
 pub fn draw_whatif_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
-    let left_x = if s.viewport_w > WHATIF_CARD_W + 16.0 { s.viewport_w - WHATIF_CARD_W - 12.0 } else { 12.0 }
-    let top_y = s.grid_top_y() + 8.0
+    let (left_x, top_y) = floating_panel_origin(s, WHATIF_CARD_W)
 
     let card_st = v.style(ui.Style {
         overlay: true,
@@ -174,9 +173,17 @@ pub fn draw_whatif_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
     let pos_pad = ui.Insets { left: left_x, top: top_y, right: 0.0, bottom: 0.0, specified: true }
     v.col("whatif-layer", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
         v.col("whatif-card", ui.Box { w: .Fixed(WHATIF_CARD_W), h: .Hug, gap: 8.0, style: card_st }) { mut v =>
-            // Header
+            // Header (draggable title bar)
             v.row("wi-hdr", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                v.text_box("wi-t", "Ya Öyle Olsaydı (What-If 2.0)", .Fill, .Hug, title_st)
+                v.row("wi-drag", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    v.on_drag(|ev| match ev.kind {
+                        .Start => .Some(.DragFloatingPanel { is_chart: false, card_w: WHATIF_CARD_W, dx: 0.0, dy: 0.0, phase: 0u8 }),
+                        .Move => .Some(.DragFloatingPanel { is_chart: false, card_w: WHATIF_CARD_W, dx: ev.dx, dy: ev.dy, phase: 1u8 }),
+                        .End | .Cancel => .Some(.DragFloatingPanel { is_chart: false, card_w: WHATIF_CARD_W, dx: ev.dx, dy: ev.dy, phase: 2u8 }),
+                    })
+                    v.text("wi-grip", "⋮⋮", sub_st)
+                    v.text_box("wi-t", "Ya Öyle Olsaydı (What-If 2.0)", .Fill, .Hug, title_st)
+                }
                 tool_btn_w(mut v, "wi-tgt-btn", "Hedef: ${core.format_a1(s.whatif_target)}", estimate_btn_w("Hedef: ${core.format_a1(s.whatif_target)}", 11.0, 8.0), btn_st, .RetargetWhatIf)
                 tool_btn_w(mut v, "wi-x", "×", 28.0, btn_st, .ToggleWhatIf)
             }

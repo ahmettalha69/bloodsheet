@@ -91,6 +91,7 @@ pub enum Msg {
     GridPointerUp,
     ResizeColDrag { col: u32, dx: f32, phase: u8 },
     ResizeRowDrag { row: u32, dy: f32, phase: u8 },
+    DragFloatingPanel { is_chart: bool, card_w: f32, dx: f32, dy: f32, phase: u8 },
     StartTypingInCell { text: str },
     SelectRow { row: u32 },
     SelectCol { col: u32 },
@@ -389,6 +390,8 @@ pub struct AppModel {
     pub ie_lp_preset: u8 = 0u8
     pub ie_lp: core.LpSolution = core.LpSolution {}
     pub math_open: bool = false
+    pub panel_x: f32 = -1.0
+    pub panel_y: f32 = -1.0
     pub math_tab: MathTab = .Matrix
     pub math_matrix: core.MatrixReport = core.MatrixReport {}
     pub math_calc_field: ui.TextField = ui.TextField {}
@@ -496,6 +499,19 @@ pub fn chart_card_origin(s: AppModel) -> (f32, f32) {
     let cx = if raw_x < 8.0 { 8.0 } else if raw_x > max_x { max_x } else { raw_x }
     let cy = if raw_y < TOOLBAR_H + 4.0 { TOOLBAR_H + 4.0 } else if raw_y > max_y { max_y } else { raw_y }
     (cx, cy)
+}
+
+/// Computes the clamped top-left `(x, y)` of any draggable floating lab panel (Math / IE / What-If).
+pub fn floating_panel_origin(s: AppModel, card_w: f32) -> (f32, f32) {
+    let def_x = if s.viewport_w > card_w + 16.0 { s.viewport_w - card_w - 12.0 } else { 12.0 }
+    let def_y = s.grid_top_y() + 8.0
+    let raw_x = if s.panel_x >= 0.0 { s.panel_x } else { def_x }
+    let raw_y = if s.panel_y >= 0.0 { s.panel_y } else { def_y }
+    let max_x = if s.viewport_w > card_w + 8.0 { s.viewport_w - card_w - 8.0 } else { 8.0 }
+    let max_y = if s.viewport_h > FOOTER_H + 120.0 { s.viewport_h - FOOTER_H - 120.0 } else { 80.0 }
+    let px = if raw_x < 8.0 { 8.0 } else if raw_x > max_x { max_x } else { raw_x }
+    let py = if raw_y < TOOLBAR_H + 4.0 { TOOLBAR_H + 4.0 } else if raw_y > max_y { max_y } else { raw_y }
+    (px, py)
 }
 
 pub fn AppModel.has_secondary_bar(s: AppModel) -> bool {

@@ -85,6 +85,66 @@ priv fn palette(dark: bool) -> Palette {
     }
 }
 
+/// Compacts long scientific notation strings (e.g. `1.1285884059538408e-19` -> `1.1286e-19`)
+/// so right-aligned narrow cells never clip the leading significant digit on the left edge.
+priv fn compact_sci_display(s: str, cell_w: f32) -> str {
+    let max_chars = ((cell_w - 14.0) / 7.5).to_i64()
+    if s.len() <= 12u64 || max_chars <= 0i64 || s.len().to_i64() <= max_chars {
+        return s.clone()
+    }
+    let e_pos: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 101u8 || b == 69u8 {
+            e_pos = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+    let .Some(ep) = e_pos else { return s.clone() }
+    let mant_str = s[0u64..ep]
+    let exp_str = s[ep..s.len()]
+    let .Some(mv) = core.parse_f64_strict(mant_str) else { return s.clone() }
+    let neg = mv < 0.0
+    let am = std.f64.abs(mv)
+    let scaled = std.f64.round(am * 10000.0).to_u64()
+    let ip = scaled / 10000u64
+    let fp = scaled % 10000u64
+    let out = std.bytes.Bytes.new()
+    if neg { out.push_byte(45u8) }
+    out.push_u64(ip)
+    if fp > 0u64 {
+        out.push_byte(46u8)
+        let buf: [u8; 4] = [48u8; 4]
+        let f = fp
+        let p: u64 = 4u64
+        while p > 0u64 {
+            p -= 1u64
+            buf[p] = (48u64 + (f % 10u64)).to_u8()
+            f = f / 10u64
+        }
+        let end_p: u64 = 4u64
+        while end_p > 1u64 && buf[end_p - 1u64] == 48u8 {
+            end_p -= 1u64
+        }
+        let k: u64 = 0u64
+        while k < end_p {
+            out.push_byte(buf[k])
+            k += 1u64
+        }
+    }
+    out.push_str(exp_str)
+    out.to_str() ?? s.clone()
+}
+
+priv fn rgb_luma(u: u32) -> u32 {
+    let r8 = (u >> 16u32) & 0xffu32
+    let g8 = (u >> 8u32) & 0xffu32
+    let b8 = u & 0xffu32
+    r8 * 299u32 + g8 * 587u32 + b8 * 114u32
+}
+
 /// Estimates safe logical pixel width for a single-line UI label across Segoe UI / Arial / system-ui
 /// so `render.js` run-box clipping never slices off trailing wide glyphs (`Görünüm`, `%100`, `SVG`, `Doğrulama`).
 pub fn estimate_btn_w(label: str, font_px: f32, pad_x: f32) -> f32 {
@@ -2163,7 +2223,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                 } else {
                                     core.format_value_with_fmt_ex(val, cstyle.num_fmt, s.wb.date1904)
                                 }
-                                let disp = if cf.icon_kind == 1u8 {
+                                let disp_raw = if cf.icon_kind == 1u8 {
                                     "▲ ${disp_base}"
                                 } else if cf.icon_kind == 2u8 {
                                     "● ${disp_base}"
@@ -2172,24 +2232,51 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                                 } else {
                                     disp_base
                                 }
+                                let disp = if val is .Number { .. } && !s.show_formulas {
+                                    compact_sci_display(disp_raw, span_w)
+                                } else {
+                                    disp_raw
+                                }
                                 let custom_sz = cstyle.font_size > 0u8 || s.zoom_pct != 100u32
-                                let needs_auto_contrast = !s.dark_theme && (eff_bg_is_dark || raw_bg_u32 is .Some(0x064e3bu32))
+                                let actual_bg_is_dark = if is_active || in_sel {
+                                    s.dark_theme
+                                } else if eff_bg_u32 is .Some(_) {
+                                    eff_bg_is_dark
+                                } else {
+                                    s.dark_theme
+                                }
+                                let needs_auto_contrast = (!s.dark_theme && (eff_bg_is_dark || raw_bg_u32 is .Some(0x064e3bu32))) || is_active || in_sel
                                 let needs_custom_txt = cstyle.bold || cstyle.italic || custom_sz || !(cstyle.align is .Auto) || core.has_rgb(cstyle.fg_rgb) || core.has_rgb(cf.fg_rgb) || needs_auto_contrast
                                 let tst = if needs_custom_txt {
-                                    let ink = if !s.dark_theme && raw_bg_u32 is .Some(0x064e3bu32) {
-                                        ui.Color.from_rgb(0x166534u32, 1.0)
+                                    let custom_fg_u: Option<u32> = if !s.dark_theme && !(is_active || in_sel) && raw_bg_u32 is .Some(0x064e3bu32) {
+                                        .Some(0x166534u32)
                                     } else if core.has_rgb(cf.fg_rgb) {
-                                        ui.Color.from_rgb(core.unpack_rgb(cf.fg_rgb), 1.0)
+                                        .Some(core.unpack_rgb(cf.fg_rgb))
                                     } else if core.has_rgb(cstyle.fg_rgb) {
-                                        ui.Color.from_rgb(core.unpack_rgb(cstyle.fg_rgb), 1.0)
-                                    } else if eff_bg_is_dark && !s.dark_theme {
-                                        ui.Color.from_rgb(0xf8fafcu32, 1.0)
+                                        .Some(core.unpack_rgb(cstyle.fg_rgb))
                                     } else {
-                                        match val {
-                                            .Number { .. } => pal.num_text,
-                                            .Error { .. } => pal.err_text,
-                                            _ => pal.text,
+                                        .None
+                                    }
+                                    let ink = match custom_fg_u {
+                                        .Some(fu) => {
+                                            let fl = rgb_luma(fu)
+                                            if !actual_bg_is_dark && fl > 180_000u32 {
+                                                pal.text
+                                            } else if actual_bg_is_dark && fl < 60_000u32 {
+                                                pal.text
+                                            } else {
+                                                ui.Color.from_rgb(fu, 1.0)
+                                            }
                                         }
+                                        .None => if actual_bg_is_dark && !s.dark_theme {
+                                            ui.Color.from_rgb(0xf8fafcu32, 1.0)
+                                        } else {
+                                            match val {
+                                                .Number { .. } => pal.num_text,
+                                                .Error { .. } => pal.err_text,
+                                                _ => pal.text,
+                                            }
+                                        },
                                     }
                                     let face = if cstyle.bold {
                                         ui.FACE_BOLD
@@ -2398,9 +2485,18 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
             let h_avail: f32 = if h_track_w > h_thumb_w { h_track_w - h_thumb_w } else { 0.0 }
             let h_lead: f32 = h_avail * ui.clamp01(s.scroll_col.to_f32() / max_sc_c.to_f32())
             let first_c_lbl = if vis_cols_list.len() > 0u64 { core.col_to_letters(vis_cols_list[0u64]) } else { "A" }
-            let last_c_lbl = if vis_cols_list.len() > 0u64 { core.col_to_letters(vis_cols_list[vis_cols_list.len() - 1u64]) } else { "L" }
+            let grid_vis_w = vw - s.eff_row_header_w() - VSCROLL_W
+            let acc_vis_w: f32 = 0.0
+            let last_vis_col: u32 = if vis_cols_list.len() > 0u64 { vis_cols_list[0u64] } else { 0u32 }
+            for vc_item in vis_cols_list {
+                if acc_vis_w < grid_vis_w - 4.0 {
+                    last_vis_col = vc_item
+                }
+                acc_vis_w += s.wb.get_col_width(sh_idx, vc_item) * z
+            }
+            let last_c_lbl = core.col_to_letters(last_vis_col)
             v.row("hscroll", ui.Box { w: .Fill, h: .Fixed(HSCROLL_H), align: .Center, style: sb_bar_st }) { mut v =>
-                v.button_box("hs-lt", "◀", .Fixed(22.0), .Fill, sb_arrow_st, .ScrollBy { dr: 0i32, dc: -2i32 })
+                v.button_box("hs-lt", "◀", .Fixed(22.0), .Fill, sb_arrow_st, .ScrollBy { dr: 0i32, dc: -1i32 })
                 v.row("hs-track", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(2.0, 2.0), style: sb_track_st }) { mut v =>
                     v.on_drag(|ev| match ev.kind {
                         .Start | .Move => .Some(.SetScrollCol {
@@ -2414,7 +2510,7 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     v.rect("hs-thumb", ui.Box { w: .Fixed(h_thumb_w), h: .Fill, style: sb_thumb_st })
                     v.space()
                 }
-                v.button_box("hs-rt", "▶", .Fixed(22.0), .Fill, sb_arrow_st, .ScrollBy { dr: 0i32, dc: 2i32 })
+                v.button_box("hs-rt", "▶", .Fixed(22.0), .Fill, sb_arrow_st, .ScrollBy { dr: 0i32, dc: 1i32 })
                 v.text_box("hs-span", "${first_c_lbl}–${last_c_lbl}", .Fixed(72.0), .Hug, sb_lbl_st)
             }
 
@@ -2450,10 +2546,6 @@ pub fn draw(s: AppModel, mut v: ui.View<Msg>) {
                     tool_btn(mut v, "sheet-opts", "···", btn_st, .OpenSheetMenu { idx: sh_idx })
                 }
                 v.spacer("sp-nav", .Fixed(6.0), .Fixed(1.0))
-                tool_btn(mut v, "sc-up", "▲", btn_st, .ScrollBy { dr: -10i32, dc: 0i32 })
-                tool_btn(mut v, "sc-dn", "▼", btn_st, .ScrollBy { dr: 10i32, dc: 0i32 })
-                tool_btn(mut v, "sc-lt", "◀", btn_st, .ScrollBy { dr: 0i32, dc: -3i32 })
-                tool_btn(mut v, "sc-rt", "▶", btn_st, .ScrollBy { dr: 0i32, dc: 3i32 })
                 let act_note = s.wb.get_note(sh_idx, s.active)
                 let show_status_prio = s.sql_bar_open
                     || s.status_msg.starts_with("SQL:")

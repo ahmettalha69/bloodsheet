@@ -669,11 +669,18 @@ pub fn draw_chart_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
     v.col("chart-layer", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
         v.col("chart-card", ui.Box { w: .Fixed(card_w), h: .Hug, gap: 8.0, style: card_st }) { mut v =>
             let supports_trend = s.chart_kind is .Bar || s.chart_kind is .Line || s.chart_kind is .Area || s.chart_kind is .Scatter
-            // Draggable header row (drag title bar to move; click SVG / × on right)
+            // Draggable header row (drag title bar to move on both Desktop & Web; click SVG / × on right)
             v.row("ch-hdr", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
-                v.text("ch-grip", "⋮⋮", muted_st)
-                v.text("ch-title", series.title.clone(), title_st)
-                v.space()
+                v.row("ch-drag", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    v.on_drag(|ev| match ev.kind {
+                        .Start => .Some(.DragFloatingPanel { is_chart: true, card_w: CHART_CARD_W, dx: 0.0, dy: 0.0, phase: 0u8 }),
+                        .Move => .Some(.DragFloatingPanel { is_chart: true, card_w: CHART_CARD_W, dx: ev.dx, dy: ev.dy, phase: 1u8 }),
+                        .End | .Cancel => .Some(.DragFloatingPanel { is_chart: true, card_w: CHART_CARD_W, dx: ev.dx, dy: ev.dy, phase: 2u8 }),
+                    })
+                    v.text("ch-grip", "⋮⋮", muted_st)
+                    v.text("ch-title", series.title.clone(), title_st)
+                    v.space()
+                }
                 if supports_trend {
                     tool_btn_w(mut v, "ch-trend", "Eğilim", estimate_btn_w("Eğilim", 11.0, 8.0), if s.chart_trendline { active_btn_st } else { btn_st }, .ToggleChartTrendline)
                 }

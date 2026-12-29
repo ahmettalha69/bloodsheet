@@ -53,13 +53,8 @@ pub fn step_surface(
     } else if kind == ui.engine.EV_DOWN && !s.model.has_any_modal_popover() {
         let px = a.to_f32() / 16.0
         let py = b.to_f32() / 16.0
-        if hit_chart_header(s.model, px, py) {
-            let (cx, cy) = chart_card_origin(s.model)
-            s.model.drag = .DragChart { start_x: px, start_y: py, orig_x: cx, orig_y: cy }
-            s.surface.win.invalidate()
-            eff_kind = 0u32
-        } else if hit_floating_overlay(s.model, px, py) {
-            // Let ui.web handle clicks on floating overlays (Chart × / type buttons, Autocomplete, Validation dropdown)
+        if hit_floating_overlay(s.model, px, py) {
+            // Let ui.web handle clicks and title-bar drags on floating overlays (Chart, Math, IE, What-If, Autocomplete, Validation)
         } else if hit_col_border(s.model, px, py) is .Some(col) {
             // Double-click within 380 ms auto-fits column width; drag resizes interactively
             if s.model.last_col_border_col == col && now_ns >= s.model.last_col_border_ns && (now_ns - s.model.last_col_border_ns) < 380_000_000u64 {
@@ -212,8 +207,18 @@ pub fn step_surface(
         }
     } else if kind == ui.engine.EV_SCROLL {
         let shift_held = (mods & 2u32) != 0u32
-        let dy_raw: i32 = if b < -120i32 { 3i32 } else if b < 0i32 { 1i32 } else if b > 120i32 { -3i32 } else if b > 0i32 { -1i32 } else { 0i32 }
-        let dx_raw: i32 = if a < -120i32 { 2i32 } else if a < 0i32 { 1i32 } else if a > 120i32 { -2i32 } else if a > 0i32 { -1i32 } else { 0i32 }
+        let abs_b: i32 = if b < 0i32 { -b } else { b }
+        let abs_a: i32 = if a < 0i32 { -a } else { a }
+        let step_r: i32 = if abs_b == 0i32 { 0i32 } else {
+            let s0 = (abs_b + 399i32) / 400i32
+            if s0 < 1i32 { 1i32 } else if s0 > 18i32 { 18i32 } else { s0 }
+        }
+        let step_c: i32 = if abs_a == 0i32 { 0i32 } else {
+            let s0 = (abs_a + 599i32) / 600i32
+            if s0 < 1i32 { 1i32 } else if s0 > 8i32 { 8i32 } else { s0 }
+        }
+        let dy_raw: i32 = if b < 0i32 { step_r } else if b > 0i32 { -step_r } else { 0i32 }
+        let dx_raw: i32 = if a < 0i32 { step_c } else if a > 0i32 { -step_c } else { 0i32 }
         let dy_rows: i32 = if shift_held && dx_raw == 0i32 { 0i32 } else { dy_raw }
         let dx_cols: i32 = if shift_held && dx_raw == 0i32 { dy_raw } else { dx_raw }
         if dy_rows != 0i32 || dx_cols != 0i32 {

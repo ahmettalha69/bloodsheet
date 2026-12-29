@@ -300,22 +300,19 @@ pub fn hit_floating_overlay(s: AppModel, x: f32, y: f32) -> bool {
         }
     }
     if s.ie_open {
-        let ix = if s.viewport_w > IE_CARD_W + 16.0 { s.viewport_w - IE_CARD_W - 12.0 } else { 12.0 }
-        let iy = s.grid_top_y() + 8.0
+        let (ix, iy) = floating_panel_origin(s, IE_CARD_W)
         if x >= ix && x <= ix + IE_CARD_W && y >= iy && y <= iy + IE_CARD_H {
             return true
         }
     }
     if s.math_open {
-        let mx = if s.viewport_w > MATH_CARD_W + 16.0 { s.viewport_w - MATH_CARD_W - 12.0 } else { 12.0 }
-        let my = s.grid_top_y() + 8.0
+        let (mx, my) = floating_panel_origin(s, MATH_CARD_W)
         if x >= mx && x <= mx + MATH_CARD_W && y >= my && y <= my + MATH_CARD_H {
             return true
         }
     }
     if s.whatif_open {
-        let wx = if s.viewport_w > WHATIF_CARD_W + 16.0 { s.viewport_w - WHATIF_CARD_W - 12.0 } else { 12.0 }
-        let wy = s.grid_top_y() + 8.0
+        let (wx, wy) = floating_panel_origin(s, WHATIF_CARD_W)
         if x >= wx && x <= wx + WHATIF_CARD_W && y >= wy && y <= wy + WHATIF_CARD_H {
             return true
         }
@@ -646,6 +643,37 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                     s.wb.set_row_height(sh, dr, start_h + adj)
                     let final_h = s.wb.get_row_height(sh, dr).to_u32()
                     s.status_msg = "Satır ${dr + 1u32} yüksekliği: ${final_h} px"
+                }
+                s.drag = .None
+            }
+        }
+        .DragFloatingPanel { is_chart, card_w, dx, dy, phase } => {
+            if phase == 0u8 {
+                let (ox, oy) = if is_chart { chart_card_origin(s) } else { floating_panel_origin(s, card_w) }
+                s.drag = .DragChart { start_x: 0.0, start_y: 0.0, orig_x: ox, orig_y: oy }
+            } else if phase == 1u8 {
+                if s.drag is .DragChart { orig_x, orig_y, .. } {
+                    let nx = orig_x + dx
+                    let ny = orig_y + dy
+                    if is_chart {
+                        s.chart_x = nx
+                        s.chart_y = ny
+                    } else {
+                        s.panel_x = nx
+                        s.panel_y = ny
+                    }
+                }
+            } else {
+                if s.drag is .DragChart { orig_x, orig_y, .. } {
+                    let nx = orig_x + dx
+                    let ny = orig_y + dy
+                    if is_chart {
+                        s.chart_x = nx
+                        s.chart_y = ny
+                    } else {
+                        s.panel_x = nx
+                        s.panel_y = ny
+                    }
                 }
                 s.drag = .None
             }
@@ -2825,21 +2853,54 @@ priv fn whatif_refresh_matrix(mut s: AppModel) {
     s.whatif_matrix = s.wb.run_sensitivity_2d(s.whatif_sheet, s.whatif_target, s.whatif_drivers[ri], s.whatif_drivers[ci])
 }
 
+priv fn col_has_positive_number(wb: core.Workbook, sh: u64, col: u32, max_r: u32) -> bool {
+    let lim = if max_r > 25u32 { 25u32 } else { max_r }
+    let r: u32 = 1u32
+    while r < lim {
+        if wb.get_value(sh, core.CellCoord.new(r, col)) is .Number { v } {
+            if v > 0.0 { return true }
+        }
+        r += 1u32
+    }
+    false
+}
+
+priv fn col_is_text_category(wb: core.Workbook, sh: u64, col: u32, max_r: u32) -> bool {
+    let lim = if max_r > 12u32 { 12u32 } else { max_r }
+    let r: u32 = 1u32
+    while r < lim {
+        if wb.get_value(sh, core.CellCoord.new(r, col)) is .Text { s } {
+            if !s.trim().is_empty() { return true }
+        }
+        r += 1u32
+    }
+    false
+}
+
 priv fn ie_refresh(mut s: AppModel) {
     let sh = s.wb.active_sheet
-    let (_mr, mc) = s.wb.sheet_bounds(sh)
+    let (mr, mc) = s.wb.sheet_bounds(sh)
     if mc > 0u32 {
-        if s.ie_label_col >= mc { s.ie_label_col = 0u32 }
-        if s.ie_val_col >= mc {
-            // Auto-pick rightmost numeric column
-            let picked: u32 = mc - 1u32
-            let c: u32 = mc
-            while c > 0u32 {
-                c -= 1u32
-                if s.wb.get_value(sh, core.CellCoord.new(1u32, c)) is .Number { .. } {
+        if s.ie_label_col >= mc || !col_is_text_category(s.wb, sh, s.ie_label_col, mr) {
+            let c: u32 = 0u32
+            while c < mc {
+                if col_is_text_category(s.wb, sh, c, mr) {
+                    s.ie_label_col = c
+                    break
+                }
+                c += 1u32
+            }
+            if s.ie_label_col >= mc { s.ie_label_col = 0u32 }
+        }
+        if s.ie_val_col >= mc || !col_has_positive_number(s.wb, sh, s.ie_val_col, mr) {
+            let picked: u32 = if mc > 0u32 { mc - 1u32 } else { 0u32 }
+            let c: u32 = 0u32
+            while c < mc {
+                if c != s.ie_label_col && col_has_positive_number(s.wb, sh, c, mr) {
                     picked = c
                     break
                 }
+                c += 1u32
             }
             s.ie_val_col = picked
         }
@@ -2874,6 +2935,13 @@ priv fn math_run_ode_preset(mut s: AppModel, preset: u8) {
 
 priv fn math_refresh(mut s: AppModel) {
     let sh = s.wb.active_sheet
+    let sel = s.selection_range()
+    if sel.end.row > sel.start.row && sel.end.col > sel.start.col {
+        let analyzed = s.wb.analyze_matrix_selection(sh, sel)
+        if analyzed.rows >= 2u64 && analyzed.cols >= 2u64 {
+            s.math_matrix = move analyzed
+        }
+    }
     let (_mr, mc) = s.wb.sheet_bounds(sh)
     if mc > 0u32 {
         // Auto-select two numeric columns if current X/Y are out of bounds or non-numeric
