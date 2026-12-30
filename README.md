@@ -17,8 +17,9 @@
 </p>
 
 <p align="center">
-  <b><a href="https://ahmettalha69.github.io/bloodsheet/">Tarayıcıda hemen aç (Canlı PWA)</a></b> &nbsp;·&nbsp;
-  <b><a href="https://github.com/ahmettalha69/bloodsheet/releases/latest/download/bloodsheet-v0.1.0-windows-x64.exe">Windows için indir (bloodsheet.exe)</a></b> — kurulum ve harici DLL gerekmez
+  <b><a href="https://ahmettalha69.github.io/bloodsheet/">Web Sitesi</a></b> &nbsp;·&nbsp;
+  <b><a href="https://ahmettalha69.github.io/bloodsheet/app/">Tarayıcıda Hemen Aç (Canlı PWA)</a></b> &nbsp;·&nbsp;
+  <b><a href="https://github.com/ahmettalha69/bloodsheet/releases/latest/download/bloodsheet-v0.1.0-windows-x64.exe">Windows İçin İndir (bloodsheet.exe)</a></b>
 </p>
 
 <p align="center">
@@ -87,7 +88,7 @@ ORDER BY ciro DESC
 
 ### 1. Tarayıcıda hemen kullan (kurulumsuz)
 
-[Canlı PWA bağlantısını](https://ahmettalha69.github.io/bloodsheet/) açın. İlk yüklemeden sonra çevrimdışı olarak cihazınıza kurulabilir; hiçbir dosya sunucuya gönderilmez.
+[Canlı PWA uygulamasını](https://ahmettalha69.github.io/bloodsheet/app/) (veya [ürün web sitesini](https://ahmettalha69.github.io/bloodsheet/)) açın. İlk yüklemeden sonra çevrimdışı olarak cihazınıza kurulabilir; hiçbir dosya sunucuya gönderilmez.
 
 ### 2. Windows masaüstü uygulaması (`bloodsheet.exe`)
 
