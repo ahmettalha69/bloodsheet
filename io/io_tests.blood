@@ -370,12 +370,18 @@ test "asama 1 pure-blood pbkdf2 webcrypto cross compatibility and min iters guar
     assert st1.sheets == 2u32
     assert wb1.get_display(0u64, core.CellCoord.new(1u32, 1u32)) == "İstanbul"
 
-    // Pure-Blood password KDF export enforces BSHEET_MIN_ITERS
+    // Pure-Blood password KDF export enforces BSHEET_MIN_ITERS with InvalidParameter
     let low_ok: bool = try {
         let _ = export_bsheet_bytes_with_iters(wb, pwd.view_of(), salt, nonce, BSHEET_MIN_ITERS - 1u32)?
         true
-    } catch { IoCodecError.WrongPassword => false, _ => fail IoCodecError.InvalidCsv }
+    } catch { IoCodecError.InvalidParameter => false, _ => fail IoCodecError.InvalidCsv }
     assert !low_ok
+
+    // Non-BSHEET magic bytes fail cleanly with InvalidFormat
+    let bad_magic = std.bytes.of_str("NOT_A_BSHEET_CONTAINER_PAYLOAD_012345678901234567890123456789")
+    let wb_bad = core.Workbook.new()
+    let bad_res = try import_bsheet_bytes_with_key(mut wb_bad, bad_magic.view_of(), key)
+    assert bad_res == .Err(.InvalidFormat)
 }
 
 test "tur 2 xlsx persistence for protection unlocked tab color row groups validations and print csv skip hidden" {

@@ -28,6 +28,9 @@ pub enum IoCodecError {
     InvalidCsv,
     InvalidUtf8,
     WrongPassword,
+    InvalidFormat,
+    CryptoError,
+    InvalidParameter,
 }
 
 /// Detects the most likely delimiter (`,`, `;`, or `\t`) from the first non-empty lines outside quotes.

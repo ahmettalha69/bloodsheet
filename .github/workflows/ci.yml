@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Blood check, lint, tests, Wasm PWA & live E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      BLOOD_VERSION: "0.0.23"
+      BLOOD_CC: clang
+      BLOOD_WASM_LD: wasm-ld
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Clang and LLD
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.blood-toolchain"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood-toolchain"
+          BLOOD_EXE="$(find "$HOME/.blood-toolchain" -type f -name blood -perm -u+x | head -n 1)"
+          if [ -z "$BLOOD_EXE" ]; then
+            echo "blood binary not found after extraction" >&2
+            find "$HOME/.blood-toolchain" -maxdepth 4 >&2
+            exit 1
+          fi
+          BLOOD_DIR="$(dirname "$BLOOD_EXE")"
+          echo "$BLOOD_DIR" >> "$GITHUB_PATH"
+          "$BLOOD_EXE" --version
+
+      - name: Typecheck workspace
+        run: blood check
+
+      - name: Lint workspace (0 findings required)
+        run: |
+          set -euo pipefail
+          LINT_OUT="$(blood lint 2>&1)"
+          echo "$LINT_OUT"
+          if echo "$LINT_OUT" | grep -Eqi 'warning:|error:|findings?:\s*[1-9]'; then
+            echo "blood lint reported warnings or findings" >&2
+            exit 1
+          fi
+
+      - name: Run core VM tests
+        run: blood test --engine vm core
+
+      - name: Run io VM tests
+        run: blood test --engine vm io
+
+      - name: Run web headless UI tests (native)
+        run: blood test web
+
+      - name: Check host JavaScript syntax
+        run: |
+          node --check host/app_host.js
+          node --check host/sw.js
+          node --check scripts/package-web.mjs
+          node --check scripts/verify-wasm.mjs
+          node --check scripts/e2e-browser.mjs
+
+      - name: Build Wasm PWA and stamp Service Worker
+        run: |
+          mkdir -p dist
+          blood build web --cdylib --target wasm32-unknown-unknown -o dist/surface.wasm
+          node scripts/package-web.mjs
+          node --check dist/sw.js
+
+      - name: Verify Wasm zero-import boundary & crypto cross-check
+        run: node scripts/verify-wasm.mjs
+
+      - name: Run live headless Chrome E2E & zero-network check
+        run: node scripts/e2e-browser.mjs

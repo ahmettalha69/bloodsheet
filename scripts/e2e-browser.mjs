@@ -169,24 +169,39 @@ function locateBrowser() {
   if (process.env.BROWSER_BIN) {
     candidates.push(process.env.BROWSER_BIN)
   }
-  const pf = process.env.ProgramFiles || 'C:\\Program Files'
-  const pfx86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
-  const localApp = process.env.LOCALAPPDATA || ''
-
-  candidates.push(
-    path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    path.join(pfx86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    ...(localApp ? [path.join(localApp, 'Microsoft', 'Edge', 'Application', 'msedge.exe')] : []),
-    path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    path.join(pfx86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    ...(localApp ? [path.join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe')] : []),
-  )
+  if (process.platform === 'win32') {
+    const pf = process.env.ProgramFiles || 'C:\\Program Files'
+    const pfx86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
+    const localApp = process.env.LOCALAPPDATA || ''
+    candidates.push(
+      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(pfx86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      ...(localApp ? [path.join(localApp, 'Microsoft', 'Edge', 'Application', 'msedge.exe')] : []),
+      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(pfx86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      ...(localApp ? [path.join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe')] : []),
+    )
+  } else if (process.platform === 'darwin') {
+    candidates.push(
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    )
+  } else {
+    candidates.push(
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/usr/bin/microsoft-edge',
+    )
+  }
 
   for (const bin of candidates) {
     if (bin && fs.existsSync(bin)) return bin
   }
   throw new Error(
-    `Neither Microsoft Edge (msedge.exe) nor Google Chrome (chrome.exe) was found.\nChecked:\n  ${candidates.join('\n  ')}`,
+    `No Chromium-based browser (Chrome, Edge, or Chromium) was found. Set BROWSER_BIN or install Chrome.\nChecked:\n  ${candidates.join('\n  ')}`,
   )
 }
 
@@ -508,10 +523,16 @@ async function terminateBrowserProcess(child) {
     new Promise(resolve => child.once('exit', () => resolve(true))),
     sleep(1200).then(() => false),
   ])
-  if (!exited && child.pid && process.platform === 'win32') {
-    try {
-      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-    } catch {}
+  if (!exited && child.pid) {
+    if (process.platform === 'win32') {
+      try {
+        spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+      } catch {}
+    } else {
+      try {
+        child.kill('SIGKILL')
+      } catch {}
+    }
     await Promise.race([
       new Promise(resolve => child.once('exit', () => resolve(true))),
       sleep(800),
@@ -563,6 +584,7 @@ async function main() {
       [
         '--headless=new',
         '--disable-gpu',
+        ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
         '--remote-debugging-port=0',
         `--user-data-dir=${profileDir}`,
         '--no-first-run',

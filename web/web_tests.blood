@@ -44,3 +44,96 @@ test "model csv import export tsv paste and undo flow" {
     assert pasted == 3u32
     assert model.wb.get_display(0u64, core.CellCoord.new(3u32, 2u32)) == "600"
 }
+
+priv fn dispatch(mut model: AppModel, move msg: Msg) {
+    let _ = on(mut model, move msg, ui.Cmds.new<Msg>())
+}
+
+test "formula commit undo redo and dynamic array spill recovery" {
+    let model = AppModel.new()
+    let h1 = core.CellCoord.new(0u32, 7u32)
+    let h2 = core.CellCoord.new(1u32, 7u32)
+    let h3 = core.CellCoord.new(2u32, 7u32)
+
+    dispatch(mut model, .SelectCell { row: 0u32, col: 7u32 })
+    model.formula_field.value = "=SEQUENCE(3,1,10,5)"
+    model.formula_dirty = true
+    dispatch(mut model, .CommitFormula)
+    assert model.wb.get_display(0u64, h1) == "10"
+    assert model.wb.get_display(0u64, h2) == "15"
+    assert model.wb.get_display(0u64, h3) == "20"
+
+    // Blocking H2 causes #SPILL!, and Undo cleanly restores the spilled sequence
+    dispatch(mut model, .SelectCell { row: 1u32, col: 7u32 })
+    model.formula_field.value = "ENGEL"
+    model.formula_dirty = true
+    dispatch(mut model, .CommitFormula)
+    assert model.wb.get_display(0u64, h1) == "#SPILL!"
+
+    dispatch(mut model, .Undo)
+    assert model.wb.get_display(0u64, h1) == "10"
+    assert model.wb.get_display(0u64, h2) == "15"
+    assert model.wb.get_display(0u64, h3) == "20"
+
+    dispatch(mut model, .Redo)
+    assert model.wb.get_display(0u64, h1) == "#SPILL!"
+}
+
+test "turkish find step sheet switch and panel headless render" {
+    let model = AppModel.new()
+    dispatch(mut model, .OpenFind)
+    assert model.find_open
+    model.find_field.value = "istanbul"
+    dispatch(mut model, .FindStep { dir: 1i32 })
+    assert model.active == core.CellCoord.new(1u32, 1u32)
+    assert model.wb.get_display(0u64, model.active) == "İstanbul"
+    dispatch(mut model, .CloseFind)
+    assert !model.find_open
+
+    // Adding and switching sheets syncs active sheet and formula bar
+    let initial_sheets = model.wb.sheets.len()
+    dispatch(mut model, .AddSheet)
+    assert model.wb.sheets.len() == initial_sheets + 1u64
+    assert model.wb.active_sheet == initial_sheets
+    dispatch(mut model, .SelectSheet { idx: 0u64 })
+    assert model.wb.active_sheet == 0u64
+
+    // Toggle theme, chart, and column profile overlays and render a headless frame cleanly
+    let surf = ui.web.Surface.open<Msg>(1280.0, 800.0, true)
+    dispatch(mut model, .ToggleTheme)
+    dispatch(mut model, .ToggleProfile)
+    dispatch(mut model, .ToggleChart)
+    let h = surf.step_with(mut model, 5_000_000u64, 0u32, 0u32, 0i32, 0i32, draw, on)
+    assert h.quads > 80u32
+    assert h.runs > 30u32
+}
+
+test "zero-data schema export excludes raw cell values and bsheet error codes distinguish format vs key" {
+    let model = AppModel.new()
+    let schema_len = model.prepare_export_schema(true)
+    assert schema_len > 40u32
+    let schema_txt = std.bytes.to_str(model.schema_cache.view_of())?
+    assert schema_txt.contains("Satışlar")
+    assert schema_txt.contains("Şehir")
+    assert !schema_txt.contains("Mekanik Klavye")
+    assert !schema_txt.contains("İstanbul")
+
+    // Invalid magic bytes map to 0xffff_ffff (invalid format), whereas wrong key maps to 0xffff_fffe
+    let key1: [u8; 32] = [7u8; 32]
+    let key2: [u8; 32] = [9u8; 32]
+    let sn: [u8; 28] = [
+        1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8,
+        21u8, 22u8, 23u8, 24u8, 25u8, 26u8, 27u8, 28u8, 29u8, 30u8, 31u8, 32u8,
+    ]
+    let sealed_len = model.prepare_export_bsheet_with_key(key1, sn, io.BSHEET_DEFAULT_ITERS)
+    assert sealed_len > 64u32
+    let sealed_copy = std.bytes.Bytes.with_capacity(model.bsheet_cache.len())
+    sealed_copy.push_bytes(model.bsheet_cache.view_of())
+
+    let garbage = std.bytes.of_str("NOT_A_VALID_BSHEET_FILE_AT_ALL_012345678901234567890123456789")
+    let rc_bad_fmt = model.import_bsheet_with_key_host(garbage.view_of(), key1)
+    assert rc_bad_fmt == 0xffff_ffffu32
+
+    let rc_wrong_key = model.import_bsheet_with_key_host(sealed_copy.view_of(), key2)
+    assert rc_wrong_key == 0xffff_fffeu32
+}

@@ -35,7 +35,7 @@ pub fn export_bsheet_bytes_with_key(
     iters: u32,
 ) -> std.bytes.Bytes fails { IoCodecError } {
     if salt.len() != 16u64 || nonce.len() != 12u64 || iters < BSHEET_MIN_ITERS || iters > BSHEET_MAX_ITERS {
-        fail .WrongPassword
+        fail .InvalidParameter
     }
     let plain_xlsx = export_xlsx_bytes(wb)?
 
@@ -57,7 +57,7 @@ pub fn export_bsheet_bytes_with_key(
     let sealed = std.bytes.Bytes.with_capacity(plain_xlsx.len() + 16u64)
     match try std.crypto.chacha20_poly1305_seal(key, nonce_arr, hdr.view_of(), plain_xlsx.view_of(), mut sealed) {
         .Ok(_) => (),
-        .Err(_) => fail .InvalidCsv,
+        .Err(_) => fail .CryptoError,
     }
 
     let out = std.bytes.Bytes.with_capacity(BSHEET_HEADER_LEN + sealed.len())
@@ -74,7 +74,7 @@ pub fn import_bsheet_bytes_with_key(
     key: [u8; 32],
 ) -> XlsxImportStats fails { IoCodecError } {
     if !is_bsheet_magic(data) {
-        fail .InvalidCsv
+        fail .InvalidFormat
     }
     let iters = (data[8u64].to_u32() << 24u32)
         | (data[9u64].to_u32() << 16u32)
@@ -109,14 +109,14 @@ pub fn export_bsheet_bytes_with_iters(
     iters: u32,
 ) -> std.bytes.Bytes fails { IoCodecError } {
     if password.len() == 0u64 || salt.len() != 16u64 || nonce.len() != 12u64 || iters < BSHEET_MIN_ITERS || iters > BSHEET_MAX_ITERS {
-        fail .WrongPassword
+        fail .InvalidParameter
     }
 
     let key: [u8; 32] = [0u8; 32]
     defer std.mem.volatile_zero(mut key)
     match try std.crypto.pbkdf2_hmac_sha256_into(password, salt, iters, mut key) {
         .Ok(_) => (),
-        .Err(_) => fail .WrongPassword,
+        .Err(_) => fail .CryptoError,
     }
 
     export_bsheet_bytes_with_key(wb, key, salt, nonce, iters)?
@@ -140,7 +140,7 @@ pub fn import_bsheet_bytes(
     password: [u8],
 ) -> XlsxImportStats fails { IoCodecError } {
     if !is_bsheet_magic(data) {
-        fail .InvalidCsv
+        fail .InvalidFormat
     }
     if password.len() == 0u64 {
         fail .WrongPassword

@@ -267,7 +267,12 @@ priv fn JsonCursor.looks_like_envelope(mut c: JsonCursor) -> bool {
     let key = try {
         c.parse_string()?
     } catch {
-        IoCodecError.InvalidCsv | IoCodecError.InvalidUtf8 | IoCodecError.WrongPassword => {
+        IoCodecError.InvalidCsv
+        | IoCodecError.InvalidUtf8
+        | IoCodecError.WrongPassword
+        | IoCodecError.InvalidFormat
+        | IoCodecError.CryptoError
+        | IoCodecError.InvalidParameter => {
             c.pos = save
             return false
         }
