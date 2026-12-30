@@ -352,6 +352,12 @@ async function openWindow(bytes, width, height, reduced) {
     exportXlsx() {
       return copyOut('sheet_export_xlsx_len', 'sheet_export_xlsx_copy')
     },
+    exportXlsxSilent() {
+      const lenFn = typeof e.sheet_export_xlsx_autosave_len === 'function'
+        ? 'sheet_export_xlsx_autosave_len'
+        : 'sheet_export_xlsx_len'
+      return copyOut(lenFn, 'sheet_export_xlsx_copy')
+    },
     importOds(bytes) {
       const fn = e.sheet_import_ods
       if (typeof fn !== 'function') return null
@@ -1616,6 +1622,17 @@ export async function start(opts = {}) {
     }
   }
 
+  function saveSchemaJson() {
+    if (tornDown || ui.dead) return
+    try {
+      const schemaText = ui.exportSchemaJson(true)
+      if (!schemaText) return
+      saveBinary(encoder.encode(schemaText), '-sema.json', 'application/json;charset=utf-8')
+    } catch (err) {
+      handleOpError(err)
+    }
+  }
+
   function saveChartSvg() {
     if (tornDown || ui.dead) return
     try {
@@ -2054,7 +2071,7 @@ export async function start(opts = {}) {
     if (!clean || tornDown || ui.dead) return false
     let bytes
     try {
-      bytes = ui.exportXlsx()
+      bytes = ui.exportXlsxSilent()
     } catch {
       return false
     }
@@ -2353,7 +2370,7 @@ export async function start(opts = {}) {
     let bytes, rev
     try {
       rev = ui.editRev()
-      bytes = ui.exportXlsx()
+      bytes = ui.exportXlsxSilent()
     } catch {
       autosaveFailed()
       return
@@ -2395,7 +2412,7 @@ export async function start(opts = {}) {
     clearAutosaveRetry()
     let bytes
     try {
-      bytes = ui.exportXlsx()
+      bytes = ui.exportXlsxSilent()
     } catch {
       autosaveFailed()
       return
@@ -2436,6 +2453,7 @@ export async function start(opts = {}) {
         else if (action === 13) saveChartSvg()
         else if (action === 14) printActiveSheet()
         else if (action === 15) saveCsv(true)
+        else if (action === 16) saveSchemaJson()
       }
     } finally {
       draining = false
@@ -2539,6 +2557,9 @@ export async function start(opts = {}) {
 
     let code = KEY_CODES[keyName]
     if (code === undefined && e.code === 'Space') code = 32
+    if (code === undefined && primary && !e.altKey && (e.code === 'Backquote' || keyName === '`' || keyName === '~')) {
+      code = 96
+    }
     if (code !== undefined) {
       e.preventDefault()
       clearPointerFocus()

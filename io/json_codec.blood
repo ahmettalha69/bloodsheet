@@ -428,7 +428,7 @@ pub fn import_json_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats f
         for pair in records[ri] {
             if col_map.get_cloned(pair.0) is .Some(ci) {
                 if !pair.1.is_empty() {
-                    items.push((core.CellCoord.new(row_idx, ci), pair.1.clone()))
+                    items.push((core.CellCoord.new(row_idx, ci), escape_text_if_formula(pair.1)))
                 }
             }
         }

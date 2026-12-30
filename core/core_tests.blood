@@ -634,7 +634,7 @@ test "excel ux table themes presets paste special ctrl jump fill down and flash 
     // 1. Format as Table + Undo
     wb.format_as_table(0u64, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(5u32, 5u32) }, 1u8)
     assert wb.get_cell_style(0u64, CellCoord.new(0u32, 0u32)).bg_rgb == pack_rgb(0x1d4ed8u32)
-    assert wb.get_cell_style(0u64, CellCoord.new(2u32, 0u32)).bg_rgb == pack_rgb(0x132038u32)
+    assert wb.get_cell_style(0u64, CellCoord.new(2u32, 0u32)).bg_rgb == pack_rgb(0xeff6ffu32)
     assert wb.undo()
 
     // 2. Cell Style Presets
@@ -2043,4 +2043,74 @@ test "trigonometric, hyperbolic, sumsq, standard normal, t.dist.rt, and erfc tai
         assert false
     }
     if wb.get_value(0u64, CellCoord.new(13u32, 0u32)) is .Number { v } { assert std.f64.abs(v) < 1e-12 } else { assert false }
+}
+
+test "qa regressions: vstack/hstack dynamic arrays, 2-arg filter/sort/split/ceiling/floor, let arrays, rate goal seek, norm_dist precision" {
+    let wb = Workbook.new()
+    // 1. VSTACK & HSTACK with SEQUENCE and spill anchor H1# (must never recurse/trap!)
+    wb.set_cell(0u64, CellCoord.new(0u32, 7u32), "=SEQUENCE(3,1,10,2)")
+    wb.set_cell(0u64, CellCoord.new(0u32, 10u32), "=VSTACK(H1#,SEQUENCE(2,1,99,1))")
+    wb.set_cell(0u64, CellCoord.new(6u32, 7u32), "=HSTACK(SEQUENCE(2,1,1,1),SEQUENCE(2,1,10,10))")
+    assert wb.get_display(0u64, CellCoord.new(0u32, 10u32)) == "10"
+    assert wb.get_display(0u64, CellCoord.new(3u32, 10u32)) == "99"
+    assert wb.get_display(0u64, CellCoord.new(4u32, 10u32)) == "100"
+    assert wb.get_display(0u64, CellCoord.new(6u32, 7u32)) == "1"
+    assert wb.get_display(0u64, CellCoord.new(6u32, 8u32)) == "10"
+    assert wb.get_display(0u64, CellCoord.new(7u32, 8u32)) == "20"
+
+    // 2. Excel-standard 2-arg FILTER with range comparison + chained SORT(FILTER(...))
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "r1")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "10")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "r2")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "35")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "r3")
+    wb.set_cell(0u64, CellCoord.new(2u32, 1u32), "20")
+    wb.set_cell(0u64, CellCoord.new(3u32, 0u32), "r4")
+    wb.set_cell(0u64, CellCoord.new(3u32, 1u32), "55")
+    wb.set_cell(0u64, CellCoord.new(0u32, 3u32), "=FILTER(B1:B4,B1:B4>25)")
+    assert wb.get_display(0u64, CellCoord.new(0u32, 3u32)) == "35"
+    assert wb.get_display(0u64, CellCoord.new(1u32, 3u32)) == "55"
+    wb.set_cell(0u64, CellCoord.new(5u32, 0u32), "=SORT(FILTER(A1:B4,B1:B4>15),2,-1)")
+    assert wb.get_display(0u64, CellCoord.new(5u32, 0u32)) == "r4"
+    assert wb.get_display(0u64, CellCoord.new(5u32, 1u32)) == "55"
+    assert wb.get_display(0u64, CellCoord.new(6u32, 0u32)) == "r2"
+    assert wb.get_display(0u64, CellCoord.new(7u32, 0u32)) == "r3"
+
+    // 3. 2-arg SPLIT spills horizontally across columns
+    wb.set_cell(0u64, CellCoord.new(10u32, 0u32), "10,20,30,40")
+    wb.set_cell(0u64, CellCoord.new(10u32, 1u32), "=SPLIT(A11,\",\")")
+    assert wb.get_display(0u64, CellCoord.new(10u32, 1u32)) == "10"
+    assert wb.get_display(0u64, CellCoord.new(10u32, 2u32)) == "20"
+    assert wb.get_display(0u64, CellCoord.new(10u32, 3u32)) == "30"
+    assert wb.get_display(0u64, CellCoord.new(10u32, 4u32)) == "40"
+
+    // 4. LET with dynamic array binding + elementwise array arithmetic
+    wb.set_cell(0u64, CellCoord.new(12u32, 0u32), "=LET(a,SEQUENCE(4,1,1,1),SUM(a*a))")
+    assert wb.get_display(0u64, CellCoord.new(12u32, 0u32)) == "30"
+
+    // 5. 2-arg CEILING & FLOOR
+    wb.set_cell(0u64, CellCoord.new(13u32, 0u32), "=CEILING(1234.12,10)")
+    wb.set_cell(0u64, CellCoord.new(13u32, 1u32), "=FLOOR(1234.89,10)")
+    assert wb.get_display(0u64, CellCoord.new(13u32, 0u32)) == "1240"
+    assert wb.get_display(0u64, CellCoord.new(13u32, 1u32)) == "1230"
+
+    // 6. High-precision NORM.DIST(1.96,0,1,TRUE) (error < 1e-12 vs exact 0.9750021048517796)
+    wb.set_cell(0u64, CellCoord.new(14u32, 0u32), "=NORM.DIST(1.96,0,1,TRUE)")
+    if wb.get_value(0u64, CellCoord.new(14u32, 0u32)) is .Number { v } {
+        assert std.f64.abs(v - 0.9750021048517796) < 1e-12
+    } else {
+        assert false
+    }
+
+    // 7. 1e15 integer format without .0 & negative TRY currency sign before ₺
+    assert format_number(1_000_000_000_000_000.0) == "1000000000000000"
+    assert format_value_with_fmt(.Number { v: -10000000.0 }, .CurrencyTry { decimals: 2u8 }) == "-₺10.000.000,00"
+
+    // 8. Cross-sheet Goal Seek for small rate (|x0| <= 1.0) with Gordon-Growth-like pole at r = 0.025
+    let sh_in = wb.add_sheet("RateIn")
+    wb.set_cell(sh_in, CellCoord.new(0u32, 0u32), "0.12")
+    wb.set_cell(0u64, CellCoord.new(15u32, 0u32), "=-1000 + 200/(RateIn!A1 - 0.025)")
+    let gs = wb.goal_seek_sheets(0u64, CellCoord.new(15u32, 0u32), 0.0, sh_in, CellCoord.new(0u32, 0u32))
+    assert gs.converged
+    assert std.f64.abs(gs.found_input - 0.225) < 1e-5
 }

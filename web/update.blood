@@ -960,6 +960,9 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .JumpHome => {
             move_active(mut s, s.active.row, 0u32, false)
         }
+        .JumpTopLeft => {
+            move_active(mut s, 0u32, 0u32, false)
+        }
         .JumpEnd => {
             let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
             let target_col = if mc > 0u32 { mc - 1u32 } else { 0u32 }
@@ -2063,6 +2066,12 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             commit_formula_if_dirty(mut s)
             s.pending_action = ACTION_SAVE_JSON
         }
+        .RequestSaveSchema => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_SCHEMA
+        }
         .RequestSaveBsheet => {
             s.context_menu = .None
             s.export_menu_open = false
@@ -2657,7 +2666,9 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             }
         }
         .CalcExprChange { change } => {
+            let is_edit = !(change.operation is .Select)
             let _ = s.math_calc_field.apply_change(change)
+            if is_edit { s.math_calc_preset = 255u8 }
         }
         .CalcAChange { change } => {
             let _ = s.math_calc_a_field.apply_change(change)
@@ -2802,7 +2813,9 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.status_msg = "ODE (RK4) çözüldü: ${s.math_ode.title}"
         }
         .OdeExprChange { change } => {
+            let is_edit = !(change.operation is .Select)
             let _ = s.math_ode_expr_field.apply_change(change)
+            if is_edit { s.math_ode_preset = 255u8 }
         }
         .OdeY0Change { change } => {
             let _ = s.math_ode_y0_field.apply_change(change)
@@ -3294,6 +3307,21 @@ pub fn AppModel.prepare_export_xlsx(mut s: AppModel) -> u32 {
         .Err(_) => {
             s.xlsx_cache.clear()
             s.status_msg = "XLSX dışa aktarma hatası"
+            0u32
+        }
+    }
+}
+
+pub fn AppModel.prepare_export_xlsx_silent(mut s: AppModel) -> u32 {
+    let res = try io.export_xlsx_bytes(s.wb)
+    match res {
+        .Ok(bytes) => {
+            let n = bytes.len().to_u32()
+            s.xlsx_cache = move bytes
+            n
+        }
+        .Err(_) => {
+            s.xlsx_cache.clear()
             0u32
         }
     }

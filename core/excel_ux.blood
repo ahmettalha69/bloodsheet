@@ -135,22 +135,22 @@ pub fn Workbook.format_as_table(mut wb: Workbook, sheet_idx: u64, range: CellRan
     let norm = range.normalized()
     let (hdr_bg, hdr_fg, stripe_bg, brd_mask): (u32, u32, u32, u8) = if theme_id == 0u8 {
         // Bordo (BloodSheet)
-        (pack_rgb(0x9f1239u32), pack_rgb(0xffffffu32), pack_rgb(0x28131cu32), BORDER_BOTTOM)
+        (pack_rgb(0x9f1239u32), pack_rgb(0xffffffu32), pack_rgb(0xfff1f2u32), BORDER_BOTTOM)
     } else if theme_id == 1u8 {
         // Safir (Kurumsal Mavi)
-        (pack_rgb(0x1d4ed8u32), pack_rgb(0xffffffu32), pack_rgb(0x132038u32), BORDER_BOTTOM)
+        (pack_rgb(0x1d4ed8u32), pack_rgb(0xffffffu32), pack_rgb(0xeff6ffu32), BORDER_BOTTOM)
     } else if theme_id == 2u8 {
         // Zümrüt (Finans Yeşili)
-        (pack_rgb(0x047857u32), pack_rgb(0xffffffu32), pack_rgb(0x0d261fu32), BORDER_BOTTOM)
+        (pack_rgb(0x047857u32), pack_rgb(0xffffffu32), pack_rgb(0xecfdf5u32), BORDER_BOTTOM)
     } else if theme_id == 3u8 {
         // Amber (Sıcak)
-        (pack_rgb(0xb45309u32), pack_rgb(0xffffffu32), pack_rgb(0x2b1d0eu32), BORDER_BOTTOM)
+        (pack_rgb(0xb45309u32), pack_rgb(0xffffffu32), pack_rgb(0xfffbebu32), BORDER_BOTTOM)
     } else if theme_id == 4u8 {
-        // Grafit (Koyu Modern)
-        (pack_rgb(0x334155u32), pack_rgb(0xf8fafcu32), pack_rgb(0x1b2330u32), BORDER_ALL)
+        // Grafit (Modern)
+        (pack_rgb(0x334155u32), pack_rgb(0xf8fafcu32), pack_rgb(0xf1f5f9u32), BORDER_ALL)
     } else {
         // Minimal (Sade Çizgili)
-        (pack_rgb(0x1e293bu32), pack_rgb(0xe2e8f0u32), COLOR_UNSET, BORDER_BOTTOM)
+        (pack_rgb(0x1e293bu32), pack_rgb(0xf8fafcu32), COLOR_UNSET, BORDER_BOTTOM)
     }
 
     let edits: Vec<StyleEdit> = []

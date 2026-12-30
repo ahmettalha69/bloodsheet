@@ -12,11 +12,23 @@ pub enum MathTab {
 }
 
 priv fn fmt_math4(v: f64) -> str {
+    let a = std.f64.abs(v)
+    if !std.f64.is_finite(v) { return "#NUM!" }
+    if a == 0.0 || a < 1e-15 { return "0" }
+    if a < 1e-4 || a >= 1e9 {
+        return core.format_value_with_fmt(.Number { v }, .Scientific { decimals: 2u8 })
+    }
     let r = std.f64.round(v * 10000.0) / 10000.0
     core.format_number(if std.f64.abs(r) < 1e-12 { 0.0 } else { r })
 }
 
 priv fn fmt_math2(v: f64) -> str {
+    let a = std.f64.abs(v)
+    if !std.f64.is_finite(v) { return "#NUM!" }
+    if a == 0.0 || a < 1e-15 { return "0" }
+    if a < 1e-3 || a >= 1e9 {
+        return core.format_value_with_fmt(.Number { v }, .Scientific { decimals: 2u8 })
+    }
     let r = std.f64.round(v * 100.0) / 100.0
     core.format_number(if std.f64.abs(r) < 1e-12 { 0.0 } else { r })
 }
@@ -604,7 +616,7 @@ pub fn draw_math_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                                 v.text_box("v", fit_s, .Fill, .Hug, ok_st)
                             }
                             v.row("r2", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                                v.text("l", "RMSE · DW · Gözlem:", sub_st)
+                                v.text("l", "RSE · DW · Gözlem:", sub_st)
                                 let lin_r = if rep.kind is .Linear { " · r=${fmt_math2(rep.pearson_r)}" } else { "" }
                                 v.text_box("v", "${fmt_math2(rep.rmse)} · DW=${fmt_math2(rep.durbin_watson)} · N=${rep.n}${lin_r}", .Fill, .Hug, mono_st)
                             }

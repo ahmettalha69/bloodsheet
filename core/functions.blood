@@ -2618,8 +2618,8 @@ pub fn eval_call_ext(
         || fn_name == "VSTACK" || fn_name == "HSTACK" || fn_name == "TOCOL" || fn_name == "TOROW"
         || fn_name == "TAKE" || fn_name == "DROP" || fn_name == "CHOOSECOLS" || fn_name == "CHOOSEROWS"
     {
-        // Dynamic array formulas are materialized across cells by `recalc_all_spills`
-        match try eval_dynamic_array(wb, sheet_idx, eval_coord, ast) {
+        // Evaluate this specific dynamic array call node (never re-evaluating `ast.root`, which would recurse infinitely)
+        match try eval_dynamic_array_call(wb, sheet_idx, eval_coord, ast, fn_name, args, depth + 1u32) {
             .Ok(m) => {
                 if m.len() > 0u64 && m[0u64].len() > 0u64 {
                     return m[0u64][0u64].clone_val()

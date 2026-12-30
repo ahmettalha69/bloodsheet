@@ -109,6 +109,49 @@ priv fn paint_mc_hist(mut c: ui.canvas.Ctx, bins: [u32; 8], dark: bool) {
     }
 }
 
+priv fn short_driver_lbl(raw: str) -> str {
+    let s = raw.clone()
+    let bang_r = try s.find("!")
+    if bang_r is .Ok(bi) {
+        s = s[bi + 1u64..s.len()].clone()
+    }
+    let dot_r = try s.find(" · ")
+    if dot_r is .Ok(di) {
+        s = s[0u64..di].clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let cnt: u32 = 0u32
+    let truncated = for ch in s.chars() {
+        if cnt >= 18u32 {
+            break true
+        }
+        if ch < 128u32 {
+            out.push_byte(ch.to_u8())
+        } else if ch < 0x800u32 {
+            out.push_byte((0xc0u32 | (ch >> 6u32)).to_u8())
+            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+        } else if ch < 0x10000u32 {
+            out.push_byte((0xe0u32 | (ch >> 12u32)).to_u8())
+            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+        } else {
+            out.push_byte((0xf0u32 | (ch >> 18u32)).to_u8())
+            out.push_byte((0x80u32 | ((ch >> 12u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
+            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+        }
+        cnt += 1u32
+    } else {
+        false
+    }
+    if truncated {
+        out.push_str("…")
+        out.to_str() ?? s
+    } else {
+        s
+    }
+}
+
 pub fn draw_whatif_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
     let (left_x, top_y) = floating_panel_origin(s, WHATIF_CARD_W)
 
@@ -232,7 +275,13 @@ pub fn draw_whatif_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                             let idx = di
                             let new_v = drv.base_val * (1.0 + drv.delta_pct.to_f64() / 100.0)
                             let d_tag = if drv.delta_pct > 0i32 { "+%${drv.delta_pct}" } else if drv.delta_pct < 0i32 { "%${drv.delta_pct}" } else { "%0" }
-                            let val_info = "${core.format_value_with_fmt(.Number { v: new_v }, .Number { decimals: 1u8, thousands: true })} (${d_tag})"
+                            let fmt_drv_v = if std.f64.abs(new_v) > 1e-9 && std.f64.abs(new_v) < 10.0 {
+                                let r3 = std.f64.round(new_v * 1000.0) / 1000.0
+                                core.format_number(r3).replace(".", ",")
+                            } else {
+                                core.format_value_with_fmt(.Number { v: new_v }, .Number { decimals: 1u8, thousands: true })
+                            }
+                            let val_info = "${fmt_drv_v} (${d_tag})"
                             let fill_ratio = (drv.delta_pct + 50i32).to_f32() / 100.0
                             let track_w: f32 = 248.0
                             let fill_w = track_w * (if fill_ratio < 0.02 { 0.02 } else if fill_ratio > 1.0 { 1.0 } else { fill_ratio })
@@ -387,40 +436,51 @@ pub fn draw_whatif_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                     }
                     .Matrix2D => {
                         let mat = s.whatif_matrix
+                        let r_short = short_driver_lbl(mat.row_label)
+                        let c_short = short_driver_lbl(mat.col_label)
                         v.row("m2-pick", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
-                            v.button_box("m2-r", "Satır: ${mat.row_label}", .Fill, .Hug, btn_st, .CycleMatrixRowDriver)
-                            v.button_box("m2-c", "Sütun: ${mat.col_label}", .Fill, .Hug, btn_st, .CycleMatrixColDriver)
+                            v.button_box("m2-r", "Satır: ${r_short}", .Fill, .Hug, btn_st, .CycleMatrixRowDriver)
+                            v.button_box("m2-c", "Sütun: ${c_short}", .Fill, .Hug, btn_st, .CycleMatrixColDriver)
                         }
                         if mat.valid {
-                            let hdr_c_st = v.style(ui.Style { bg: .Some(pal.header_bg), color: .Some(pal.muted), font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), text_align: .Some(.Center), pad: ui.Insets.xy(2.0, 4.0), radius: 3.0 })
+                            let hdr_bg_st = v.style(ui.Style { bg: .Some(pal.header_bg), border_w: 0.5, border: .Some(pal.border), radius: 3.0 })
+                            let hdr_txt_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), text_align: .Some(.Center) })
+                            let cell_txt_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(10.5, ui.FACE_TABULAR_MONO), text_align: .Some(.Center) })
+                            let cell_bold_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(10.5, ui.FACE_BOLD), text_align: .Some(.Center) })
                             // Column header row (-20%, -10%, 0%, +10%, +20%)
                             v.row("m2-hd", ui.Box { w: .Fill, h: .Fixed(24.0), gap: 3.0, align: .Center }) { mut v =>
-                                v.text_box("c0", "Sat\\Süt", .Fixed(62.0), .Fill, hdr_c_st)
+                                v.row("c0", ui.Box { w: .Fixed(58.0), h: .Fill, align: .Center, justify: .Center, style: hdr_bg_st }) { mut v =>
+                                    v.text_box("t", "Sat\\Süt", .Fill, .Hug, hdr_txt_st)
+                                }
                                 let ci: u64 = 0u64
                                 while ci < 5u64 {
                                     let p = mat.pcts[ci]
                                     let pl = if p > 0i32 { "+%${p}" } else { "%${p}" }
-                                    v.text_box("ch-${ci}", pl, .Fill, .Fill, hdr_c_st)
+                                    v.row("ch-${ci}", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: hdr_bg_st }) { mut v =>
+                                        v.text_box("t", pl, .Fill, .Hug, hdr_txt_st)
+                                    }
                                     ci += 1u64
                                 }
                             }
-                            // 5x5 Heatmap cells
+                            // 5x5 Heatmap cells (colored container rows so backgrounds & borders render crisply)
                             let span_m = if mat.max_out > mat.min_out { mat.max_out - mat.min_out } else { 1.0 }
                             let ri: u64 = 0u64
                             while ri < 5u64 {
                                 let rp = mat.pcts[ri]
                                 let rl = if rp > 0i32 { "+%${rp}" } else { "%${rp}" }
                                 v.row("m2-r-${ri}", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 3.0, align: .Center }) { mut v =>
-                                    v.text_box("rh", rl, .Fixed(62.0), .Fill, hdr_c_st)
+                                    v.row("rh", ui.Box { w: .Fixed(58.0), h: .Fill, align: .Center, justify: .Center, style: hdr_bg_st }) { mut v =>
+                                        v.text_box("t", rl, .Fill, .Hug, hdr_txt_st)
+                                    }
                                     let ci: u64 = 0u64
                                     while ci < 5u64 {
                                         let ov = mat.cells[ri * 5u64 + ci]
                                         let is_base_c = ri == 2u64 && ci == 2u64
                                         let diff_b = ov - mat.base_output
                                         let norm = std.f64.abs(diff_b) / (span_m * 0.5)
-                                        let alpha = if norm > 1.0 { 0.42 } else { 0.12 + norm.to_f32() * 0.30 }
+                                        let alpha = if norm > 1.0 { 0.42 } else { 0.14 + norm.to_f32() * 0.28 }
                                         let bg_c = if is_base_c {
-                                            ui.Color.from_rgb(0x3b82f6u32, 0.28)
+                                            ui.Color.from_rgb(0x3b82f6u32, 0.24)
                                         } else if diff_b > 0.01 {
                                             ui.Color.from_rgb(0x10b981u32, alpha)
                                         } else if diff_b < -0.01 {
@@ -428,18 +488,17 @@ pub fn draw_whatif_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                                         } else {
                                             pal.bg
                                         }
-                                        let cell_st = v.style(ui.Style {
+                                        let cell_box_st = v.style(ui.Style {
                                             bg: .Some(bg_c),
                                             border_w: if is_base_c { 1.5 } else { 0.5 },
                                             border: .Some(if is_base_c { ui.Color.from_rgb(0x3b82f6u32, 0.95) } else { pal.border }),
-                                            color: .Some(pal.text),
-                                            font: ui.Font.sized(10.5, if is_base_c { ui.FACE_BOLD } else { ui.FACE_TABULAR_MONO }),
-                                            text_align: .Some(.Center),
-                                            pad: ui.Insets.xy(2.0, 4.0),
                                             radius: 3.0,
+                                            clip_children: true,
                                         })
                                         let disp_c = core.format_value_with_fmt(.Number { v: ov }, .Number { decimals: 0u8, thousands: true })
-                                        v.text_box("mc-${ci}", disp_c, .Fill, .Fill, cell_st)
+                                        v.row("mc-${ci}", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: cell_box_st }) { mut v =>
+                                            v.text_box("t", disp_c, .Fill, .Hug, if is_base_c { cell_bold_st } else { cell_txt_st })
+                                        }
                                         ci += 1u64
                                     }
                                 }

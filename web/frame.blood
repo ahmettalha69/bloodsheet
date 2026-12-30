@@ -438,6 +438,13 @@ pub fn sheet_export_xlsx_len(handle: u64) -> u32 {
     s.model.prepare_export_xlsx()
 }
 
+@export("sheet_export_xlsx_autosave_len")
+pub fn sheet_export_xlsx_autosave_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.prepare_export_xlsx_silent()
+}
+
 @export("sheet_export_xlsx_copy")
 pub fn sheet_export_xlsx_copy(handle: u64, mut out: [u8]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }

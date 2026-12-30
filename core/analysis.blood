@@ -57,7 +57,7 @@ priv fn goal_seek_eval(
     target_coord: CellCoord,
     x: f64,
 ) -> Option<f64> {
-    wb.set_cell(changing_sheet, changing_coord, format_number(x))
+    wb.set_cell(changing_sheet, changing_coord, "${x}")
     match wb.get_value(target_sheet, target_coord) {
         .Number { v } => if std.f64.is_finite(v) { .Some(v) } else { .None },
         _ => .None,
@@ -86,8 +86,6 @@ pub fn Workbook.goal_seek_sheets(
         .Number { v } => v,
         _ => 1.0,
     }
-    let tol: f64 = if std.f64.abs(target_val) > 1.0 { std.f64.abs(target_val) * 1e-6 } else { 1e-5 }
-
     // Save undo stack length so intermediate probe writes don't pollute undo history
     let undo_len_before = wb.undo_stack.len()
 
@@ -97,16 +95,26 @@ pub fn Workbook.goal_seek_sheets(
         trim_undo_to(mut wb, undo_len_before)
         return GoalSeekResult {}
     }
+    let scale_ref = if std.f64.abs(target_val) > std.f64.abs(f0) { std.f64.abs(target_val) } else { std.f64.abs(f0) }
+    let tol: f64 = if scale_ref > 100.0 { scale_ref * 1e-7 } else { 1e-5 }
     if std.f64.abs(f0 - target_val) <= tol {
         trim_undo_to(mut wb, undo_len_before)
         return GoalSeekResult { converged: true, iterations: 0u32, found_input: x0, achieved_output: f0 }
     }
 
-    let step = if std.f64.abs(x0) > 1.0 { x0 * 0.05 } else { 1.0 }
+    let base_step = if std.f64.abs(x0) > 1e-6 { x0 * 0.05 } else { 0.01 }
     let x_prev = x0
     let y_prev = f0 - target_val
-    let x_cur = x0 + step
+    let x_cur = x0 + base_step
     let y_cur_opt = goal_seek_eval(mut wb, changing_sheet, changing_coord, target_sheet, target_coord, x_cur)
+    if y_cur_opt is .None {
+        x_cur = x0 - base_step
+        y_cur_opt = goal_seek_eval(mut wb, changing_sheet, changing_coord, target_sheet, target_coord, x_cur)
+    }
+    if y_cur_opt is .None {
+        x_cur = x0 + base_step * 0.1
+        y_cur_opt = goal_seek_eval(mut wb, changing_sheet, changing_coord, target_sheet, target_coord, x_cur)
+    }
     let .Some(f_cur0) = y_cur_opt else {
         wb.set_cell(changing_sheet, changing_coord, orig_raw)
         trim_undo_to(mut wb, undo_len_before)
@@ -125,16 +133,40 @@ pub fn Workbook.goal_seek_sheets(
         if std.f64.abs(dy) < 1e-15 {
             break
         }
-        let raw_next = x_cur - y_cur * (x_cur - x_prev) / dy
-        if !std.f64.is_finite(raw_next) || std.f64.abs(raw_next) > 1e15 {
+        let delta = -y_cur * (x_cur - x_prev) / dy
+        if !std.f64.is_finite(delta) {
             break
         }
-        let .Some(fn_val) = goal_seek_eval(mut wb, changing_sheet, changing_coord, target_sheet, target_coord, raw_next) else { break }
-        let err_next = fn_val - target_val
+        // Damped secant step: prevents jumping across poles (e.g. WACC == g in Gordon Growth)
+        let damp_tries: u32 = 0u32
+        let accepted = false
+        let next_x = x_cur
+        let next_fn = f_cur0
+        let cur_abs_err = std.f64.abs(y_cur)
+        while damp_tries < 10u32 {
+            let cand_x = x_cur + delta
+            if std.f64.is_finite(cand_x) && std.f64.abs(cand_x) <= 1e15 {
+                if goal_seek_eval(mut wb, changing_sheet, changing_coord, target_sheet, target_coord, cand_x) is .Some(fn_val) {
+                    let cand_err = std.f64.abs(fn_val - target_val)
+                    if cand_err <= cur_abs_err * 4.0 || damp_tries >= 6u32 {
+                        next_x = cand_x
+                        next_fn = fn_val
+                        accepted = true
+                        break
+                    }
+                }
+            }
+            delta *= 0.5
+            damp_tries += 1u32
+        }
+        if !accepted {
+            break
+        }
+        let err_next = next_fn - target_val
         if std.f64.abs(err_next) < best_err {
-            best_x = raw_next
+            best_x = next_x
             best_err = std.f64.abs(err_next)
-            best_out = fn_val
+            best_out = next_fn
         }
         if std.f64.abs(err_next) <= tol {
             converged = true
@@ -143,7 +175,7 @@ pub fn Workbook.goal_seek_sheets(
         }
         x_prev = x_cur
         y_prev = y_cur
-        x_cur = raw_next
+        x_cur = next_x
         y_cur = err_next
         iters += 1u32
     }

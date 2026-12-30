@@ -525,7 +525,7 @@ pub fn Workbook.remove_duplicates(mut wb: Workbook, sheet_idx: u64, raw_range: C
     }
     let range = raw_range.normalized()
     let start_r = if has_header { range.start.row + 1u32 } else { range.start.row }
-    if start_r > range.end.row || range.cell_count() > MAX_RANGE_CELLS {
+    if start_r > range.end.row || range.cell_count() > 500_000u64 {
         return 0u32
     }
 

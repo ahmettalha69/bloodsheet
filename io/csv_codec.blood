@@ -116,7 +116,13 @@ pub fn import_csv_bytes(mut wb: core.Workbook, sheet_idx: u64, data: [u8]) -> Cs
             while col_idx.to_u64() < nfields && col_idx < MAX_IMPORT_COLS {
                 let field_bytes = rec.field(col_idx.to_u64())
                 if field_bytes.len() > 0u64 {
-                    let text = bytes_to_str_lossy(field_bytes)
+                    let raw_text = bytes_to_str_lossy(field_bytes)
+                    // Excel only evaluates formulas when byte 0 is `=`; whitespace-prefixed `=`, e.g. `\t=1+1` or ` =1+1`, must remain literal text.
+                    let text = if raw_text.byte(0u64) != 61u8 && raw_text.trim().starts_with("=") {
+                        "'${raw_text}"
+                    } else {
+                        move raw_text
+                    }
                     batch.push((core.CellCoord.new(row_idx, col_idx), move text))
                 }
                 col_idx += 1u32
@@ -293,10 +299,15 @@ pub fn export_csv_bytes_ex(wb: core.Workbook, sheet_idx: u64, export_opts: CsvEx
                 out.push_byte(export_opts.delimiter)
             }
             let coord = core.CellCoord.new(r, c)
-            let raw_or_disp = if export_opts.export_formulas {
+            let raw_or_disp_0 = if export_opts.export_formulas {
                 wb.get_raw(sheet_idx, coord)
             } else {
                 wb.get_display(sheet_idx, coord)
+            }
+            let raw_or_disp = if raw_or_disp_0.starts_with(core.SPARKLINE_PREFIX) {
+                ""
+            } else {
+                move raw_or_disp_0
             }
             if export_opts.sanitize_formulas {
                 if needs_formula_guard(raw_or_disp) {

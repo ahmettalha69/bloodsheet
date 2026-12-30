@@ -138,7 +138,7 @@ pub fn format_number(raw: f64) -> str {
     let v = raw
     let neg = v < 0.0
     let a = std.f64.abs(v)
-    if a < 1e-9 || a >= 1_000_000_000_000_000.0 {
+    if a < 1e-9 || a > 9_007_199_254_740_991.0 {
         return "${v}"
     }
     let rounded_int = std.f64.round(a)

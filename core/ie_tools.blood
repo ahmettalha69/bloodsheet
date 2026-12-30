@@ -279,7 +279,9 @@ pub fn Workbook.run_spc(
         pi += 1u64
     }
 
-    rep.verdict = if rep.oob_count > 0u32 {
+    rep.verdict = if rep.oob_count > 0u32 && rep.run_violations > 0u32 {
+        "KONTROL DIŞI (${rep.oob_count} ±3σ · ${rep.run_violations} eğilim)"
+    } else if rep.oob_count > 0u32 {
         "KONTROL DIŞI (${rep.oob_count} ±3σ ihlali)"
     } else if rep.run_violations > 0u32 {
         "EĞİLİM UYARISI (7+ ardışık sapma)"

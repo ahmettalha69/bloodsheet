@@ -1204,7 +1204,7 @@ priv fn parse_workbook_meta(xml_bytes: [u8], rels: std.SecureMap<str, str>) -> W
 }
 
 priv fn escape_text_if_formula(s: str) -> str {
-    if !s.is_empty() && s.byte(0u64) == 61u8 {
+    if !s.is_empty() && s.trim().starts_with("=") {
         "'${s}"
     } else {
         s.clone()

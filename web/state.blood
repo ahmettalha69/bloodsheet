@@ -16,6 +16,7 @@ pub const ACTION_MANAGE_BOOKS: u32 = 12u32
 pub const ACTION_SAVE_CHART_SVG: u32 = 13u32
 pub const ACTION_PRINT_SHEET: u32 = 14u32
 pub const ACTION_SAVE_CSV_SAFE: u32 = 15u32
+pub const ACTION_SAVE_SCHEMA: u32 = 16u32
 
 pub const DEFAULT_VIS_ROWS: u32 = 24u32
 pub const DEFAULT_VIS_COLS: u32 = 12u32
@@ -117,6 +118,7 @@ pub enum Msg {
     SetScrollCol { col: u32 },
     SetScrollRow { row: u32 },
     JumpHome,
+    JumpTopLeft,
     JumpEnd,
     FormulaChange { change: ui.FieldChange },
     ApplyFormulaSuggestion { name: str, start_pos: u64 },
@@ -236,6 +238,7 @@ pub enum Msg {
     RequestSavePdf,
     RequestSaveSqlite,
     RequestSaveJson,
+    RequestSaveSchema,
     RequestSaveBsheet,
     RequestCopyMarkdown,
     RequestManageBooks,

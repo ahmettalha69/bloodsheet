@@ -578,81 +578,70 @@ priv fn cell_val_to_literal_node(v: CellValue) -> ExprNode {
     }
 }
 
-priv fn mark_subtree_protected(ast: FormulaAst, node_id: u32, mut protected: Vec<bool>, depth: u32) {
+priv fn mark_subst_targets(ast: FormulaAst, node_id: u32, target_upper: str, mut replace_mask: Vec<bool>, depth: u32) {
     let idx = node_id.to_u64()
-    if idx >= ast.nodes.len() || idx >= protected.len() || depth > 64u32 { return }
-    protected[idx] = true
+    if idx >= ast.nodes.len() || idx >= replace_mask.len() || depth > 64u32 { return }
     match ast.nodes[idx] {
-        .Unary { rhs, .. } => mark_subtree_protected(ast, rhs, mut protected, depth + 1u32),
+        .Named { name } => {
+            if ascii_upper(strip_xlpm_prefix(name)) == target_upper {
+                replace_mask[idx] = true
+            }
+        }
+        .Unary { rhs, .. } => mark_subst_targets(ast, rhs, target_upper, mut replace_mask, depth + 1u32),
         .Binary { lhs, rhs, .. } => {
-            mark_subtree_protected(ast, lhs, mut protected, depth + 1u32)
-            mark_subtree_protected(ast, rhs, mut protected, depth + 1u32)
+            mark_subst_targets(ast, lhs, target_upper, mut replace_mask, depth + 1u32)
+            mark_subst_targets(ast, rhs, target_upper, mut replace_mask, depth + 1u32)
         }
-        .Call { args, .. } => {
-            for a in args { mark_subtree_protected(ast, a, mut protected, depth + 1u32) }
-        }
-        _ => (),
-    }
-}
-
-priv fn subst_named_in_ast(ast: FormulaAst, outer_first_arg: u32, target_upper: str, val: CellValue) -> FormulaAst {
-    // Protect nested LET parameter-name slots AND lexically shadowed subtrees (skipping the currently-evaluating outer LET)!
-    let protected: Vec<bool> = []
-    let pi: u64 = 0u64
-    while pi < ast.nodes.len() { protected.push(false); pi += 1u64 }
-    let ni: u64 = 0u64
-    while ni < ast.nodes.len() {
-        if ast.nodes[ni] is .Call { name, args } {
-            if normalize_fn_name(name) == "LET" && args.len() >= 3u64 && args[0u64] != outer_first_arg {
-                let shadowed_from: Option<u64> = .None
+        .Call { name, args } => {
+            if normalize_fn_name(name) == "LET" && args.len() >= 3u64 {
                 let ai: u64 = 0u64
                 while ai + 1u64 < args.len() {
+                    // Substitute in the RHS of binding `ai` BEFORE checking if `ai` shadows `target_upper`
+                    mark_subst_targets(ast, args[ai + 1u64], target_upper, mut replace_mask, depth + 1u32)
                     let slot = args[ai].to_u64()
-                    if slot < protected.len() { protected[slot] = true }
                     if slot < ast.nodes.len() {
                         if ast.nodes[slot] is .Named { name: bname } {
-                            if ascii_upper(strip_xlpm_prefix(bname)) == target_upper && shadowed_from is .None {
-                                shadowed_from = .Some(ai)
+                            if ascii_upper(strip_xlpm_prefix(bname)) == target_upper {
+                                // Shadowed for all subsequent bindings & body of this inner LET
+                                return
                             }
                         }
                     }
                     ai += 2u64
                 }
-                if shadowed_from is .Some(s_idx) {
-                    let bi = s_idx + 2u64
-                    while bi < args.len() {
-                        mark_subtree_protected(ast, args[bi], mut protected, 0u32)
-                        bi += 1u64
-                    }
+                mark_subst_targets(ast, args[args.len() - 1u64], target_upper, mut replace_mask, depth + 1u32)
+            } else {
+                for a in args {
+                    mark_subst_targets(ast, a, target_upper, mut replace_mask, depth + 1u32)
                 }
             }
         }
-        ni += 1u64
+        _ => (),
+    }
+}
+
+priv fn subst_named_in_subtrees(ast: FormulaAst, roots: [u32], target_upper: str, repl: ExprNode) -> FormulaAst {
+    let replace_mask: Vec<bool> = []
+    let pi: u64 = 0u64
+    while pi < ast.nodes.len() { replace_mask.push(false); pi += 1u64 }
+    for rt in roots {
+        mark_subst_targets(ast, rt, target_upper, mut replace_mask, 0u32)
     }
     let nodes: Vec<ExprNode> = []
     let idx: u64 = 0u64
     while idx < ast.nodes.len() {
-        let n = ast.nodes[idx]
-        if !protected[idx] {
-            match n {
-                .Named { name } => {
-                    if ascii_upper(strip_xlpm_prefix(name)) == target_upper {
-                        nodes.push(cell_val_to_literal_node(val))
-                    } else {
-                        nodes.push(.Named { name: name.clone() })
-                    }
-                }
-                _ => nodes.push(clone_expr_node(n)),
-            }
+        if replace_mask[idx] {
+            nodes.push(clone_expr_node(repl))
         } else {
-            nodes.push(clone_expr_node(n))
+            nodes.push(clone_expr_node(ast.nodes[idx]))
         }
         idx += 1u64
     }
     FormulaAst { nodes: move nodes, root: ast.root }
 }
 
-/// Evaluates Excel 365 `=LET(name1, val1, [name2, val2, ...], calculation)` with proper nested shadowing.
+/// Evaluates Excel 365 `=LET(name1, val1, [name2, val2, ...], calculation)` with proper nested shadowing
+/// and array/range binding preservation (e.g. `=LET(a, SEQUENCE(4,1,1,1), SUM(a*a))`).
 pub fn eval_let_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> CellValue {
     let n = args.len()
     if n < 3u64 || (n & 1u64) == 0u64 {
@@ -661,7 +650,6 @@ pub fn eval_let_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: F
     let init_nodes: Vec<ExprNode> = []
     for nd in ast.nodes { init_nodes.push(clone_expr_node(nd)) }
     let cur = FormulaAst { nodes: move init_nodes, root: ast.root }
-    let outer_tag = args[0u64]
 
     let i: u64 = 0u64
     while i + 1u64 < n {
@@ -671,8 +659,22 @@ pub fn eval_let_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: F
             .Named { name } => ascii_upper(strip_xlpm_prefix(name)),
             _ => return .Error { e: .Value },
         }
-        let val = eval_node(wb, sheet_idx, eval_coord, cur, args[i + 1u64], depth + 1u32)
-        cur = subst_named_in_ast(cur, outer_tag, var_name, val)
+        let val_id = args[i + 1u64]
+        let repl_node = if is_matrix_expr_node(cur, val_id) && val_id.to_u64() < cur.nodes.len() {
+            clone_expr_node(cur.nodes[val_id.to_u64()])
+        } else {
+            let val = eval_node(wb, sheet_idx, eval_coord, cur, val_id, depth + 1u32)
+            cell_val_to_literal_node(val)
+        }
+        // Substitute ONLY in subsequent binding RHSes and the final calculation expression
+        let target_roots: Vec<u32> = []
+        let ti = i + 2u64
+        while ti + 1u64 < n {
+            target_roots.push(args[ti + 1u64])
+            ti += 2u64
+        }
+        target_roots.push(args[n - 1u64])
+        cur = subst_named_in_subtrees(cur, target_roots.view_of(), var_name, repl_node)
         i += 2u64
     }
     eval_node(wb, sheet_idx, eval_coord, cur, args[n - 1u64], depth + 1u32)

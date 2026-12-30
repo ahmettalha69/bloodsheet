@@ -231,16 +231,19 @@ pub fn format_value_with_fmt_ex(val: CellValue, fmt: NumFormat, date1904: bool) 
                 .General => format_number(v),
                 .Number { decimals, thousands } => format_fixed_grouped(v, decimals, thousands, 46u8, 44u8),
                 .CurrencyTry { decimals } => {
-                    let s = format_fixed_grouped(v, decimals, true, 46u8, 44u8)
-                    "₺${s}"
+                    let neg = v < 0.0
+                    let s = format_fixed_grouped(if neg { -v } else { v }, decimals, true, 46u8, 44u8)
+                    if neg { "-₺${s}" } else { "₺${s}" }
                 }
                 .CurrencyUsd { decimals } => {
-                    let s = format_fixed_grouped(v, decimals, true, 44u8, 46u8)
-                    "$$${s}"
+                    let neg = v < 0.0
+                    let s = format_fixed_grouped(if neg { -v } else { v }, decimals, true, 44u8, 46u8)
+                    if neg { "-$$${s}" } else { "$$${s}" }
                 }
                 .CurrencyEur { decimals } => {
-                    let s = format_fixed_grouped(v, decimals, true, 46u8, 44u8)
-                    "€${s}"
+                    let neg = v < 0.0
+                    let s = format_fixed_grouped(if neg { -v } else { v }, decimals, true, 46u8, 44u8)
+                    if neg { "-€${s}" } else { "€${s}" }
                 }
                 .Percent { decimals } => {
                     let s = format_fixed_grouped(v * 100.0, decimals, false, 46u8, 44u8)

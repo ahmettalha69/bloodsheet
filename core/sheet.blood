@@ -1181,6 +1181,13 @@ pub fn collect_arg_values(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, a
                             rd += 1u32
                         }
                     }
+                } else if is_matrix_expr_node(ast, arg_id) {
+                    let mat = eval_matrix_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32)?
+                    for row in move mat {
+                        for cell in move row {
+                            out.push(move cell)
+                        }
+                    }
                 } else {
                     let v = eval_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32)
                     out.push(move v)
@@ -1306,6 +1313,21 @@ priv fn eval_aggregate_stream(
                     r += 1u32
                 }
             }
+        } else if is_matrix_expr_node(ast, arg_id) {
+            let mat = match try eval_matrix_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32) {
+                .Ok(m) => move m,
+                .Err(e) => return .Error { e },
+            }
+            for row in move mat {
+                for cell in move row {
+                    let er = acc.push(cell)
+                    if fn_name != "COUNTA" {
+                        if er is .Some(e) {
+                            return .Error { e }
+                        }
+                    }
+                }
+            }
         } else {
             let v = eval_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32)
             let er = acc.push(v)
@@ -1362,7 +1384,7 @@ priv fn resolve_lookup_range(
     }
 }
 
-priv fn eval_binary(op: BinOp, lv: CellValue, rv: CellValue) -> CellValue {
+pub fn eval_binary(op: BinOp, lv: CellValue, rv: CellValue) -> CellValue {
     match lv {
         .Error { e } => return .Error { e },
         _ => (),
@@ -1718,15 +1740,35 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: Form
     }
 
     // Math functions
-    if fn_name == "ABS" || fn_name == "FLOOR" || fn_name == "CEIL" || fn_name == "SQRT" {
+    if fn_name == "ABS" || fn_name == "SQRT" {
         if args.len() != 1u64 { return .Error { e: .Value } }
         let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
         let x = try { v.to_number()? } catch { e => return .Error { e } }
         if fn_name == "ABS" { return .Number { v: std.f64.abs(x) } }
-        if fn_name == "FLOOR" { return .Number { v: std.f64.floor(x) } }
-        if fn_name == "CEIL" { return .Number { v: std.f64.ceil(x) } }
         if x < 0.0 { return .Error { e: .Num } }
         return .Number { v: std.f64.sqrt(x) }
+    }
+
+    if fn_name == "FLOOR" || fn_name == "CEIL" {
+        if args.len() < 1u64 || args.len() > 2u64 { return .Error { e: .Value } }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let x = try { v.to_number()? } catch { e => return .Error { e } }
+        if args.len() == 1u64 {
+            if fn_name == "FLOOR" { return .Number { v: std.f64.floor(x) } }
+            return .Number { v: std.f64.ceil(x) }
+        }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let sig = try { sv.to_number()? } catch { e => return .Error { e } }
+        if sig == 0.0 {
+            return if fn_name == "FLOOR" { .Error { e: .DivZero } } else { .Number { v: 0.0 } }
+        }
+        if x > 0.0 && sig < 0.0 {
+            return .Error { e: .Num }
+        }
+        let q = x / sig
+        let res = if fn_name == "FLOOR" { std.f64.floor(q) * sig } else { std.f64.ceil(q) * sig }
+        if !std.f64.is_finite(res) { return .Error { e: .Num } }
+        return .Number { v: res }
     }
 
     if fn_name == "ROUND" {
@@ -2422,6 +2464,9 @@ priv fn rewrite_all_sheets_for_shift(mut wb: Workbook, target_sheet: u64, sh: St
         let keys = wb.sheets[si].cells.keys()
         for packed in keys {
             let coord = CellCoord.unpack(packed)
+            if wb.is_row_hidden(si, coord.row) {
+                continue
+            }
             let raw = wb.get_raw(si, coord)
             if raw.trim().starts_with("=") {
                 let next_raw = shift_formula_structural(raw, same, target_name, sh)
@@ -2677,6 +2722,9 @@ pub fn Workbook.find_matches(wb: Workbook, sheet_idx: u64, query: str, opts: Fin
         let keys = wb.sheets[si].cells.keys_view()
         for packed in keys {
             let coord = CellCoord.unpack(packed)
+            if wb.is_row_hidden(si, coord.row) {
+                continue
+            }
             let raw = wb.get_raw(si, coord)
             let disp = wb.get_display(si, coord)
             let h_raw = if opts.match_case { raw } else { fold_lower_tr(raw) }
@@ -2967,7 +3015,7 @@ pub fn Workbook.copy_markdown(wb: Workbook, sheet_idx: u64, range: CellRange) ->
             out.push_str("|")
             let c = norm.start.col
             while c <= norm.end.col {
-                let disp = wb.get_formatted_display(sheet_idx, CellCoord.new(r, c)).replace("|", "\\|").replace("\n", " ")
+                let disp = wb.get_formatted_display(sheet_idx, CellCoord.new(r, c)).replace("|", "\\|").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
                 out.push_str(" ${disp} |")
                 c += 1u32
             }

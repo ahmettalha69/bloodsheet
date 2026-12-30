@@ -784,3 +784,27 @@ test "xlsx dxfId conditional formatting colors import and export" {
     assert wb_rt.sheets[0u64].cond_rules[0u64].bg_rgb == core.pack_rgb(0xffc7ceu32)
     assert wb_rt.sheets[0u64].cond_rules[0u64].fg_rgb == core.pack_rgb(0x9c0006u32)
 }
+
+test "qa security: json/csv whitespace-prefixed formula injection blocked and sparkline stripped from safe csv" {
+    // 1. JSON strings starting with `=` or whitespace + `=` must stay literal text
+    let js = std.bytes.of_str("[{\"id\":1,\"note\":\"=1+1\",\"ws\":\"\\t=2+2\"}]")
+    let wb_j = core.Workbook.new()
+    let _ = import_json_bytes(mut wb_j, js.view_of())?
+    assert wb_j.get_display(0u64, core.CellCoord.new(1u32, 1u32)) == "=1+1"
+    assert wb_j.get_display(0u64, core.CellCoord.new(1u32, 2u32)) == "\t=2+2"
+
+    // 2. CSV fields with leading tab/space before `=` must stay literal text (not evaluate to 2)
+    let raw_csv = std.bytes.of_str("K,V\nTAB,\"\t=1+1\"\nSPC,\" =1+1\"\n")
+    let wb_c = core.Workbook.new()
+    let _ = import_csv_bytes(mut wb_c, 0u64, raw_csv.view_of())?
+    assert wb_c.get_display(0u64, core.CellCoord.new(1u32, 1u32)) == "\t=1+1"
+    assert wb_c.get_display(0u64, core.CellCoord.new(2u32, 1u32)) == " =1+1"
+
+    // 3. Safe CSV export strips internal __SPARK__: token
+    let wb_s = core.Workbook.new()
+    wb_s.set_cell(0u64, core.CellCoord.new(0u32, 0u32), "10")
+    wb_s.set_cell(0u64, core.CellCoord.new(1u32, 0u32), "20")
+    wb_s.set_cell(0u64, core.CellCoord.new(0u32, 1u32), "=SPARKLINE(A1:A2)")
+    let safe = export_csv_str(wb_s, 0u64, CsvExportOptions { sanitize_formulas: true, export_formulas: false })
+    assert !safe.contains("__SPARK__:")
+}

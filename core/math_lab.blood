@@ -9,23 +9,41 @@ namespace core
 
 // --- 1. Special Functions (Normal Distribution PDF / CDF / Inverse CDF) ---
 
-/// Complementary error function `erfc(x)` without catastrophic left-tail cancellation:
-/// uses Abramowitz & Stegun 7.1.26 directly for `|x| < 3.5` and Laplace's continued fraction for `|x| >= 3.5`.
+/// Complementary error function `erfc(x)` to full IEEE-754 double precision (~1e-15):
+/// uses positive-term confluent hypergeometric Taylor series for `|x| < 2.2` (zero cancellation)
+/// and 60-term Laplace continued fraction for `|x| >= 2.2`.
 pub fn math_erfc(x: f64) -> f64 {
     if x < 0.0 {
         return 2.0 - math_erfc(-x)
     }
-    if x >= 3.5 {
+    if x == 0.0 {
+        return 1.0
+    }
+    if x >= 2.2 {
         let cf: f64 = 0.0
-        let k: i32 = 20i32
+        let k: i32 = 60i32
         while k >= 1i32 {
             cf = (k.to_f64() * 0.5) / (x + cf)
             k -= 1i32
         }
         return (std.f64.exp(-(x * x)) / std.f64.sqrt(std.f64.PI)) / (x + cf)
     }
-    let t = 1.0 / (1.0 + 0.3275911 * x)
-    (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * std.f64.exp(-(x * x))
+    // erf(x) = (2 / sqrt(pi)) * exp(-x^2) * x * sum_{k>=0} (2*x^2)^k / (2k+1)!!
+    let two_x2 = 2.0 * x * x
+    let term: f64 = 1.0
+    let sum: f64 = 1.0
+    let k: u32 = 1u32
+    while k <= 50u32 {
+        term = term * two_x2 / (2u32 * k + 1u32).to_f64()
+        sum += term
+        if term < 1e-17 * sum {
+            break
+        }
+        k += 1u32
+    }
+    let erf_v = (2.0 / std.f64.sqrt(std.f64.PI)) * std.f64.exp(-(x * x)) * x * sum
+    let res = 1.0 - erf_v
+    if res < 0.0 { 0.0 } else { res }
 }
 
 /// Error function `erf(x)` via `1 - erfc(|x|)`.
@@ -1852,7 +1870,7 @@ pub fn Workbook.create_ols_sheet(mut wb: Workbook, rep: MultiOlsReport) -> u64 {
     items.push((CellCoord.new(s0 + 4u32, 1u32), format_number(std.f64.round(rep.f_stat * 1000.0) / 1000.0)))
     items.push((CellCoord.new(s0 + 5u32, 0u32), "F p-Değeri"))
     items.push((CellCoord.new(s0 + 5u32, 1u32), format_number(rep.f_pval)))
-    items.push((CellCoord.new(s0 + 6u32, 0u32), "RMSE (Artık Std. Hata)"))
+    items.push((CellCoord.new(s0 + 6u32, 0u32), "Artık Std. Hata (RSE)"))
     items.push((CellCoord.new(s0 + 6u32, 1u32), format_number(std.f64.round(rep.rmse * 10000.0) / 10000.0)))
     items.push((CellCoord.new(s0 + 7u32, 0u32), "Durbin-Watson"))
     items.push((CellCoord.new(s0 + 7u32, 1u32), format_number(std.f64.round(rep.durbin_watson * 1000.0) / 1000.0)))
