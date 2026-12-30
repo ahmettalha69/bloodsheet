@@ -6,3 +6,4 @@ host/** linguist-vendored
 desktop/*.c linguist-vendored
 examples/** linguist-documentation
 docs/** linguist-documentation
+site/** linguist-documentation
