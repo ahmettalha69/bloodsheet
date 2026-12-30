@@ -54,6 +54,9 @@ jobs:
           echo "$BLOOD_DIR" >> "$GITHUB_PATH"
           "$BLOOD_EXE" --version
 
+      - name: Fetch locked Blood packages
+        run: blood pkg fetch
+
       - name: Typecheck workspace
         run: blood check
 
