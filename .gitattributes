@@ -1,0 +1,8 @@
+# Blood (.blood) is not yet registered in GitHub Linguist's languages.yml.
+# Mark auxiliary browser/desktop shims and test scripts so GitHub does not
+# misrepresent a 72%+ Blood codebase (~1.63 MB across 45 .blood files) as JavaScript.
+scripts/** linguist-documentation
+host/** linguist-vendored
+desktop/*.c linguist-vendored
+examples/** linguist-documentation
+docs/** linguist-documentation

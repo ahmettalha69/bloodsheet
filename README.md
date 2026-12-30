@@ -132,12 +132,12 @@ node .\scripts\bench-wasm.mjs
                                   │
                                   ▼  (dosya cihazdan çıkmaz)
  ┌───────────────────────────────────────────────────────────────────────────┐
- │  BloodSheet Çekirdeği  —  %100 Blood  ·  caps: []  ·  0 Wasm import      │
+ │  BloodSheet Çekirdeği  —  %100 Blood  ·  caps: []  ·  0 Wasm import       │
  │                                                                           │
- │   core/  Formül 2.0 · Dinamik Diziler · DAG · SQL · Pivot · What-If ·    │
- │          IE Paketi (Pareto / SPC / LP) · Matematik Lab (Schur/OLS/FFT)   │
- │   io/    OOXML 2.0 · ODS · OWASP CSV · PDF 1.4 · SQLite · Parquet · JSON │
- │   web/   Sanallaştırılmış Izgara · Ribbon · Vektör Grafikler · Undo/Redo │
+ │   core/  Formül 2.0 · Dinamik Diziler · DAG · SQL · Pivot · What-If ·     │
+ │          IE Paketi (Pareto / SPC / LP) · Matematik Lab (Schur/OLS/FFT)    │
+ │   io/    OOXML 2.0 · ODS · OWASP CSV · PDF 1.4 · SQLite · Parquet · JSON  │
+ │   web/   Sanallaştırılmış Izgara · Ribbon · Vektör Grafikler · Undo/Redo  │
  └───────────────────────────────┬───────────────────────┬───────────────────┘
                                  │                       │
                                  ▼                       ▼
@@ -145,6 +145,8 @@ node .\scripts\bench-wasm.mjs
              WebGPU / Canvas 2D · IndexedDB       D3D12 + DirectWrite (0 DLL)
              CSP connect-src 'self' · 0 ağ       Doğrudan yerel dosya aç/kaydet
 ```
+
+> **Dil notu:** Çekirdek motor, dosya çözücüler ve kullanıcı arayüzü **45 `.blood` dosyası (`1,63 MB`)** ile saf Blood dilinde yazılmıştır; `host/` yalnızca ince WebGPU/Canvas 2D tarayıcı köprüsünü, `desktop/` ise Win32 dosya diyaloğu köprüsünü içerir. GitHub Linguist `.blood` uzantısını henüz resmî dil listesine eklemediği için yardımcı betikler ve köprü dosyaları `.gitattributes` üzerinden ayrılmıştır.
 
 ---
 
