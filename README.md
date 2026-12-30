@@ -2,6 +2,10 @@
 
 %100 **Blood** (`pkg/ui` + `pkg/ui/web` + `wasm32-unknown-unknown` + yerel GPU masaüstü) ile çalışan, sunucusuz, çevrimdışı (PWA & Native), sıfır harici ağ istekli tablo ve veri analiz uygulaması.
 
+- **Canlı Web PWA (Sunucusuz / Çevrimdışı):** `https://ahmettalha69.github.io/bloodsheet/`
+- **Windows Masaüstü (`.exe`, 0 harici DLL):** [GitHub Releases (`v0.1.0`)](https://github.com/ahmettalha69/bloodsheet/releases) üzerinden `bloodsheet-v0.1.0-windows-x64.exe`
+- **Lisans:** [GNU AGPL-3.0](LICENSE)
+
 ## Özellikler
 
 - **Yerel ve izole çalışma:** Çekirdek, codec ve web paketleri (`core`, `io`, `web`) `caps: []` ile derlenir; sıfır Wasm import, sıfır harici ağ isteği (`connect-src 'self'`), makro/VBA/`eval` yok. Yerel masaüstü girişi (`desktop`) yalnızca başlangıç dosya yükleme için `BLOODSHEET_FILE` okur.
