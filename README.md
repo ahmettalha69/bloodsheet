@@ -1,107 +1,239 @@
-# BloodSheet
+<p align="center"><img src="docs/logo.svg" alt="BloodSheet logosu" width="92"></p>
 
-%100 **Blood** (`pkg/ui` + `pkg/ui/web` + `wasm32-unknown-unknown` + yerel GPU masaüstü) ile çalışan, sunucusuz, çevrimdışı (PWA & Native), sıfır harici ağ istekli tablo ve veri analiz uygulaması.
+<h1 align="center">BloodSheet</h1>
 
-- **Canlı Web PWA (Sunucusuz / Çevrimdışı):** `https://ahmettalha69.github.io/bloodsheet/`
-- **Windows Masaüstü (`.exe`, 0 harici DLL):** [GitHub Releases (`v0.1.0`)](https://github.com/ahmettalha69/bloodsheet/releases) üzerinden `bloodsheet-v0.1.0-windows-x64.exe`
-- **Lisans:** [GNU AGPL-3.0](LICENSE)
+<p align="center">
+  <b>Verileriniz cihazınızdan çıkmadan çalışan, %100 Blood tabanlı yerel elektronik tablo ve veri analiz uygulaması.</b><br>
+  WebAssembly PWA · Yerel Windows GPU · <code>.xlsx</code> · <code>.ods</code> · <code>.csv</code> · <code>.sqlite</code> · <code>.parquet</code> · <code>.pdf</code> &nbsp;—&nbsp; sunucusuz, çevrimdışı.
+</p>
 
-## Özellikler
+<p align="center">
+  <a href="workspace.blood"><img src="https://img.shields.io/badge/Blood-0.0.23-be123c.svg" alt="Blood 0.0.23"></a>
+  <a href="scripts/verify-wasm.mjs"><img src="https://img.shields.io/badge/a%C4%9F%20eri%C5%9Fimi-yok%20(0%20import)-0f766e.svg" alt="ağ erişimi yok"></a>
+  <a href="workspace.blood"><img src="https://img.shields.io/badge/harici%20ba%C4%9F%C4%B1ml%C4%B1l%C4%B1k-0-0f766e.svg" alt="harici bağımlılık 0"></a>
+  <a href="https://github.com/ahmettalha69/bloodsheet/releases"><img src="https://img.shields.io/badge/s%C3%BCr%C3%BCm-v0.1.0-1d4ed8.svg" alt="sürüm v0.1.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/lisans-GNU%20AGPL--3.0-15803d.svg" alt="Lisans: GNU AGPL-3.0"></a>
+</p>
 
-- **Yerel ve izole çalışma:** Çekirdek, codec ve web paketleri (`core`, `io`, `web`) `caps: []` ile derlenir; sıfır Wasm import, sıfır harici ağ isteği (`connect-src 'self'`), makro/VBA/`eval` yok. Yerel masaüstü girişi (`desktop`) yalnızca başlangıç dosya yükleme için `BLOODSHEET_FILE` okur.
-- **Formül Motoru 2.0 + Dinamik Diziler (`core/`):**
-  - A1/AA1/`$A$1` göreli/mutlak hücre ve aralıklar, **tam sütun / tam satır başvuruları** (`A:A`, `$A:$D`, `1:1`, `$1:$5`), **dinamik taşma aralığı başvuruları** (`A1#` / `ANCHORARRAY`) ile topolojik spill değerlendirmesi ve satır/sütun ekle-sil referans kaydırma
-  - **50k–100k+ Satırda O(1) Seyrek (Sparse) Akış:** Seyrek indeks üzerinde boş hücreleri taramadan O(1) bellek/akışla çalışan özet, koşullu özet ve arama fonksiyonları (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTA`, analitik `COUNTBLANK`, `SUMIF`, `COUNTIF`, `AVERAGEIF`, `SUMIFS`, `COUNTIFS`, `AVERAGEIFS`, `MAXIFS`, `MINIFS`, `VLOOKUP`, `XLOOKUP`, `MATCH`)
-  - **150+ fonksiyon + Türkçe takma adlar:**
-    - Temel & koşullu özetler: `SUM`/`TOPLA`, `AVERAGE`/`ORTALAMA`, `MIN`, `MAX`/`MAK`, `COUNT`/`SAY`, `COUNTA`, `COUNTBLANK`/`BOŞLUKSAY`, `SUMIF`/`ETOPLA`, `SUMIFS`/`ÇOKETOPLA`, `COUNTIF`/`EĞERSAY`, `COUNTIFS`, `AVERAGEIF`, `AVERAGEIFS`, `MAXIFS`, `MINIFS`, `SUBTOTAL`/`ALTTOPLAM`
-    - **Modern Dinamik Diziler & Fonksiyonel (Topolojik Spill + `A1#` + `#SPILL!` koruması):** `ANCHORARRAY`, `LET`, `INDIRECT`/`DOLAYLI`, `OFFSET`/`KAYDIR`, `FILTER`/`FİLTRE`, `UNIQUE`/`BENZERSİZ`, `SORT`/`SIRALA`, `SEQUENCE`/`SIRA`, `VSTACK`/`DÜŞEYYIĞ`, `HSTACK`/`YATAYYIĞ`, `TOCOL`, `TOROW`, `TAKE`, `DROP`, `CHOOSECOLS`, `CHOOSEROWS`, `TRANSPOSE`/`DEVRİK_DÖNÜŞÜM`, `MINVERSE`/`DİZİ_TERS`, `MMULT`/`DÇARP`
-    - **Hücre İçi Mini Grafikler:** `=SPARKLINE(aralık)` / `=MİNİGRAFİK(aralık)` (Canvas 2D & WebGPU vektör çizimi)
-    - Tarih & saat (**1900** Lotus uyumlu ve **1904 Mac Excel** tarih sistemleri): `DATE`/`TARİH`, `TIME`, `TODAY`/`BUGÜN`, `NOW`/`ŞİMDİ`, `YEAR`, `MONTH`, `DAY`, `WEEKDAY`, `EDATE`, `EOMONTH`, `DATEDIF`, `NETWORKDAYS`, `DATEVALUE`
-    - Arama & mantık: `IF`/`EĞER`, `IFS`/`ÇOKEĞER`, `IFERROR`, `IFNA`, `SWITCH`, `CHOOSE`, `AND`, `OR`, `NOT`, `VLOOKUP`/`DÜŞEYARA`, `HLOOKUP`/`YATAYARA`, `XLOOKUP`/`ÇAPRAZARA`, `INDEX`/`İNDİS`, `MATCH`/`KAÇINCI`, `ISBLANK`, `ISERROR`, `ISNUMBER`, `ISTEXT`, `ROW`, `COLUMN`, `ROWS`, `COLUMNS`
-    - Metin & doğrusal zamanlı Regex (`pkg/regex`, ReDoS korumalı): `LEFT`, `RIGHT`, `MID`, `FIND`, `SEARCH`, `SUBSTITUTE`, `REPLACE`, `TEXTJOIN`, `SPLIT`, `VALUE`, `TEXT`, `REPT`, `PROPER`, `LEN`, `CONCAT`, `UPPER`, `LOWER`, `TRIM`, `REGEXMATCH`, `REGEXEXTRACT`, `REGEXREPLACE`
-    - İstatistik, çıkarım, dağılımlar, matris, karmaşık sayılar, matematik & finans: `MDETERM`, `CORREL`, `SLOPE`, `INTERCEPT`, `RSQ`, `FORECAST`, `STEYX`, `COVARIANCE.S`, `COVARIANCE.P`, `SKEW`, `KURT`, `T.TEST`, `CONFIDENCE.NORM`, `CONFIDENCE.T`, `NORM.DIST`, `NORM.INV`, `T.DIST`, `T.DIST.2T`, `T.INV`, `T.INV.2T`, `F.DIST`, `F.DIST.RT`, `F.INV.RT`, `BINOM.DIST`, `POISSON.DIST`, `CHISQ.DIST`, `CHISQ.DIST.RT`, `CHISQ.INV.RT`, `LARGE`/`BÜYÜK`, `SMALL`/`KÜÇÜK`, `QUARTILE`, `MEDIAN`, `MODE`, `STDEV`/`STDEVP`, `VAR`/`VARP`, `PERCENTILE`, `RANK`, `SUMPRODUCT`, `COMPLEX`, `IMREAL`, `IMAGINARY`, `IMABS`, `IMSUM`, `IMSUB`, `IMPRODUCT`, `IMDIV`, `IMCONJUGATE`, `IMARGUMENT`, `IMSQRT`, `ROUND`, `ABS`, `FLOOR`, `CEIL`, `SQRT`, `POWER`, `MOD`, `INT`, `SIGN`, `LOG`, `LN`, `EXP`, `PI`, `PMT`, `FV`, `PV`, `NPV`, `IRR`, `XNPV`, `XIRR`
-  - **Adlandırılmış Aralıklar (`Named Ranges`)** ve artımlı DAG bağımlılık grafı (`#CYCLE!` tespiti + otomatik kurtarma)
-  - Formül otomatik tamamlama (`↑`/`↓`/`Tab` klavye gezintisi), ızgarada 4 renkli referans vurgulama ve fareyle tıkla/sürükle referans ekleme
-- **Yerel İlişkisel SQL Sorgu Motoru (`core/sql_engine.blood`):**
-  - Çalışma sayfaları üzerinde sıfır sunuculu `SELECT [DISTINCT] ... FROM <Sayfa> [INNER|LEFT JOIN <Sayfa2> ON ...] [INNER|LEFT JOIN <Sayfa3> ON ...] [WHERE ...] [GROUP BY ...] [HAVING ...] [ORDER BY ...] [LIMIT N]` sorguları (`SUM`, `AVG`, `COUNT`, `MIN`, `MAX`, `COALESCE`, `IN`, `IS NULL`, `LIKE`, `CONTAINS`, `AS`, tablo takma adları `a.Sütun`, NULL-güvenli JOIN ve formül enjeksiyon koruması) ve sonucu doğrudan biçimli **`SQL Sonuç`** sayfasına aktarma
-- **Excel Seviyesi Şerit (Ribbon) & Ofis UX (`web/`):**
-  - **Sekmeli Şerit Arayüzü:** `Giriş | Ekle | Veri | Matematik | Görünüm` sekmeleriyle düzenli ve geniş araç çubuğu
-  - **Gerçek Hücre İçi Düzenleme (In-Cell Editing):** Çift tık, `F2` veya doğrudan yazarak etkin hücrenin tam üzerinde düzenleme; sütun/satır başlığı tam seçimi, `#` ile tümünü seç (`Ctrl+A`), `Ctrl+Ok` akıllı blok atlama, `Ctrl+D`/`Ctrl+R` hızlı doldurma ve yerel deterministik **Hızlı Doldur (Flash Fill · `Ctrl+E`)**
-  - **Görsel Renk & Kenarlık Seçicileri:** 50 renkli palet + `#HEX` girişi (`Dolgu ▾`, `Renk ▾`, `Sekme Rengi`), 8 seçenekli 4 kenar bağımsız `Kenar ▾` seçicisi, yazı tipi boyutu (`A-`/`A+`), altı çizili (`U` / `Ctrl+U`), `Biçim ▾` sayı biçimi menüsü, 6 görsel **Tablo Teması** & 6 **Hücre Stili** (`Tablo ▾`) ve **Özel Yapıştır ▾** (Yalnızca Değerler / Biçimler / Formüller / Devrik Transpose)
-  - **Görünüm, Koruma, Gruplama & Baskı:** `Sabitle ▾` (Üst satır / İlk sütun / Seçime göre / Çöz), `Kılavuz`, `Başlıklar`, `Formüller (Ctrl+\`)`, **Sayfa Koru / Hücre Kilidini Aç**, **Satır Gruplama (`Grupla` / `Aç/Kapa`)**, **Doğrudan Baskı Önizleme (`Yazdır`)**, yakınlaştırma (`%75` / `%100` / `%125`), **Hücre Notları**, **Biçim Boyacısı** (`Boya`), Türkçe duyarsız Bul & Değiştir (`Ctrl+F`/`Ctrl+H`), sağ tık bağlam menüsü ve **Çoklu Çalışma Kitabı Yerel Deposu** (`Kitaplar` — `IndexedDB`)
-  - Sanallaştırılmış ızgara (100.000+ satırda sabit düğüm), eksiksiz Undo/Redo, değişken satır yükseklikleri & sütun genişlikleri, dikey + yatay birleştirme, `Kaydır` (Wrap Text), manuel satır/sütun gizle-göster ve çoklu sütun sıralama
-- **İleri Analiz, Denetim, Sürüm Farkı & Saf Blood Grafikler:**
-  - **Koşullu Biçimlendirme Yöneticisi:** Aktif sayfa kurallarını listeleme, silme ve hızlı ekleme (**Veri Çubuğu**, **Isı Haritası**, **Simge Kümesi `▲●▼`**, **Yinelenenler**, sayı/metin eşikleri)
-  - **Ya Öyle Olsaydı 2.0 (What-If, Kasırga, Monte Carlo, Senaryolar & 2D Matris):** Bağımlılık grafiğinden (`DepGraph`) tüm yaprak girdi hücrelerini (sayfa-arası dâhil) otomatik keşfederek etkileşimli **Canlı Kaydırıcılar** (`-%50 .. +%50`, anlık KPI delta, `Uygula`/`Sıfırla`), tek tıkla **Kasırga (Tornado) Duyarlılık Grafiği** (`±%10`/`±%20`/`±%30`), 500 turlu yerel **Monte Carlo Risk Simülasyonu** (`P10`/`P50`/`P90` + olasılık histogramı), **Senaryo Yöneticisi** (`Kötümser`/`Baz`/`İyimser` + `Senaryo Özeti` sayfası) ve **5×5 2D Duyarlılık Matrisi Isı Haritası** (`Duyarlılık Matrisi` sayfası)
-  - **Endüstri Mühendisliği Paketi (`Mühendislik`):** Tek tıkla **Pareto 80/20 + ABC Sınıflandırması** (çubuk + kümülatif `%` eğrisi + `%80` çizgisi + `Pareto 80-20` sayfası), **SPC I-MR İstatistiksel Süreç Kontrolü** (CL/UCL/LCL, ±3σ & 7 nokta Nelson ihlali, **Cp / Cpk** yeterlilik indeksleri + `SPC Kontrol` sayfası) ve **Tableau Simplex Doğrusal Programlama (LP Solver)** (optimal karar değişkenleri, atıl kapasite, **Gölge Fiyatlar / Duals** + `LP Çözüm` sayfası)
-  - **Yüksek Matematik Laboratuvarı (`Matematik` sekmesi, `core/math_lab.blood`):**
-    - **Matris & Lineer Cebir:** Determinant, iz (`Tr`), ölçek-bağımsız rank, koşul sayısı (`κ∞(A)`), devrik (`Aᵀ`), Gauss-Jordan tersi (`A⁻¹`), Wilkinson kaydırmalı Real Schur özdeğerler (`a ± bi` karmaşık çiftler dâhil) ve genişletilmiş `n×(n+1)` seçimden `A·x = b` çözümü + `Matris Sonuç` sayfası
-    - **Kalkülüs & Sayısal Analiz:** Özyinelemeli ifade motoru (`-x^2` doğru öncelik, bilimsel gösterim `1e-3`, örtük çarpım `2x`, `sin/cos/tan/asin/acos/tanh/exp/ln/log/log2/sqrt/abs/atan/sinh/cosh/floor/ceil`), düzenlenebilir `[a, b]` aralığı, kutup/tanım kümesi korumalı birleşik Simpson 1/3 integrali, 1. ve 2. merkezî türev, çift kök destekli kök bulucu + etkileşimli vektör eğri/kök çizimi + `Kalkülüs` sayfası
-    - **Eğri Uydurma, Regresyon & Çoklu OLS:** Merkezlenmiş/ölçeklenmiş Householder QR ile Doğrusal, Polinom 2°, Polinom 3°, Üstel (`a·e^(bx)`), Logaritmik regresyon (`R²`, `Adj R²`, `Durbin-Watson`, `RMSE`) ve **Çoklu Doğrusal Regresyon (`Çoklu OLS Özeti`)** (`β`, `Std. Hata`, `t-istatistiği`, `p-değeri`, `F-testi`, `Adj R²`, `DW`) + `Regresyon` / `OLS Özet` sayfaları
-    - **Sinyal & Diferansiyel Denklemler:** Sıfır dolgulu ve isteğe bağlı **Hann pencereli** Cooley-Tukey **Radix-2 FFT** tek taraflı frekans spektrumu (`FFT Spektrum` sayfası) ve düzenlenebilir `dy/dt = f(t, y)`, `y₀`, `t₁` destekli **4. Derece Runge-Kutta (RK4)** ODE çözücü (`ODE (RK4)` sayfası)
-  - **Hedef Ara (Goal Seek / What-If):** Saf Blood sekant çözücü ile aynı sayfa veya sayfa-arası (`Yatirim!B7` ↔ `NakitAkisi!D2`) hedef değeri tek Undo adımında hesaplama
-  - **Formül Denetimi (Trace Precedents / Dependents):** Etkin hücrenin kaynaklarını (mavi) ve bağımlı hücrelerini (yeşil) ızgarada canlı vurgulama
-  - **Canlı Sütun Veri Profili:** Seçili sütun için doluluk oranı, tekil/sayısal sayım, min/maks/ortalama/medyan, 8 dilimli vektör mini histogram ve en sık değerler
-  - **Yerel Anlık Görüntü & Hücre Farkı (Snapshot Diff):** Çalışma sayfası anlık görüntüsü alıp sonradan eklenen (yeşil), değişen (kehribar) ve silinen (kırmızı) hücreleri canlı vurgulama
-  - **Veri Araçları & Pivot:** Sütun bazlı **AutoFilter**, **Veri Doğrulama** (`Liste ▾` sabit liste, canlı hücre aralığı `=A2:A10`, sayı aralığı), **Yinelenenleri Kaldır**, **Metni Sütunlara Böl**, canlı `=SUM(...)` genel toplamlı 1D/2D **Pivot Özet Tablo** ve tek tıkla **Pivot Yenile**
-  - **9 Türlü Sürüklenebilir Saf Blood Vektör Grafikler:** **Sütun**, **Çizgi**, **Alan**, **Birleşik (Combo — Sütun + İkincil Çizgi)**, **Şelale (Waterfall)**, **Kutu (Box & Whisker)**, **Pasta (Donut)**, **Dağılım** ve **Histogram** + doğrusal regresyon **Eğilim Çizgisi** + bağımsız vektör **`.svg` dışa aktarma**
-- **OOXML `.xlsx` Dürüstlüğü, Güvenli IO & Veri Formatları (`io/` & `web/`):**
-  - **OOXML 2.0 `.xlsx` & `XlsxImportReport` Dürüstlük Raporu:** Çoklu sayfa veri, formül, stil, sayı biçimi, `1900`/`1904` tarih sistemi, sütun genişliği, özel satır yüksekliği, birleştirilmiş hücreler, bölme dondurma, sekme rengi, sayfa koruması & kilitsiz hücreler, satır grupları, veri doğrulama (`List`/`ListRef`/`NumberRange`), AutoFilter, adlandırılmış aralıklar (`<definedNames>`), koşullu biçimlendirme (`<conditionalFormatting>` + `<dxfs>`/`dxfId` renk stilleri), hücre notları (`xl/commentsN.xml`), `_xlfn.`/`_xlws.`/`_xlpm.` ad alanı uyumu, dinamik dizi önbellek atlama + `xl/metadata.xml` (`XLDAPR`) dışa aktarımı ve `<calcPr fullCalcOnLoad="1"/>`; içe aktarımda grafik, pivot, VBA, dış bağlantı, CSE dizi, gizli sayfa, paylaşımlı formül genişletme, değer uyuşmazlıkları ile OLE/CFB kapsayıcılı şifreli `.xlsx` / eski `.xls` dosyalarını şeffaf biçimde raporlayan **`XlsxImportReport`**
-  - **OWASP Güvenli CSV Dışa Aktarımı & CSV / TSV / PDF 1.4:** Negatif ve bilimsel sayıları bozmadan `=`, `+`, `-`, `@`, tam genişlik sürümleri, `\t`/`\r` kaçışı ve zorunlu ayırıcı tırnaklama uygulayan varsayılan **OWASP formül enjeksiyon korumalı CSV dışa aktarımı** + isteğe bağlı ham CSV dışa aktarımı; RFC-4180 (`,`/`;`/`\t` otomatik algılama, UTF-8 BOM) içe aktarma ve çok sayfalı yatay A4 Türkçe karakter destekli PDF 1.4 dışa aktarma
-  - **Şifreli `.bsheet` (`BSHEET1`):** Tarayıcıda **asenkron WebCrypto PBKDF2-HMAC-SHA256 (600.000 tur)** + **ChaCha20-Poly1305** (RFC 8439) kimlik doğrulamalı şifreleme, AAD başlık doğrulaması ve KDF tur sınır koruması (`10k..1M`, sıfır sunucu)
-  - **Çökme-Güvenli A/B Otomatik Kayıt & Deterministik PWA:** IndexedDB çift yuvalı (A/B) atomik otomatik kayıt ve SHA-256 içerik hash'li deterministik Service Worker önbelleği
-  - **Yalnız Şema (Zero-Data) Dışa Aktarımı:** Hücre verilerini dışarı çıkarmadan yalnızca sayfa/sütun şeması ve çıkarılan veri tiplerini üreten saf Blood şema çıkarıcı
-  - **LibreOffice `.ods`:** Çoklu sayfa OpenDocument Spreadsheet okuma ve yazma (OpenFormula dönüşümüyle)
-  - **SQLite 3 (`.sqlite` / `.db`):** Saf Blood ikili SQLite 3 çoklu tablo okuma ve otomatik çok sayfalı B-tree (`0x05` iç + `0x0d` yaprak) yazma
-  - **Apache Parquet (`.parquet`):** `pkg/parquet` (`caps: []`) ile sıkıştırılmış (Uncompressed/Snappy/Zstd/Gzip) sütunsal analiz ve satır grubu inceleme
-  - **JSON / NDJSON (`.json`, `.ndjson`):** Otomatik şema çıkarımlı okuma ve dışa aktarma
-  - **Markdown Tablo (`.md`):** Seçili aralığı tek tıkla GFM Markdown tablosu olarak panoya kopyalama
+<p align="center">
+  <b><a href="https://ahmettalha69.github.io/bloodsheet/">Tarayıcıda hemen aç (Canlı PWA)</a></b> &nbsp;·&nbsp;
+  <b><a href="https://github.com/ahmettalha69/bloodsheet/releases/latest/download/bloodsheet-v0.1.0-windows-x64.exe">Windows için indir (bloodsheet.exe)</a></b> — kurulum ve harici DLL gerekmez
+</p>
 
-## Performans (Gerçek Wasm Ölçümleri, 0 import)
+<p align="center">
+  <a href="#hızlı-başlangıç">Hızlı başlangıç</a> ·
+  <a href="#ekran-görüntüleri">Ekran görüntüleri</a> ·
+  <a href="#özellikler">Özellikler</a> ·
+  <a href="#desteklenen-dosya-formatları">Formatlar</a> ·
+  <a href="#güvenlik-ilkeleri">Güvenlik</a> ·
+  <a href="#performans">Performans</a> ·
+  <a href="#sınırlar">Sınırlar</a> ·
+  <a href="#english">English</a>
+</p>
 
-Doğrulanmış `dist/surface.wasm` (`wasm32-unknown-unknown`, `caps: []`, `0` Wasm import) ölçümleri:
+<p align="center">
+  <img src="docs/hero.png" alt="BloodSheet: Satışlar çalışma sayfasında canlı veri çubukları ve Ya Öyle Olsaydı (What-If 2.0) 2D Duyarlılık Matrisi ısı haritası" width="900">
+</p>
 
-- **`50k` CSV içe aktarma:** `245.6 ms`
-- **`100k` CSV içe aktarma:** `560.2 ms`
-- **`50k` satırda tek hücre düzenleme:** `0.05 ms`
-- **`50k` sparse `SUM+SUMIF` değerlendirmesi:** `80.4 ms`
-- **`600k` WebCrypto KDF (`PBKDF2-HMAC-SHA256`):** `147.4 ms`
+> 🔒 **Verileriniz cihazınızdan çıkmaz.** Sunucu, hesap, telemetri, bulut API'si ya da makro motoru yok.
+> Bu yalnızca bir iddia değil: [`scripts/verify-wasm.mjs`](scripts/verify-wasm.mjs) derlenen `surface.wasm`
+> ikilisinin **0 Wasm import** taşıdığını, [`scripts/e2e-browser.mjs`](scripts/e2e-browser.mjs) ise canlı
+> tarayıcıda **0 harici ağ isteği** yapıldığını her doğrulamada denetler.
 
-## Derleme ve Çalıştırma (Windows)
+Finansal model, üretim hattı ölçümleri, fatura dökümü ya da şirket içi SQL analizi yaparken verilerinizi bir bulut
+tablo servisine yüklemek istemiyorsunuz; öte yandan tarayıcıda anında açılan, büyük `.xlsx` / `.csv` / `.sqlite` /
+`.parquet` dosyalarını tek yerde işleyebilen hızlı ve güvenli bir araç arıyorsunuz.
 
-Gereksinimler: Blood `0.0.23` ve LLVM (`clang`, `wasm-ld`).
+**BloodSheet**, çekirdek formül motorundan dosya çözücülerine, SQL sorgu motorundan grafik çizimine kadar **%100 Blood**
+diliyle yazılmıştır. Aynı kod tabanı hem çevrimdışı WebAssembly PWA (`surface.wasm`) hem de sıfır harici DLL'li yerel
+Windows GPU masaüstü uygulaması (`bloodsheet.exe`) olarak derlenir.
+
+- **Sıfır ağ, sıfır makro, sıfır npm.** Çekirdek, codec ve web paketleri `caps: []` yetki izolasyonuyla derlenir; VBA/`eval` bulunmaz.
+- **Excel 365 düzeyinde motor.** 150+ fonksiyon + Türkçe takma adlar (`TOPLA`, `EĞER`, `DÜŞEYARA`, `ÇOKETOPLA`, `ÇAPRAZARA`), dinamik diziler (`FILTER`, `SORT`, `UNIQUE`, `SEQUENCE`, `VSTACK`, `HSTACK`, `LET`, `A1#`) ve 100.000+ satırda akıcı sanallaştırılmış ızgara.
+- **Tek araçta BI + Mühendislik + Matematik.** Sayfalar arası yerel SQL (`JOIN`/`GROUP BY`), canlı yenilenen 2D Pivot, What-If 2.0 (Kaydırıcı/Kasırga/Monte Carlo/2D Matris/Hedef Ara), Pareto 80/20, SPC I-MR (`Cp`/`Cpk`), Simplex LP Solver, Matris/Schur özdeğer, Kalkülüs, Çoklu OLS, FFT ve RK4 ODE.
+- **Dürüst `.xlsx` ve çoklu format.** `XlsxImportReport` ile atlanan makro/grafik/pivot veya önbellek farklarını gizlemeden raporlar; `.ods`, `.sqlite`, `.parquet`, `.pdf`, `.json`, OWASP korumalı `.csv`, **Yalnız Şema (Zero-Data)** `.json` ve şifreli `.bsheet` destekler.
+- **Çökme-güvenli ve çevrimdışı.** IndexedDB çift yuvalı (A/B) atomik otomatik kayıt ve SHA-256 içerik hash'li Service Worker ile internet kesilse de çalışmaya devam eder.
+
+---
+
+## Hızlı başlangıç
+
+### 1. Tarayıcıda hemen kullan (kurulumsuz)
+
+[Canlı PWA bağlantısını](https://ahmettalha69.github.io/bloodsheet/) açın. İlk yüklemeden sonra çevrimdışı olarak cihazınıza kurulabilir; hiçbir dosya sunucuya gönderilmez.
+
+### 2. Windows masaüstü uygulaması (`bloodsheet.exe`)
+
+1. [Son sürümden](https://github.com/ahmettalha69/bloodsheet/releases/latest) **`bloodsheet-v0.1.0-windows-x64.exe`** dosyasını indirin (`5.1 MB`, kurulum ve harici DLL gerekmez).
+2. Çift tıklayarak açın ya da doğrudan bir dosya ile başlatın:
 
 ```powershell
-# Tek komutluk tam doğrulama kapısı (check, lint, VM testleri, PWA derlemesi, SW hash, verify-wasm)
+.\bloodsheet-v0.1.0-windows-x64.exe rapor.xlsx
+```
+
+> İlk açılışta Windows SmartScreen uyarısı çıkabilir; imzasız yeni açık kaynak uygulamalarda olağandır (**"Ek bilgi → Yine de çalıştır"**). İndirdiğiniz dosyanın bütünlüğünü sürümdeki `SHA256SUMS.txt` dosyasıyla doğrulayabilirsiniz.
+
+### 3. Kaynak koddan derleme (Windows)
+
+Gereksinimler: **Blood `0.0.23`** ve **LLVM** (`clang`, `wasm-ld`).
+
+```powershell
+# Tam doğrulama kapısı (check, 0 lint, VM testleri, PWA derlemesi, SW hash, verify-wasm)
 .\scripts\verify-all.ps1
 
-# Ek test ve performans paketleri (işkence/fuzz, canlı tarayıcı E2E, benchmark)
+# Yerel PWA sunucusu (http://127.0.0.1:8787)
+.\scripts\serve.ps1
+
+# Yerel Windows GPU masaüstü uygulaması (D3D12 + DirectWrite, 0 harici DLL)
+.\scripts\build-desktop.ps1
+.\scripts\test-desktop.ps1
+
+# Ek test ve performans paketleri (fuzz/işkence, canlı tarayıcı E2E, benchmark)
 node .\scripts\torture-wasm.mjs
 node .\scripts\e2e-browser.mjs
 node .\scripts\bench-wasm.mjs
-
-# Yerel sunucuyu başlat (http://127.0.0.1:8787)
-.\scripts\serve.ps1
-
-# Yerel Windows GPU Masaüstü Uygulaması (dist/bloodsheet.exe — D3D12 + DirectWrite, 0 harici DLL)
-.\scripts\build-desktop.ps1
-.\dist\bloodsheet.exe rapor.xlsx
-.\scripts\test-desktop.ps1
 ```
 
-## Kısayollar
+---
 
-- **Ok tuşları / `Ctrl+Ok` / `Tab` / `Shift+Tab` / `PageUp` / `PageDown` / `Home` / `End`:** Hücre gezintisi ve blok atlama
-- **Fare tekerleği / `Shift + Tekerlek` / yatay & dikey kaydırma çubukları:** Dikey ve yatay kaydırma
-- **`Shift + Ok tuşları`, `Shift + Tık`, `Ctrl+A` veya fare sürükleme:** Aralık / tümünü seçimi
-- **Sağ tık / `Shift + F10`:** Bağlam menüsü (Kes, Kopyala, Yapıştır, Özel Yapıştır, Satır/Sütun, Sırala, Biçim, Pivot)
-- **Çift tık, `F2` veya doğrudan harf/rakam/`=`:** Hücre içi düzenleme (`↑`/`↓`/`Tab` ile formül tamamlama, fareyle tıkla/sürükle referans ekleme)
-- **`Enter` / `Escape`:** Onayla / iptal et · **`Delete` / `Backspace`:** Temizle
-- **`Ctrl+B` / `Ctrl+I` / `Ctrl+U`:** Kalın / İtalik / Altı Çizili · **`Ctrl+D` / `Ctrl+R` / `Ctrl+E`:** Aşağı / Sağa / Hızlı Doldur (Flash Fill)
-- **`Ctrl+\``:** Formülleri Göster · **`Ctrl+F` / `Ctrl+H`:** Bul & Değiştir
-- **`Ctrl+Z` / `Ctrl+Y`:** Geri al / İleri al · **`Ctrl+X` / `Ctrl+C` / `Ctrl+V`:** Kes / Kopyala / Yapıştır
-- **`Ctrl+O` / `Ctrl+S`:** Yerel dosya aç / CSV kaydet
+## Ekran görüntüleri
+
+*Aşağıdaki tüm ekran görüntüleri uydurma verilerle doğrudan canlı `dist/` arayüzünden alınmıştır.*
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/math-lab.png" alt="Yüksek Matematik Laboratuvarı: Kalkülüs eğrisi, belirli integral alanı ve kök tespiti"><br>
+      <sub><b>Yüksek Matematik Laboratuvarı</b> — Kalkülüs, Matris (Schur/Ters), Çoklu OLS, FFT ve RK4 ODE</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/ie-pack.png" alt="Endüstri Mühendisliği Paketi: SPC I-MR kontrol grafiği, ±3σ ve Nelson ihlali, Cp/Cpk"><br>
+      <sub><b>Endüstri Mühendisliği Paketi</b> — SPC I-MR (<code>Cp</code>/<code>Cpk</code>), Pareto 80/20 + ABC ve Simplex LP</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/data-profile.png" alt="Canlı Sütun Veri Profili: 1550 satırda doluluk, tekil sayım, histogram ve en sık değerler"><br>
+      <sub><b>Canlı Sütun Profili &amp; BI</b> — 8 dilimli histogram, çeyrekler, SQL JOIN ve 2D Pivot</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/charts-ui.png" alt="9 Türlü Saf Blood Vektör Grafik: Birleşik sütun-çizgi grafiği ve SVG dışa aktarım"><br>
+      <sub><b>9 Türlü Saf Blood Grafikler</b> — Sütun, Çizgi, Alan, Birleşik, Şelale, Kutu, Pasta, Dağılım, Histogram + <code>.svg</code></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Mimari ve veri izolasyonu
+
+```
+  Yerel Dosyalar (.xlsx / .ods / .csv / .sqlite / .parquet / .json / .bsheet)
+                                  │
+                                  ▼  (dosya cihazdan çıkmaz)
+ ┌───────────────────────────────────────────────────────────────────────────┐
+ │  BloodSheet Çekirdeği  —  %100 Blood  ·  caps: []  ·  0 Wasm import      │
+ │                                                                           │
+ │   core/  Formül 2.0 · Dinamik Diziler · DAG · SQL · Pivot · What-If ·    │
+ │          IE Paketi (Pareto / SPC / LP) · Matematik Lab (Schur/OLS/FFT)   │
+ │   io/    OOXML 2.0 · ODS · OWASP CSV · PDF 1.4 · SQLite · Parquet · JSON │
+ │   web/   Sanallaştırılmış Izgara · Ribbon · Vektör Grafikler · Undo/Redo │
+ └───────────────────────────────┬───────────────────────┬───────────────────┘
+                                 │                       │
+                                 ▼                       ▼
+                 WebAssembly PWA (dist/)      Yerel Masaüstü (bloodsheet.exe)
+             WebGPU / Canvas 2D · IndexedDB       D3D12 + DirectWrite (0 DLL)
+             CSP connect-src 'self' · 0 ağ       Doğrudan yerel dosya aç/kaydet
+```
+
+---
+
+## Özellikler
+
+| Alan | Kapsam |
+|---|---|
+| **Formül Motoru 2.0** | 150+ fonksiyon + Türkçe takma adlar (`TOPLA`, `ORTALAMA`, `EĞER`, `ETOPLA`, `ÇOKETOPLA`, `DÜŞEYARA`, `ÇAPRAZARA`, `İNDİS`, `KAÇINCI`), `A:A`/`1:1` tam referanslar, `A1#` taşma aralığı, `LET`, `INDIRECT`, `OFFSET`, `FILTER`, `SORT`, `UNIQUE`, `SEQUENCE`, `VSTACK`/`HSTACK`, `SPLIT`, `TOCOL`/`TOROW`, `TAKE`/`DROP`, `MINVERSE`/`MMULT`/`MDETERM`, `SPARKLINE`, doğrusal zamanlı `REGEX*`, `PMT`/`PV`/`FV`/`NPV`/`IRR`/`XNPV`/`XIRR`, karmaşık sayılar (`IM*`), 15 basamak `NORM.DIST` + dağılımlar (`T.*`, `F.*`, `CHISQ.*`, `BINOM.*`, `POISSON.*`), 1900 & 1904 tarih sistemleri ve Adlandırılmış Aralıklar. |
+| **Yerel İlişkisel SQL & Pivot** | Çalışma sayfaları arasında `SELECT [DISTINCT] ... INNER/LEFT JOIN ... WHERE (IS NULL / IN / LIKE / CONTAINS) ... GROUP BY ... HAVING ... ORDER BY ... LIMIT` sorguları (`SQL Sonuç` sayfasına aktarım), canlı `=SUM(...)` genel toplamlı 1D/2D Pivot Tablo ve tek tıkla **Pivot Yenile**. |
+| **Ya Öyle Olsaydı 2.0 & Denetim** | Bağımlılık grafiğinden yaprak girdileri otomatik keşfeden **Canlı Kaydırıcılar**, **Kasırga (Tornado)** grafiği, 500 turlu yerel **Monte Carlo** (`P10`/`P50`/`P90`), **Senaryo Yöneticisi**, **5×5 2D Duyarlılık Matrisi** ısı haritası, sayfa-arası **Hedef Ara (Goal Seek)**, **Formül Denetimi** (Precedents/Dependents), **Anlık Görüntü Farkı (Snapshot Diff)** ve **Canlı Sütun Profili**. |
+| **Endüstri Mühendisliği Paketi** | Tek tıkla **Pareto 80/20 + ABC** sınıflandırması, **SPC I-MR** (`CL`/`UCL`/`LCL`, `±3σ` ve 7 nokta Nelson kuralı, `Cp`/`Cpk`) ve **Tableau Simplex LP Solver** (optimal karar değişkenleri, atıl kapasite, Gölge Fiyatlar / Duals). |
+| **Yüksek Matematik Laboratuvarı** | **Matris:** Determinant, iz, rank, `κ∞`, Gauss-Jordan tersi `A⁻¹`, Wilkinson Real Schur karmaşık özdeğerler (`a ± bi`), `A·x = b`. **Kalkülüs:** Kutup korumalı Simpson 1/3 integrali, 1./2. türev, çift kök bulucu. **Regresyon:** Householder QR Doğrusal/Pol 2°/Pol 3°/Üstel/Log + **Çoklu OLS** (`β`, SE, `t`, `p`, `F`, `Adj R²`, `DW`). **Sinyal & ODE:** Hann pencereli Radix-2 **FFT** ve 4. derece **Runge-Kutta (RK4)**. |
+| **Ofis UX & Görselleştirme** | 5 sekmeli Ribbon (`Giriş · Ekle · Veri · Matematik · Görünüm`), hücre içi düzenleme, formül çubuğu ve hücre içinde fareyle mavi boyayıp kısmi kopyalama, formül tamamlama + 4 renkli referans vurgusu, 50 renkli palet, 8 kenarlık, **Özel Yapıştır**, **Hızlı Doldur (`Ctrl+E`)**, **AutoFilter**, **Veri Doğrulama**, **Koşullu Biçimlendirme Yöneticisi** (Veri Çubuğu, Isı Haritası, Simge Kümesi `▲●▼`), **Sayfa Koru**, **Satır Gruplama**, **Baskı Önizleme**, 9 türlü vektör grafik + `.svg` dışa aktarım ve açık/koyu tema. |
+
+---
+
+## Desteklenen dosya formatları
+
+| Format | Okuma | Yazma | Notlar |
+|---|:---:|:---:|---|
+| **Excel (`.xlsx`)** | ✅ | ✅ | Çoklu sayfa, formül, stil, `1900`/`1904` tarih, birleştirme, bölme dondurma, koruma, satır grubu, doğrulama, AutoFilter, adlandırılmış aralık, `<dxfs>` koşullu biçimlendirme, hücre notları ve dürüst **`XlsxImportReport`**. |
+| **LibreOffice (`.ods`)** | ✅ | ✅ | Çoklu sayfa OpenDocument + OpenFormula dönüşümü. |
+| **CSV / TSV (`.csv`, `.tsv`)** | ✅ | ✅ | UTF-8 BOM + `,`/`;`/`\t` otomatik algılama; varsayılan **OWASP formül enjeksiyon korumalı** dışa aktarım + isteğe bağlı ham CSV. |
+| **PDF 1.4 (`.pdf`)** | — | ✅ | Çok sayfalı yatay A4, Türkçe karakter destekli vektör tablo raporu. |
+| **SQLite 3 (`.sqlite`, `.db`)** | ✅ | ✅ | Saf Blood ikili okuyucu + çok sayfalı B-tree (`0x05`/`0x0d`) yazıcı. |
+| **Apache Parquet (`.parquet`)** | ✅ | — | Uncompressed / Snappy / Zstd / Gzip sütunsal inceleme (`caps: []`). |
+| **JSON / NDJSON (`.json`, `.ndjson`)** | ✅ | ✅ | Otomatik şema çıkarımlı içe aktarım (metinlerdeki `=` ifadeleri formül olarak çalıştırılmaz). |
+| **Yalnız Şema (`-sema.json`)** | — | ✅ | **Zero-Data** dışa aktarım: ham hücre verisi çıkarmadan yalnızca sayfa/sütun şeması ve veri tiplerini üretir. |
+| **Şifreli `.bsheet`** | ✅ | ✅ | Tarayıcıda asenkron **WebCrypto PBKDF2-HMAC-SHA256 (600.000 tur)** + **ChaCha20-Poly1305** (AAD doğrulamalı). |
+| **Markdown (`.md`)** | — | ✅ | Seçili aralığı tek tıkla GFM Markdown tablosu olarak panoya kopyalar. |
+
+---
+
+## Güvenlik ilkeleri
+
+- **Sıfır ağ ve sıfır harici çağrı:** `core`, `io`, `web` paketleri `caps: []` ile derlenir; `dist/surface.wasm` **0 Wasm import** içerir ve `host/index.html` sıkı CSP (`default-src 'self'; connect-src 'self'; object-src 'none';`) uygular.
+- **Makro ve `eval` yok:** VBA, eklenti veya dinamik kod yürütme desteklenmez; untrusted dosya anahtarlarında HashDoS korumalı `std.SecureMap` kullanılır; XML çözücüsü dış varlık (XXE) yüklemez.
+- **Formül enjeksiyonu koruması:** JSON, XLSX, ODS, SQLite ve boşluk-önekli CSV dizgelerindeki `=` ifadeleri canlı formül olarak çalıştırılmaz; Güvenli CSV dışa aktarımı negatif/bilimsel sayıları bozmadan `=`, `+`, `-`, `@`, `\t`, `\r` ve tam genişlik sürümlerini korur.
+- **Zero-Data şema çıkarımı:** `Dışa Aktar ▾ → Yalnız Şema (Zero-Data)` gerçek hücre değerlerini asla dışarı sızdırmadan yalnızca yapısal şemayı dışa aktarır.
+
+---
+
+## Performans
+
+Doğrulanmış `dist/surface.wasm` (`wasm32-unknown-unknown`, `caps: []`, `0` import) ölçümleri ([`scripts/bench-wasm.mjs`](scripts/bench-wasm.mjs)):
+
+| İşlem | Süre |
+|---|---:|
+| `50.000` satır CSV içe aktarma | `245.6 ms` |
+| `100.000` satır CSV içe aktarma | `560.2 ms` |
+| `50.000` satırda tek hücre düzenleme | `0.05 ms` |
+| `50.000` satırda seyrek `SUM` + `SUMIF` | `80.4 ms` |
+| `600.000` tur WebCrypto PBKDF2-HMAC-SHA256 | `147.4 ms` |
+
+---
+
+## Klavye kısayolları
+
+| Kısayol | İşlev |
+|---|---|
+| `Oklar` · `Ctrl+Ok` · `Tab` · `Home` · `Ctrl+Home` · `End` · `PgUp`/`PgDn` | Hücre gezintisi, akıllı blok atlama ve `A1`'e dönüş |
+| `Shift+Ok` · `Shift+Tık` · `Ctrl+A` · Fare sürükleme | Aralık / tümünü seçme |
+| `Çift tık` · `F2` · Doğrudan yazma | Hücre içi düzenleme (`↑`/`↓`/`Tab` formül tamamlama) |
+| `Sağ tık` · `Shift+F10` | Bağlam menüsü (Kes/Kopyala/Özel Yapıştır/Satır-Sütun/Sırala/Pivot) |
+| `Ctrl+B` · `Ctrl+I` · `Ctrl+U` | Kalın · İtalik · Altı çizili |
+| `Ctrl+D` · `Ctrl+R` · `Ctrl+E` | Aşağı doldur · Sağa doldur · Hızlı Doldur (Flash Fill) |
+| `Ctrl+\`` | Formülleri Göster / Gizle |
+| `Ctrl+F` · `Ctrl+H` | Türkçe duyarsız Bul & Değiştir |
+| `Ctrl+Z` · `Ctrl+Y` | Geri al · İleri al |
+| `Ctrl+O` · `Ctrl+S` | Yerel dosya aç · CSV kaydet |
+
+---
+
+## Sınırlar
+
+- **Makro / VBA / eski `.xls` ve şifreli `.xlsx`:** Güvenlik gereği VBA makroları çalıştırılmaz; eski ikili `.xls` ve şifreli `.xlsx` (OLE/CFB) dosyaları açılmaz ve `XlsxImportReport` bunu açıkça bildirir.
+- **Excel grafik ve Pivot içe aktarımı:** Mevcut `.xlsx` içindeki gömülü Excel grafikleri, haricî veri bağlantıları ve PivotTable tanımları veri güvenliği için sessizce atlanmak yerine `XlsxImportReport` ile kullanıcıya raporlanır; BloodSheet içinde kendi grafik ve Pivot tablolarınızı doğrudan oluşturabilirsiniz.
+- **İnternet tabanlı fonksiyonlar:** `WEBSERVICE`, `STOCKHISTORY` veya haricî URL çeken fonksiyonlar sıfır-ağ ilkesi gereği yoktur.
+- **Tek cihaz / yerel depolama:** Gerçek zamanlı çoklu kullanıcı eşzamanlaması yoktur; dosyalar yerel diskinizde ve tarayıcı `IndexedDB` deposunda kalır.
+- **Pre-alpha dil ve araç zinciri:** Blood `0.0.23` geliştirme aşamasındadır; kritik finansal veya resmî raporlarda çıktıları her zaman kontrol edin.
+
+---
+
+## English
+
+**BloodSheet** is a 100% **Blood** local-first, offline-capable spreadsheet and data analysis suite compiled to both a zero-import WebAssembly PWA (`surface.wasm`, `caps: []`, zero external network requests) and a standalone zero-DLL native Windows GPU desktop app (`bloodsheet.exe`, D3D12 + DirectWrite). It includes a 150+ function formula engine with dynamic arrays (`LET`, `FILTER`, `SORT`, `UNIQUE`, `SEQUENCE`, `VSTACK`/`HSTACK`, `A1#`, `SPARKLINE`), an in-memory multi-table SQL engine (`INNER`/`LEFT JOIN`, `GROUP BY`, `HAVING`), live-refresh 2D Pivot Tables, What-If 2.0 (sliders, Tornado, Monte Carlo, scenarios, 2D sensitivity heatmap, cross-sheet Goal Seek), an Industrial Engineering pack (Pareto 80/20 + ABC, SPC I-MR with `Cp`/`Cpk`, Simplex LP Solver), a Higher Math Lab (Schur complex eigenvalues, Calculus, Multi-OLS, Radix-2 FFT, RK4 ODE), and pure-Blood codecs for `.xlsx` (with `XlsxImportReport`), `.ods`, OWASP-safe `.csv`, `.pdf`, `.sqlite`, `.parquet`, `.json`, Zero-Data schema export, and WebCrypto PBKDF2 + ChaCha20-Poly1305 `.bsheet` encryption. Licensed under **GNU AGPL-3.0**.
+
+---
 
 ## Lisans
 
-BloodSheet çekirdeği [GNU AGPL-3.0 Lisansı](LICENSE) altında açık kaynaklıdır (açık çekirdek / ticari çift lisans seçeneğiyle).
+BloodSheet açık kaynak çekirdeği [GNU AGPL-3.0](LICENSE) lisansı altında yayımlanır.
