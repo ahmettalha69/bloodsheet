@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="tr" class="theme-light">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none';">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>BloodSheet</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0f131a;
+    color: #e6ebf2;
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+
+  #surface {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    touch-action: none;
+    outline: none;
+  }
+  #surface:focus { outline: none; }
+
+  #surface > :is(canvas, #access, #access-overlay),
+  :is(#access, #access-overlay) button {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  #surface > canvas { display: block; }
+
+  :is(#access, #access-overlay) button {
+    margin: 0;
+    background: none;
+    border: 0;
+    padding: 0;
+    color: transparent;
+    border-radius: 6px;
+  }
+  :is(#access, #access-overlay) button:focus-visible {
+    outline: 1.5px solid #dee2e7;
+    outline-offset: -5px;
+    border-radius: 12px;
+  }
+
+  :is(#access, #access-overlay) input {
+    position: absolute;
+    top: 0;
+    left: 0;
+    margin: 0;
+    pointer-events: auto;
+    user-select: text;
+    -webkit-user-select: text;
+    touch-action: auto;
+    background: transparent;
+    border: 0;
+    padding: 0 10px;
+    font: 13px/1.2 system-ui, -apple-system, sans-serif;
+    color: #e8edf5;
+    caret-color: #8ab8ff;
+    border-radius: 6px;
+    min-width: 0;
+    box-sizing: border-box;
+    outline: none;
+    letter-spacing: normal;
+  }
+  #access input, #access-overlay input {
+    color: #e8edf5;
+    caret-color: #fb7185;
+    font: 13px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  html.theme-light, html.theme-light body {
+    background: #ffffff;
+    color: #0f172a;
+  }
+  html.theme-light #access input, html.theme-light #access-overlay input {
+    color: #0f172a;
+    caret-color: #be123c;
+  }
+  #access input::selection, #access-overlay input::selection {
+    background: rgba(225, 29, 72, 0.32);
+    color: #ffffff;
+  }
+  :is(#access, #access-overlay):not(.blood-focus) input:focus-visible,
+  :is(#access, #access-overlay).no-shapes input:focus-visible {
+    outline: 1.5px solid #dee2e7;
+    outline-offset: 2px;
+  }
+  @media (forced-colors: none) {
+    :is(#access, #access-overlay).blood-focus:not(.no-shapes) button:focus-visible { outline: none; }
+  }
+  @media (forced-colors: active) {
+    :is(#access, #access-overlay) input:focus { outline: 2px solid Highlight; }
+  }
+  :is(#access, #access-overlay).pointer-focus :is(input, button):focus { outline: none; }
+
+  #drop-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    background: rgba(8, 12, 19, 0.72);
+    pointer-events: none;
+  }
+  #drop-overlay .drop-card {
+    padding: 20px 28px;
+    border-radius: 14px;
+    border: 1.5px dashed rgba(217, 58, 74, 0.9);
+    background: rgba(20, 26, 36, 0.94);
+    color: #e8edf5;
+    font-size: 15px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    text-align: center;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  }
+
+  #error {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: 50;
+    max-width: min(720px, calc(100vw - 32px));
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: rgba(64, 20, 26, 0.96);
+    color: #ffd9dd;
+    border: 1px solid rgba(226, 72, 86, 0.55);
+    font-size: 13px;
+    line-height: 1.4;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  #save-status {
+    position: fixed;
+    right: 12px;
+    bottom: 44px;
+    z-index: 45;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: min(360px, calc(100vw - 24px));
+    padding: 6px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    background: rgba(21, 27, 36, 0.92);
+    color: #cbd5e1;
+    font-size: 12px;
+    line-height: 1.35;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    pointer-events: auto;
+  }
+  #save-status .save-status-close {
+    flex: none;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: transparent;
+    color: #94a3b8;
+    font: inherit;
+    cursor: pointer;
+  }
+  #save-status[data-kind="warn"] {
+    border-color: rgba(245, 158, 11, 0.55);
+    background: rgba(69, 26, 3, 0.95);
+    color: #fde68a;
+  }
+  #save-status[data-kind="warn"] .save-status-close {
+    color: #fcd34d;
+    border-color: rgba(252, 211, 77, 0.4);
+  }
+  #save-status[data-kind="error"] {
+    border-color: rgba(226, 72, 86, 0.55);
+    background: rgba(64, 20, 26, 0.95);
+    color: #ffd9dd;
+  }
+  #save-status[data-kind="error"] .save-status-close {
+    color: #fda4af;
+    border-color: rgba(253, 164, 175, 0.4);
+  }
+  html.theme-light #save-status {
+    background: rgba(255, 255, 255, 0.94);
+    color: #334155;
+    border-color: rgba(148, 163, 184, 0.45);
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
+  }
+  html.theme-light #save-status .save-status-close {
+    color: #475569;
+    border-color: rgba(100, 116, 139, 0.35);
+  }
+  html.theme-light #save-status[data-kind="warn"] {
+    background: rgba(255, 251, 235, 0.97);
+    color: #92400e;
+    border-color: rgba(217, 119, 6, 0.45);
+  }
+  html.theme-light #save-status[data-kind="warn"] .save-status-close {
+    color: #b45309;
+    border-color: rgba(180, 83, 9, 0.35);
+  }
+  html.theme-light #save-status[data-kind="error"] {
+    background: rgba(255, 241, 242, 0.97);
+    color: #9f1239;
+    border-color: rgba(225, 29, 72, 0.4);
+  }
+  html.theme-light #save-status[data-kind="error"] .save-status-close {
+    color: #be123c;
+    border-color: rgba(190, 18, 60, 0.35);
+  }
+
+  #books-status {
+    margin: -4px 0 0;
+    font-size: 12px;
+    line-height: 1.35;
+    color: #94a3b8;
+  }
+  #books-status[data-kind="ok"] { color: #86efac; }
+  #books-status[data-kind="error"] { color: #fda4af; }
+
+  .local-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background: rgba(8, 12, 19, 0.72);
+  }
+  .local-modal-card {
+    width: min(440px, 100%);
+    padding: 18px 20px;
+    border-radius: 12px;
+    border: 1px solid #2a3444;
+    background: #151b24;
+    color: #e6ebf2;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .local-modal-card h3 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: #f8fafc;
+  }
+  .local-modal-card p {
+    margin: 0;
+    font-size: 12.5px;
+    color: #94a3b8;
+  }
+  .local-modal-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .local-modal-card input[type="text"],
+  .local-modal-card input[type="password"] {
+    flex: 1;
+    padding: 8px 10px;
+    border-radius: 7px;
+    border: 1px solid #334155;
+    background: #0f131a;
+    color: #f1f5f9;
+    font-size: 13px;
+    outline: none;
+  }
+  .local-modal-card input:focus {
+    border-color: #e11d48;
+  }
+  .local-modal-btn {
+    padding: 7px 12px;
+    border-radius: 7px;
+    border: 1px solid #334155;
+    background: #1e293b;
+    color: #e2e8f0;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .local-modal-btn.primary {
+    background: #e11d48;
+    border-color: #e11d48;
+    color: #ffffff;
+  }
+  .local-modal-btn.danger {
+    background: #3b141c;
+    border-color: #9f1239;
+    color: #fda4af;
+  }
+  .books-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 240px;
+    overflow-y: auto;
+  }
+  .book-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: #0f131a;
+    border: 1px solid #242f40;
+    font-size: 12.5px;
+  }
+  .book-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .book-name {
+    font-weight: 600;
+    color: #f1f5f9;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .book-sub {
+    font-size: 11px;
+    color: #94a3b8;
+  }
+</style>
+</head>
+<body>
+<div id="surface" data-capture-scroll="true">
+  <canvas id="back" aria-hidden="true"></canvas>
+  <canvas id="labels" aria-hidden="true"></canvas>
+  <div id="access"></div>
+</div>
+<input type="file" id="csv-file-input" accept=".xlsx,.ods,.parquet,.sqlite,.db,.json,.ndjson,.bsheet,.csv,.tsv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.oasis.opendocument.spreadsheet,application/x-sqlite3,application/json,text/csv,text/tab-separated-values" hidden>
+<div id="drop-overlay" hidden>
+  <div class="drop-card">XLSX / ODS / Parquet / SQLite / JSON / Şifreli .bsheet / CSV dosyasını bırakın (tamamen yerel)</div>
+</div>
+<div id="pwd-modal" class="local-modal" hidden>
+  <div class="local-modal-card">
+    <h3 id="pwd-title">Şifreli BloodSheet (.bsheet)</h3>
+    <p id="pwd-desc">ChaCha20-Poly1305 + PBKDF2-HMAC-SHA256 ile tamamen tarayıcınızda işlenir.</p>
+    <input type="password" id="pwd-input" placeholder="Parola girin..." autocomplete="off">
+    <div class="local-modal-row" style="justify-content:flex-end">
+      <button type="button" id="pwd-cancel" class="local-modal-btn">İptal</button>
+      <button type="button" id="pwd-ok" class="local-modal-btn primary">Onayla</button>
+    </div>
+  </div>
+</div>
+<div id="books-modal" class="local-modal" hidden>
+  <div class="local-modal-card">
+    <h3>Yerel Çalışma Kitapları (IndexedDB)</h3>
+    <p>Tüm çalışma kitapları yalnızca bu cihazda saklanır (0 ağ isteği).</p>
+    <div class="local-modal-row">
+      <input type="text" id="book-name-input" placeholder="Kitap adı (ör. 2026 Satışlar)">
+      <button type="button" id="book-save-btn" class="local-modal-btn primary">Kaydet</button>
+    </div>
+    <div id="books-status" hidden></div>
+    <div id="books-list" class="books-list"></div>
+    <div class="local-modal-row" style="justify-content:flex-end">
+      <button type="button" id="books-close-btn" class="local-modal-btn">Kapat</button>
+    </div>
+  </div>
+</div>
+<div id="save-status" role="status" aria-live="polite" hidden>
+  <span class="save-status-text"></span>
+  <button type="button" class="save-status-close" hidden>Kapat</button>
+</div>
+<div id="error" role="alert" hidden></div>
+<script type="module" src="app_host.js"></script>
+</body>
+</html>
