@@ -784,7 +784,7 @@
       <a class="logo" href="#top">
         <img src="assets/logo.svg" alt="BloodSheet">
         <span>BloodSheet</span>
-        <small>v0.1.0</small>
+        <small>v0.2.0</small>
       </a>
       <nav class="mast-nav">
         <a href="#cinema" data-t="n_video">Video &amp; Yarış</a>
@@ -818,13 +818,13 @@
             </p>
             <div class="hero-btns">
               <a class="act act-red" href="./app/" data-t="b_pwa">Tarayıcıda Şimdi Aç (0 Kurulum) →</a>
-              <a class="act" href="https://github.com/ahmettalha69/bloodsheet/releases/latest/download/bloodsheet-v0.1.0-windows-x64.exe" data-t="b_exe">Windows .exe (5.1 MB)</a>
+              <a class="act" href="https://github.com/ahmettalha69/bloodsheet/releases/latest/download/bloodsheet-v0.2.0-windows-x64.exe" data-t="b_exe">Windows .exe (5.3 MB)</a>
               <a class="act" href="https://github.com/ahmettalha69/bloodsheet" target="_blank" rel="noopener">GitHub</a>
             </div>
           </div>
           <div class="hero-meta">
-            <span><b>38.000+</b> <span data-t="m_loc">satır saf Blood</span></span>
-            <span><b>150+</b> <span data-t="m_fn">formül &amp; dinamik dizi</span></span>
+            <span><b>45.000+</b> <span data-t="m_loc">satır saf Blood</span></span>
+            <span><b>190+</b> <span data-t="m_fn">formül &amp; dinamik dizi</span></span>
             <span><b>10</b> <span data-t="m_fmt">dosya formatı</span></span>
             <span><b>AGPL-3.0</b></span>
           </div>
@@ -848,15 +848,15 @@
       <div class="ticker-track">
         <span>100.000 SATIR CSV · 0,56 SN</span><span class="sep">✦</span>
         <span>0 WASM IMPORT · 0 DIŞ AĞ İSTEĞİ</span><span class="sep">✦</span>
-        <span>ÇOK TABLOLU YEREL SQL (JOIN / GROUP BY)</span><span class="sep">✦</span>
+        <span>YEREL SQL 2.0 (CTE / CASE WHEN / JOIN)</span><span class="sep">✦</span>
         <span>CANLI 2D PİVOT &amp; WHAT-IF ISI HARİTASI</span><span class="sep">✦</span>
-        <span>SPC I-MR · PARETO 80/20 · SIMPLEX LP</span><span class="sep">✦</span>
+        <span>SPC XBAR-R &amp; I-MR · PARETO · 2-FAZ SIMPLEX LP</span><span class="sep">✦</span>
         <span>REAL SCHUR · KALKÜLÜS · ÇOKLU OLS · FFT · RK4</span><span class="sep">✦</span>
         <span>100.000 SATIR CSV · 0,56 SN</span><span class="sep">✦</span>
         <span>0 WASM IMPORT · 0 DIŞ AĞ İSTEĞİ</span><span class="sep">✦</span>
-        <span>ÇOK TABLOLU YEREL SQL (JOIN / GROUP BY)</span><span class="sep">✦</span>
+        <span>YEREL SQL 2.0 (CTE / CASE WHEN / JOIN)</span><span class="sep">✦</span>
         <span>CANLI 2D PİVOT &amp; WHAT-IF ISI HARİTASI</span><span class="sep">✦</span>
-        <span>SPC I-MR · PARETO 80/20 · SIMPLEX LP</span><span class="sep">✦</span>
+        <span>SPC XBAR-R &amp; I-MR · PARETO · 2-FAZ SIMPLEX LP</span><span class="sep">✦</span>
         <span>REAL SCHUR · KALKÜLÜS · ÇOKLU OLS · FFT · RK4</span><span class="sep">✦</span>
       </div>
     </div>
@@ -927,7 +927,7 @@
           <div class="ledger-sub" data-t="l3_s">Her commit'te CI ile doğrulanır</div>
         </div>
         <div class="ledger-cell">
-          <div class="ledger-num">5.1 MB</div>
+          <div class="ledger-num">5.3 MB</div>
           <div class="ledger-title" data-t="l4_t">Tek parça Windows GPU .exe</div>
           <div class="ledger-sub">D3D12 + DirectWrite · 0 kurulum</div>
         </div>
@@ -949,9 +949,9 @@
               <span class="exp-desc" data-t="e1_d">Bağımlılık grafiğinden girdileri kendi bulur; 500 turlu yerel Monte Carlo ve sayfa-arası Hedef Ara çalıştırır.</span>
             </button>
             <button type="button" class="exp-item" data-k="profile">
-              <span class="exp-num">02 · SQL &amp; PİVOT</span>
-              <span class="exp-name" data-t="e2_n">Çok Tablolu Yerel SQL, 2D Pivot &amp; Sütun Profili</span>
-              <span class="exp-desc" data-t="e2_d">Sayfalar arası INNER/LEFT JOIN, GROUP BY, HAVING; 1.500+ satırda anlık 8 dilimli histogram ve çeyrekler.</span>
+              <span class="exp-num">02 · SQL 2.0 &amp; PİVOT</span>
+              <span class="exp-name" data-t="e2_n">SQL 2.0 (CTE, CASE WHEN), 2D Pivot &amp; Sütun Profili</span>
+              <span class="exp-desc" data-t="e2_d">WITH CTE, CASE WHEN, INNER/LEFT JOIN, GROUP BY, çoklu ORDER BY (NULLS LAST) ve satır düzeyi Parquet okuma.</span>
             </button>
             <button type="button" class="exp-item" data-k="math">
               <span class="exp-num">03 · YÜKSEK MATEMATİK</span>
@@ -960,13 +960,13 @@
             </button>
             <button type="button" class="exp-item" data-k="ie">
               <span class="exp-num">04 · ENDÜSTRİ MÜH.</span>
-              <span class="exp-name" data-t="e4_n">SPC I-MR (Cp/Cpk), Pareto 80/20 + ABC &amp; Simplex LP</span>
-              <span class="exp-desc" data-t="e4_d">±3σ ve 7 nokta Nelson kurallı kalite kontrol grafikleri, ABC sınıflandırması ve Gölge Fiyatlı LP çözücüsü.</span>
+              <span class="exp-name" data-t="e4_n">SPC I-MR &amp; Xbar-R (Cp/Cpk/Pp/Ppk), Pareto &amp; 2-Faz LP</span>
+              <span class="exp-desc" data-t="e4_d">±3σ ve Nelson kurallı SPC, ABC sınıflandırması ve sayfadan model okuyan Max/Min (&lt;=/&gt;=/=) 2-Faz Simplex LP.</span>
             </button>
             <button type="button" class="exp-item" data-k="charts">
               <span class="exp-num">05 · GRAFİK &amp; FORMÜL</span>
-              <span class="exp-name" data-t="e5_n">150+ Formül, Dinamik Diziler &amp; 9 Vektör Grafik</span>
-              <span class="exp-desc" data-t="e5_d">Türkçe takma adlar, LET, FILTER, SORT, SEQUENCE, VSTACK/HSTACK, SPARKLINE ve tek tık .svg grafikler.</span>
+              <span class="exp-name" data-t="e5_n">190+ Formül (Finans &amp; İstatistik), Dinamik Dizi &amp; 9 Grafik</span>
+              <span class="exp-desc" data-t="e5_d">RATE/IPMT/MIRR/DB, F.INV/GAMMA/BETA/WEIBULL, SORTBY/RANDARRAY, 50k taşma ve tek tık .svg grafikler.</span>
             </button>
           </div>
 
@@ -1005,7 +1005,7 @@
         <div class="manifesto">
           <h2 data-t="p_title">Veriniz cihazdan çıkmaz. Bu bir söz değil, CI testi.</h2>
           <p data-t="p_sub">
-            Çekirdek formül motoru, dosya çözücüler ve arayüz düzeni 45 saf Blood dosyasında (38.000+ satır) yazıldı; tarayıcı köprüsü ve Win32 dosya diyaloğu minimumda tutuldu.
+            Çekirdek formül motoru, dosya çözücüler ve arayüz düzeni 53 saf Blood dosyasında (45.000+ satır) yazıldı; tarayıcı köprüsü ve Win32 dosya diyaloğu minimumda tutuldu.
           </p>
           <div class="proof-rows">
             <div class="proof-row"><span data-t="pr1">Wasm dış aktarım / import sınırı</span><b>0 import</b></div>
@@ -1026,14 +1026,14 @@
             <p data-t="ed1_p">Tüm tablo, formül, SQL, Pivot, What-If, Mühendislik, Matematik ve dosya çözücüler ücretsiz ve kurulumsuz.</p>
             <ul class="ed-list">
               <li data-t="ed1_1">Tarayıcıda çevrimdışı PWA (/app/) — 0 kurulum</li>
-              <li data-t="ed1_2">5.1 MB tek parça Windows GPU uygulaması (.exe)</li>
+              <li data-t="ed1_2">5.3 MB tek parça Windows GPU uygulaması (.exe)</li>
               <li data-t="ed1_3">Yalnız Şema (Zero-Data) .json dışa aktarımı dahil</li>
               <li data-t="ed1_4">Yeşil GitHub Actions CI + SHA256SUMS doğrulamalı</li>
             </ul>
           </div>
           <div style="display:flex; gap:10px; flex-wrap:wrap;">
             <a class="act act-red" href="./app/" data-t="b_pwa">Tarayıcıda Şimdi Aç (0 Kurulum) →</a>
-            <a class="act" href="https://github.com/ahmettalha69/bloodsheet/releases/tag/v0.1.0" target="_blank" rel="noopener">v0.1.0 Release</a>
+            <a class="act" href="https://github.com/ahmettalha69/bloodsheet/releases/tag/v0.2.0" target="_blank" rel="noopener">v0.2.0 Release</a>
           </div>
         </div>
 
@@ -1058,11 +1058,11 @@
 
   <footer>
     <div class="wrap foot">
-      <span data-t="ft_copy">BloodSheet v0.1.0 · GNU AGPL-3.0 · 0 çerez, 0 izleyici, 0 harici ağ isteği.</span>
+      <span data-t="ft_copy">BloodSheet v0.2.0 · GNU AGPL-3.0 · 0 çerez, 0 izleyici, 0 harici ağ isteği.</span>
       <div class="foot-links">
         <a href="./app/" data-t="ft_app">Canlı PWA</a>
         <a href="https://github.com/ahmettalha69/bloodsheet" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/ahmettalha69/bloodsheet/releases/tag/v0.1.0" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/ahmettalha69/bloodsheet/releases" target="_blank" rel="noopener">Releases</a>
         <a href="https://github.com/ahmettalha69/bloodsheet/actions/workflows/ci.yml" target="_blank" rel="noopener">CI Passing</a>
       </div>
     </div>
@@ -1089,7 +1089,7 @@
         h_stamp: 'BLOOD 0.0.23 · 0 WASM IMPORT · 0 DIŞ AĞ',
         h_title: 'Tablonuz neden 100.000 satırda <em>donuyor?</em>',
         h_sub: 'BloodSheet, verilerinizi buluta yüklemeden 0,56 saniyede 100.000 satır açan yerel elektronik tablo ve veri analizi aracı. Tek çekirdekten hem çevrimdışı WebAssembly PWA hem de 0 DLL\'li Windows GPU uygulaması.',
-        b_pwa: 'Tarayıcıda Aç (0 Kurulum) →', b_exe: 'Windows .exe (5.1 MB)',
+        b_pwa: 'Tarayıcıda Aç (0 Kurulum) →', b_exe: 'Windows .exe (5.3 MB)',
         m_loc: 'satır saf Blood', m_fn: 'formül & dinamik dizi', m_fmt: 'dosya formatı',
         st_hint: '🔪 KÜPLERE TIKLA — MASKOT ANINDA BİÇSİN', st_note: 'CSV · XLSX · SQLite · Parquet · ODS · PDF · .bsheet — hepsi yerelde.', st_btn: 'Hepsini Biç ⚡',
         c_title: '18 saniyede <em>BloodSheet.</em>', vt_fun: 'Eğlenceli Maskot (TR)', vt_tr: 'Editoryal (TR)', vt_en: 'Editorial (EN)',
@@ -1099,29 +1099,29 @@
         l3_t: 'Wasm import · Dış ağ · DLL', l3_s: 'Her commit\'te CI ile doğrulanır', l4_t: 'Tek parça Windows GPU .exe',
         e_title: 'Tek programda 6 motor. Tıkla, gör.', e_cta: 'Canlı Uygulamada Dene →', e_open: 'Şimdi aç ↗',
         e1_n: 'Kaydırıcı, Kasırga, Monte Carlo & 2D Isı Haritası', e1_d: 'Bağımlılık grafiğinden girdileri kendi bulur; 500 turlu yerel Monte Carlo ve sayfa-arası Hedef Ara çalıştırır.',
-        e2_n: 'Çok Tablolu Yerel SQL, 2D Pivot & Sütun Profili', e2_d: 'Sayfalar arası INNER/LEFT JOIN, GROUP BY, HAVING; 1.500+ satırda anlık 8 dilimli histogram ve çeyrekler.',
+        e2_n: 'SQL 2.0 (CTE, CASE WHEN), 2D Pivot & Sütun Profili', e2_d: 'WITH CTE, CASE WHEN, INNER/LEFT JOIN, GROUP BY, çoklu ORDER BY (NULLS LAST) ve satır düzeyi Parquet okuma.',
         e3_n: 'Real Schur Özdeğer, Kalkülüs, Çoklu OLS, FFT & RK4', e3_d: 'Karmaşık özdeğerler (a ± bi), Simpson integrali, kök bulucu, Householder QR OLS (t/p/F/DW) ve Radix-2 FFT.',
-        e4_n: 'SPC I-MR (Cp/Cpk), Pareto 80/20 + ABC & Simplex LP', e4_d: '±3σ ve 7 nokta Nelson kurallı kalite kontrol grafikleri, ABC sınıflandırması ve Gölge Fiyatlı LP çözücüsü.',
-        e5_n: '150+ Formül, Dinamik Diziler & 9 Vektör Grafik', e5_d: 'Türkçe takma adlar, LET, FILTER, SORT, SEQUENCE, VSTACK/HSTACK, SPARKLINE ve tek tık .svg grafikler.',
+        e4_n: 'SPC I-MR & Xbar-R (Cp/Cpk/Pp/Ppk), Pareto & 2-Faz LP', e4_d: '±3σ ve Nelson kurallı SPC, ABC sınıflandırması ve sayfadan model okuyan Max/Min (<=/ >=/=) 2-Faz Simplex LP.',
+        e5_n: '190+ Formül (Finans & İstatistik), Dinamik Dizi & 9 Grafik', e5_d: 'RATE/IPMT/MIRR/DB, F.INV/GAMMA/BETA/WEIBULL, SORTBY/RANDARRAY, 50k taşma ve tek tık .svg grafikler.',
         sq_bar: 'YEREL 3 TABLOLU SQL · 0 KB UPLOAD',
         p_title: 'Veriniz cihazdan çıkmaz. Bu bir söz değil, CI testi.',
-        p_sub: 'Çekirdek formül motoru, dosya çözücüler ve arayüz düzeni 45 saf Blood dosyasında (38.000+ satır) yazıldı; tarayıcı köprüsü ve Win32 dosya diyaloğu minimumda tutuldu.',
+        p_sub: 'Çekirdek formül motoru, dosya çözücüler ve arayüz düzeni 53 saf Blood dosyasında (45.000+ satır) yazıldı; tarayıcı köprüsü ve Win32 dosya diyaloğu minimumda tutuldu.',
         pr1: 'Wasm dış aktarım / import sınırı', pr2: 'Canlı headless Chrome E2E dış ağ', pr3: 'Dosya formatları (okuma / yazma)', pr4: 'Şifreli kap & enjeksiyon koruması',
         ed1_tag: 'BUGÜN YAYINDA · GNU AGPL-3.0', ed1_h: 'Açık Çekirdek — Sonsuza Dek Ücretsiz.',
         ed1_p: 'Tüm tablo, formül, SQL, Pivot, What-If, Mühendislik, Matematik ve dosya çözücüler ücretsiz ve kurulumsuz.',
-        ed1_1: 'Tarayıcıda çevrimdışı PWA (/app/) — 0 kurulum', ed1_2: '5.1 MB tek parça Windows GPU uygulaması (.exe)', ed1_3: 'Yalnız Şema (Zero-Data) .json dışa aktarımı dahil', ed1_4: 'Yeşil GitHub Actions CI + SHA256SUMS doğrulamalı',
+        ed1_1: 'Tarayıcıda çevrimdışı PWA (/app/) — 0 kurulum', ed1_2: '5.3 MB tek parça Windows GPU uygulaması (.exe)', ed1_3: 'Yalnız Şema (Zero-Data) .json dışa aktarımı dahil', ed1_4: 'Yeşil GitHub Actions CI + SHA256SUMS doğrulamalı',
         ed2_tag: 'YOL HARİTASI · PRO & TEAM ON-PREM', ed2_h: 'Zero-Data AI & Şirket İçi Canlı Ortak Çalışma.',
         ed2_p: 'Hassas kurumsal verisini buluta çıkaramayan analistler, finans ekipleri ve şirketler için iki kurumsal katman:',
         ed2_1: '<strong>Pro (Zero-Data AI):</strong> 0 hücre verisi sızdırmadan yalnızca sütun şemasıyla formül, SQL, Pivot & grafik üretimi (Yerel Ollama + BYOK).',
         ed2_2: '<strong>Team On-Prem (bloodsheet-sync):</strong> Şirket kendi sunucusuna kurar — 10–100+ kişi aynı dosyada sıfır bulutla anlık çalışır.',
         ed2_3: '<strong>Kurumsal Uyum:</strong> Çevrimdışı Ed25519 lisans (.bslic), KVKK/ISO 27001 denetim günlüğü (audit.jsonl) ve Ticari Lisans.',
         ed2_cta: 'Pilot / Erken Erişim İste →',
-        ft_copy: 'BloodSheet v0.1.0 · GNU AGPL-3.0 · 0 çerez, 0 izleyici, 0 harici ağ isteği.', ft_app: 'Canlı PWA',
+        ft_copy: 'BloodSheet v0.2.0 · GNU AGPL-3.0 · 0 çerez, 0 izleyici, 0 harici ağ isteği.', ft_app: 'Canlı PWA',
         caps: {
           hero: 'Satışlar sayfasında veri çubukları + 5×5 2D Duyarlılık Matrisi',
           profile: '1.550 satırda canlı Sütun Profili, çeyrekler ve 8 dilimli histogram',
           math: 'Yüksek Matematik Laboratuvarı: Kalkülüs integral alanı, türev ve kökler',
-          ie: 'SPC I-MR kontrol grafiği (±3σ, Nelson kuralları, Cp/Cpk) ve Pareto/LP',
+          ie: 'SPC I-MR & Xbar-R kontrol grafiği (Cp/Cpk/Pp/Ppk) + Pareto & 2-Faz Simplex LP',
           charts: '9 türlü saf Blood vektör grafik (Birleşik grafik + tek tık .svg)'
         },
         quips: ['0 dış ağ, 0,56 sn!', 'Fan sesi? Yok öyle şey.', 'CSV, XLSX, Parquet... sıradaki?', 'Verin cihazından çıkmaz!', 'Tıkla da küpleri biçelim!']
@@ -1131,8 +1131,8 @@
         n_video: 'Video & Race', n_feat: 'Inside', n_sec: 'Zero-Cloud Proof', n_ed: 'Pro & Team', n_open: 'Launch App →',
         h_stamp: 'BLOOD 0.0.23 · 0 WASM IMPORTS · 0 EXTERNAL NETWORK',
         h_title: 'Why does your spreadsheet <em>freeze</em> on 100k rows?',
-        h_sub: 'BloodSheet opens 100,000 rows in 0.56 seconds without uploading a single byte to the cloud. Compiled from a 38k-line Blood core to both an offline WebAssembly PWA and a zero-DLL Windows GPU app.',
-        b_pwa: 'Launch in Browser (0 Install) →', b_exe: 'Windows .exe (5.1 MB)',
+        h_sub: 'BloodSheet opens 100,000 rows in 0.56 seconds without uploading a single byte to the cloud. Compiled from a 45k-line Blood core to both an offline WebAssembly PWA and a zero-DLL Windows GPU app.',
+        b_pwa: 'Launch in Browser (0 Install) →', b_exe: 'Windows .exe (5.3 MB)',
         m_loc: 'lines of pure Blood', m_fn: 'formulas & dynamic arrays', m_fmt: 'file formats',
         st_hint: '🔪 CLICK ANY CUBE — LET THE MASCOT SLICE IT', st_note: 'CSV · XLSX · SQLite · Parquet · ODS · PDF · .bsheet — all local.', st_btn: 'Slice All ⚡',
         c_title: 'BloodSheet in <em>18 seconds.</em>', vt_fun: 'Playful Mascot (TR)', vt_tr: 'Editorial (TR)', vt_en: 'Editorial (EN)',
@@ -1142,29 +1142,29 @@
         l3_t: 'Wasm imports · External reqs · DLLs', l3_s: 'Asserted in CI on every push', l4_t: 'Standalone Windows GPU .exe',
         e_title: '6 engines in one app. Click to inspect.', e_cta: 'Try in Live App →', e_open: 'Open now ↗',
         e1_n: 'Sliders, Tornado, Monte Carlo & 2D Sensitivity Heatmap', e1_d: 'Auto-discovers leaf inputs from the DAG; runs 500-trial local Monte Carlo and cross-sheet Goal Seek.',
-        e2_n: 'Multi-Table Local SQL, Live 2D Pivot & Column Profile', e2_d: 'Cross-sheet INNER/LEFT JOIN, GROUP BY, HAVING; instant 8-bin histograms and quartiles on 1,500+ rows.',
+        e2_n: 'SQL 2.0 (CTE, CASE WHEN), Live 2D Pivot & Column Profile', e2_d: 'WITH CTE, CASE WHEN, INNER/LEFT JOIN, GROUP BY, multi-column ORDER BY (NULLS LAST), and row-level Parquet.',
         e3_n: 'Real Schur Eigenvalues, Calculus, Multi-OLS, FFT & RK4', e3_d: 'Complex eigenvalues (a ± bi), Simpson integration, root finder, Householder QR OLS (t/p/F/DW), Radix-2 FFT.',
-        e4_n: 'SPC I-MR (Cp/Cpk), Pareto 80/20 + ABC & Simplex LP', e4_d: 'Control charts with ±3σ and Nelson trend rules, ABC classification, and Tableau Simplex LP with Shadow Prices.',
-        e5_n: '150+ Formulas, Dynamic Arrays & 9 Vector Charts', e5_d: 'LET, FILTER, SORT, SEQUENCE, VSTACK/HSTACK, SPARKLINE, linear-time REGEX, and one-click .svg charts.',
+        e4_n: 'SPC I-MR & Xbar-R (Cp/Cpk/Pp/Ppk), Pareto & 2-Phase LP', e4_d: 'Control charts with ±3σ and Nelson rules, ABC classification, and general Max/Min (<=/ >=/=) 2-Phase Simplex LP.',
+        e5_n: '190+ Formulas (Finance & Stats), Dynamic Arrays & 9 Charts', e5_d: 'RATE/IPMT/MIRR/DB, F.INV/GAMMA/BETA/WEIBULL, SORTBY/RANDARRAY, 50k spill cells, and one-click .svg charts.',
         sq_bar: 'LOCAL 3-TABLE SQL · 0 KB UPLOAD',
         p_title: 'Your data stays local. Not a slogan — a CI test.',
-        p_sub: 'The formula engine, file codecs, SQL/Pivot/IE/Math engines, and UI layout are written in 45 pure Blood files (38,000+ lines) paired with minimal browser and Win32 bridges.',
+        p_sub: 'The formula engine, file codecs, SQL/Pivot/IE/Math engines, and UI layout are written in 53 pure Blood files (45,000+ lines) paired with minimal browser and Win32 bridges.',
         pr1: 'Wasm import boundary', pr2: 'Live headless Chrome E2E outbound network', pr3: 'File formats (read / write)', pr4: 'Encrypted container & injection guard',
         ed1_tag: 'LIVE NOW · GNU AGPL-3.0', ed1_h: 'Open Core — Free Forever.',
         ed1_p: 'Every spreadsheet, formula, SQL, Pivot, What-If, Engineering, Math, and codec engine is open source and free.',
-        ed1_1: 'Offline WebAssembly PWA (/app/) — zero install', ed1_2: '5.1 MB standalone Windows GPU app (.exe)', ed1_3: 'Includes Zero-Data Schema .json export', ed1_4: 'Green GitHub Actions CI + SHA256SUMS verified',
+        ed1_1: 'Offline WebAssembly PWA (/app/) — zero install', ed1_2: '5.3 MB standalone Windows GPU app (.exe)', ed1_3: 'Includes Zero-Data Schema .json export', ed1_4: 'Green GitHub Actions CI + SHA256SUMS verified',
         ed2_tag: 'ROADMAP · PRO & TEAM ON-PREM', ed2_h: 'Zero-Data AI & Self-Hosted Live Collaboration.',
         ed2_p: 'Built for analysts, finance teams, and enterprises whose spreadsheets can never touch a third-party cloud:',
         ed2_1: '<strong>Pro (Zero-Data AI):</strong> Generates formulas, SQL, Pivots & charts from column schemas only — 0 cell values leave your machine (Local Ollama + BYOK).',
         ed2_2: '<strong>Team On-Prem (bloodsheet-sync):</strong> Self-hosted on your LAN/VPC — 10–100+ users editing the same workbook live, zero cloud.',
         ed2_3: '<strong>Compliance:</strong> Offline Ed25519 .bslic license, immutable audit.jsonl (GDPR/ISO 27001), and Commercial License.',
         ed2_cta: 'Request Pilot / Early Access →',
-        ft_copy: 'BloodSheet v0.1.0 · GNU AGPL-3.0 · 0 cookies, 0 trackers, 0 external network requests.', ft_app: 'Live PWA',
+        ft_copy: 'BloodSheet v0.2.0 · GNU AGPL-3.0 · 0 cookies, 0 trackers, 0 external network requests.', ft_app: 'Live PWA',
         caps: {
           hero: 'Live data bars + interactive 5×5 2D Sensitivity Matrix heatmap',
           profile: 'Live Column Profile on 1,550 rows: quartiles and 8-bin histogram',
           math: 'Higher Math Lab: Calculus definite integral area, derivatives, and roots',
-          ie: 'SPC I-MR control chart (±3σ, Nelson rules, Cp/Cpk) + Pareto & Simplex LP',
+          ie: 'SPC I-MR & Xbar-R control chart (Cp/Cpk/Pp/Ppk) + Pareto & 2-Phase Simplex LP',
           charts: '9 pure-Blood vector chart kinds (Combo chart + one-click .svg export)'
         },
         quips: ['0 external requests, 0.56s!', 'Fan noise? Not here.', 'CSV, XLSX, Parquet... next?', 'Zero bytes leave your device.', 'Click a cube to slice it!']
