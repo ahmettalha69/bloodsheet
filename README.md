@@ -92,11 +92,11 @@ ORDER BY ciro DESC
 
 ### 2. Windows masaüstü uygulaması (`bloodsheet.exe`)
 
-1. [Son sürümden](https://github.com/ahmettalha69/bloodsheet/releases/latest) **`bloodsheet-v0.1.0-windows-x64.exe`** dosyasını indirin (`5.1 MB`, kurulum ve harici DLL gerekmez).
+1. [Son sürümden](https://github.com/ahmettalha69/bloodsheet/releases/latest) **`bloodsheet-v0.2.0-windows-x64.exe`** dosyasını indirin (`5.3 MB`, kurulum ve harici DLL gerekmez).
 2. Çift tıklayarak açın ya da doğrudan bir dosya ile başlatın:
 
 ```powershell
-.\bloodsheet-v0.1.0-windows-x64.exe rapor.xlsx
+.\bloodsheet-v0.2.0-windows-x64.exe rapor.xlsx
 ```
 
 > İlk açılışta Windows SmartScreen uyarısı çıkabilir; imzasız yeni açık kaynak uygulamalarda olağandır (**"Ek bilgi → Yine de çalıştır"**). İndirdiğiniz dosyanın bütünlüğünü sürümdeki `SHA256SUMS.txt` dosyasıyla doğrulayabilirsiniz.
