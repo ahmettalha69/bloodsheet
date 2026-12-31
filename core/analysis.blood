@@ -17,36 +17,118 @@ priv fn trim_undo_to(mut wb: Workbook, target_len: u64) {
     }
 }
 
-/// Returns true if `row` looks like a table summary/total row (e.g. `TOPLAM`, `TOPLAM/ORT`, `ÖZET`, `TOTAL`)
-/// containing at least one formula so SQL GROUP BY, charts, and column profiles do not double-count it.
-pub fn is_summary_row(wb: Workbook, sheet_idx: u64, row: u32, max_c: u32) -> bool {
-    if row == 0u32 || sheet_idx >= wb.sheets.len() {
+/// Returns true when a cell label is an unambiguous table summary/total label
+/// (`TOPLAM`, `Genel Toplam`, `ÖZET`, `TOTAL`, `TOPLAM/ORT`, `TOPLAM:`, ...).
+/// Long real category names like `Toplam Kalite Ekibi` are deliberately NOT matched.
+pub fn is_summary_label(raw: str) -> bool {
+    let lbl = fold_lower_tr(raw.trim())
+    if lbl.is_empty() {
         return false
     }
-    let lbl = fold_lower_tr(wb.get_display(sheet_idx, CellCoord.new(row, 0u32)).trim())
-    let is_tot_lbl = lbl.starts_with("toplam")
-        || lbl.starts_with("özet")
-        || lbl.starts_with("ozet")
-        || lbl.starts_with("genel toplam")
-        || lbl.starts_with("total")
-        || lbl.starts_with("subtotal")
+    if lbl == "toplam"
+        || lbl == "genel toplam"
+        || lbl == "ara toplam"
+        || lbl == "alt toplam"
+        || lbl == "özet"
+        || lbl == "ozet"
+        || lbl == "total"
+        || lbl == "grand total"
+        || lbl == "subtotal"
+        || lbl == "sum"
+        || lbl == "toplam/ort"
+        || lbl == "toplam/ortalama"
         || lbl == "ortalama"
+        || lbl == "average"
         || lbl == "en yüksek"
         || lbl == "en yuksek"
         || lbl == "en düşük"
         || lbl == "en dusuk"
-    if !is_tot_lbl {
-        return false
+        || lbl == "maksimum"
+        || lbl == "minimum"
+    {
+        return true
     }
+    let bases: [str; 9] = ["genel toplam", "ara toplam", "alt toplam", "grand total", "toplam", "özet", "ozet", "total", "subtotal"]
+    let i: u64 = 0u64
+    while i < 9u64 {
+        let base = bases[i]
+        if lbl.starts_with(base) {
+            let rest = lbl[base.len()..lbl.len()].clone()
+            if rest.starts_with(":") || rest.starts_with("(") || rest.starts_with(" (") || rest.starts_with("/") {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn summary_row_has_formula(wb: Workbook, sheet_idx: u64, row: u32, max_c: u32) -> bool {
     let c: u32 = 0u32
     while c < max_c {
-        let raw = wb.get_raw(sheet_idx, CellCoord.new(row, c)).trim()
-        if raw.starts_with("=") {
+        if wb.get_raw(sheet_idx, CellCoord.new(row, c)).trim().starts_with("=") {
             return true
         }
         c += 1u32
     }
     false
+}
+
+priv fn summary_row_has_numeric(wb: Workbook, sheet_idx: u64, row: u32, max_c: u32) -> bool {
+    let c: u32 = 0u32
+    while c < max_c {
+        if wb.get_value(sheet_idx, CellCoord.new(row, c)) is .Number { v } {
+            if std.f64.is_finite(v) {
+                return true
+            }
+        }
+        c += 1u32
+    }
+    false
+}
+
+priv fn summary_row_is_last_non_empty(wb: Workbook, sheet_idx: u64, row: u32, max_c: u32) -> bool {
+    let (mr, mc) = wb.sheet_bounds(sheet_idx)
+    let scan_c = if mc > max_c { mc } else { max_c }
+    let r: u32 = row + 1u32
+    while r < mr {
+        let c: u32 = 0u32
+        while c < scan_c {
+            if !wb.get_raw(sheet_idx, CellCoord.new(r, c)).trim().is_empty() {
+                return false
+            }
+            c += 1u32
+        }
+        r += 1u32
+    }
+    true
+}
+
+/// Checks for a summary row using a specific label column (so Pareto works even when categories are not in column A).
+pub fn is_summary_row_in_col(wb: Workbook, sheet_idx: u64, row: u32, max_c: u32, label_col: u32) -> bool {
+    if row == 0u32 || sheet_idx >= wb.sheets.len() {
+        return false
+    }
+    let lbl = wb.get_display(sheet_idx, CellCoord.new(row, label_col)).trim()
+    if !is_summary_label(lbl) {
+        return false
+    }
+    // Existing behavior: a labeled summary row with a formula is always a summary row.
+    if summary_row_has_formula(wb, sheet_idx, row, max_c) {
+        return true
+    }
+    // Formula-less exported summary rows (e.g. `TOPLAM, 5000`) are recognized only when they are
+    // the final populated row and carry at least one numeric value.
+    if !summary_row_has_numeric(wb, sheet_idx, row, max_c) {
+        return false
+    }
+    summary_row_is_last_non_empty(wb, sheet_idx, row, max_c)
+}
+
+/// Returns true if `row` looks like a table summary/total row (e.g. `TOPLAM`, `TOPLAM/ORT`, `ÖZET`, `TOTAL`)
+/// so SQL GROUP BY, charts, Pareto, and column profiles do not double-count it.
+pub fn is_summary_row(wb: Workbook, sheet_idx: u64, row: u32, max_c: u32) -> bool {
+    is_summary_row_in_col(wb, sheet_idx, row, max_c, 0u32)
 }
 
 priv fn goal_seek_eval(
@@ -82,9 +164,29 @@ pub fn Workbook.goal_seek_sheets(
         return GoalSeekResult {}
     }
     let orig_raw = wb.get_raw(changing_sheet, changing_coord)
-    let x0: f64 = match wb.get_value(changing_sheet, changing_coord) {
-        .Number { v } => v,
-        _ => 1.0,
+    let changing_num: Option<f64> = match wb.get_value(changing_sheet, changing_coord) {
+        .Number { v } => if std.f64.is_finite(v) { .Some(v) } else { .None },
+        _ => .None,
+    }
+    let x0: f64 = match changing_num {
+        .Some(v) => v,
+        .None => 1.0,
+    }
+    // Guard: if the target already equals target_val, do not write a probe value into changing_coord
+    // (especially never pollute a blank/unrelated cell or the undo stack).
+    let init_target_opt: Option<f64> = match wb.get_value(target_sheet, target_coord) {
+        .Number { v } => if std.f64.is_finite(v) { .Some(v) } else { .None },
+        _ => .None,
+    }
+    if init_target_opt is .Some(init_val) {
+        let init_scale = if std.f64.abs(target_val) > std.f64.abs(init_val) { std.f64.abs(target_val) } else { std.f64.abs(init_val) }
+        let init_tol: f64 = if init_scale > 100.0 { init_scale * 1e-7 } else { 1e-5 }
+        if std.f64.abs(init_val - target_val) <= init_tol {
+            if changing_num is .Some(_) {
+                return GoalSeekResult { converged: true, iterations: 0u32, found_input: x0, achieved_output: init_val }
+            }
+            return GoalSeekResult { converged: false, iterations: 0u32, found_input: x0, achieved_output: init_val }
+        }
     }
     // Save undo stack length so intermediate probe writes don't pollute undo history
     let undo_len_before = wb.undo_stack.len()
@@ -98,7 +200,17 @@ pub fn Workbook.goal_seek_sheets(
     let scale_ref = if std.f64.abs(target_val) > std.f64.abs(f0) { std.f64.abs(target_val) } else { std.f64.abs(f0) }
     let tol: f64 = if scale_ref > 100.0 { scale_ref * 1e-7 } else { 1e-5 }
     if std.f64.abs(f0 - target_val) <= tol {
+        wb.set_cell(changing_sheet, changing_coord, orig_raw)
         trim_undo_to(mut wb, undo_len_before)
+        if changing_num is .None {
+            // A blank/non-numeric input genuinely hit the target at x0 = 1.0: commit it as one clean Undo entry.
+            wb.set_cell(changing_sheet, changing_coord, format_number(x0))
+            let final_out = match wb.get_value(target_sheet, target_coord) {
+                .Number { v } => v,
+                _ => f0,
+            }
+            return GoalSeekResult { converged: true, iterations: 0u32, found_input: x0, achieved_output: final_out }
+        }
         return GoalSeekResult { converged: true, iterations: 0u32, found_input: x0, achieved_output: f0 }
     }
 

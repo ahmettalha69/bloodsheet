@@ -1216,8 +1216,8 @@ pub fn Workbook.run_sql(mut wb: Workbook, query: str) -> SqlResult fails { SqlEr
             while a < n {
                 let j = a
                 while j > 0u64 {
-                    let cmp = compare_values(sort_keys[j - 1u64], sort_keys[j])
-                    let swap = if ord.ascending { cmp > 0i32 } else { cmp < 0i32 }
+                    let cmp = compare_sort_values(sort_keys[j - 1u64], sort_keys[j], !ord.ascending)
+                    let swap = cmp > 0i32
                     if swap {
                         let tmp_k = sort_keys[j - 1u64].clone_val()
                         sort_keys[j - 1u64] = sort_keys[j].clone_val()

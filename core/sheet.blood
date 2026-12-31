@@ -1401,10 +1401,10 @@ pub fn eval_binary(op: BinOp, lv: CellValue, rv: CellValue) -> CellValue {
         }
         .Eq => .Bool { b: values_equal(lv, rv) },
         .Ne => .Bool { b: !values_equal(lv, rv) },
-        .Lt => .Bool { b: compare_values(lv, rv) < 0i32 },
-        .Le => .Bool { b: compare_values(lv, rv) <= 0i32 },
-        .Gt => .Bool { b: compare_values(lv, rv) > 0i32 },
-        .Ge => .Bool { b: compare_values(lv, rv) >= 0i32 },
+        .Lt => .Bool { b: compare_formula_values(lv, rv) < 0i32 },
+        .Le => .Bool { b: compare_formula_values(lv, rv) <= 0i32 },
+        .Gt => .Bool { b: compare_formula_values(lv, rv) > 0i32 },
+        .Ge => .Bool { b: compare_formula_values(lv, rv) >= 0i32 },
         _ => {
             let res = try {
                 let a = lv.to_number()?
@@ -1836,8 +1836,8 @@ priv fn eval_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: Form
             _ => (),
         }
         let s = v.to_text()
-        if fn_name == "UPPER" { return .Text { s: ascii_upper(s) } }
-        if fn_name == "LOWER" { return .Text { s: ascii_lower(s) } }
+        if fn_name == "UPPER" { return .Text { s: to_upper_tr(s) } }
+        if fn_name == "LOWER" { return .Text { s: to_lower_tr(s) } }
         return .Text { s: s.trim() }
     }
 
@@ -2852,8 +2852,8 @@ pub fn Workbook.sort_by_col(mut wb: Workbook, sheet_idx: u64, col: u32, opts: So
         let j = i
         while j > 0u64 {
             let prev_idx = perm[j - 1u64]
-            let cmp = compare_values(rows[prev_idx].key, rows[cur_idx].key)
-            let swap = if opts.ascending { cmp > 0i32 } else { cmp < 0i32 }
+            let cmp = compare_sort_values(rows[prev_idx].key, rows[cur_idx].key, !opts.ascending)
+            let swap = cmp > 0i32
             if swap {
                 perm[j] = prev_idx
                 j -= 1u64

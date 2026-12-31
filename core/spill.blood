@@ -3,7 +3,23 @@ namespace core
 pub const SPARKLINE_PREFIX: str = "__SPARK__:"
 pub const MAX_SPILL_CELLS: u64 = 2000u64
 
-/// Returns true if `node_id` evaluates to a 2D array/matrix (range, dynamic array call, 2-arg SPLIT, or array expression).
+/// Returns true if `fn_name` is a scalar function safe to broadcast element-by-element across array arguments.
+pub fn is_broadcastable_scalar_fn(fn_name: str) -> bool {
+    if fn_name == "ABS" || fn_name == "SQRT" || fn_name == "SIGN" || fn_name == "INT" || fn_name == "TRUNC" { return true }
+    if fn_name == "ROUND" || fn_name == "ROUNDUP" || fn_name == "ROUNDDOWN" || fn_name == "FLOOR" || fn_name == "CEIL" || fn_name == "CEILING" { return true }
+    if fn_name == "MOD" || fn_name == "POWER" || fn_name == "EXP" || fn_name == "LN" || fn_name == "LOG" || fn_name == "LOG10" { return true }
+    if fn_name == "SIN" || fn_name == "COS" || fn_name == "TAN" || fn_name == "ASIN" || fn_name == "ACOS" || fn_name == "ATAN" || fn_name == "ATAN2" { return true }
+    if fn_name == "SINH" || fn_name == "COSH" || fn_name == "TANH" { return true }
+    if fn_name == "TRIM" || fn_name == "UPPER" || fn_name == "LOWER" || fn_name == "LEN" || fn_name == "LEFT" || fn_name == "RIGHT" || fn_name == "MID" || fn_name == "SUBSTITUTE" { return true }
+    if fn_name == "NOT" || fn_name == "IF" || fn_name == "IFERROR" { return true }
+    if fn_name == "ISBLANK" || fn_name == "ISNUMBER" || fn_name == "ISTEXT" || fn_name == "ISERROR" || fn_name == "ISNA" { return true }
+    if fn_name == "VALUE" || fn_name == "N" { return true }
+    if fn_name == "DAY" || fn_name == "MONTH" || fn_name == "YEAR" || fn_name == "WEEKDAY" { return true }
+    if fn_name == "REGEXMATCH" || fn_name == "REGEXTEST" || fn_name == "REGEXEXTRACT" || fn_name == "REGEXREPLACE" { return true }
+    false
+}
+
+/// Returns true if `node_id` evaluates to a 2D array/matrix (range, dynamic array call, 2-arg SPLIT, broadcast call, or array expression).
 pub fn is_matrix_expr_node(ast: FormulaAst, node_id: u32) -> bool {
     is_matrix_expr_node_d(ast, node_id, 0u32)
 }
@@ -33,28 +49,38 @@ priv fn is_matrix_expr_node_d(ast: FormulaAst, node_id: u32, depth: u32) -> bool
             if fn_name == "SPLIT" && args.len() == 2u64 {
                 return true
             }
+            if fn_name == "LET" {
+                if args.len() >= 3u64 {
+                    for a in args {
+                        if is_matrix_expr_node_d(ast, a, depth + 1u32) {
+                            return true
+                        }
+                    }
+                }
+                return false
+            }
+            if is_broadcastable_scalar_fn(fn_name) {
+                for a in args {
+                    if is_matrix_expr_node_d(ast, a, depth + 1u32) {
+                        return true
+                    }
+                }
+                return false
+            }
             false
         }
         _ => false,
     }
 }
 
-/// Returns true if the formula AST's root call is a Dynamic Array (Spill) function.
+/// Returns true if the formula AST's root call is a Dynamic Array (Spill) function or an array-producing broadcast call.
 pub fn is_dynamic_array_ast(ast: FormulaAst) -> bool {
     let idx = ast.root.to_u64()
     if idx >= ast.nodes.len() {
         return false
     }
     match ast.nodes[idx] {
-        .Call { name, args } => {
-            let fn_name = normalize_fn_name(name)
-            fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SEQUENCE"
-                || fn_name == "TRANSPOSE" || fn_name == "MINVERSE" || fn_name == "MMULT"
-                || fn_name == "VSTACK" || fn_name == "HSTACK" || fn_name == "TOCOL" || fn_name == "TOROW"
-                || fn_name == "TAKE" || fn_name == "DROP" || fn_name == "CHOOSECOLS" || fn_name == "CHOOSEROWS"
-                || fn_name == "ANCHORARRAY"
-                || (fn_name == "SPLIT" && args.len() == 2u64)
-        }
+        .Call { .. } => is_matrix_expr_node(ast, ast.root),
         _ => false,
     }
 }
@@ -277,8 +303,8 @@ priv fn eval_sort_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, as
         let j = a
         while j > 0u64 {
             let prev_idx = order[j - 1u64]
-            let cmp = compare_values(mat[prev_idx][sort_col], mat[key_idx][sort_col])
-            let should_swap = if ascending { cmp > 0i32 } else { cmp < 0i32 }
+            let cmp = compare_sort_values(mat[prev_idx][sort_col], mat[key_idx][sort_col], !ascending)
+            let should_swap = cmp > 0i32
             if should_swap {
                 order[j] = prev_idx
                 j -= 1u64
@@ -646,6 +672,11 @@ pub fn eval_dynamic_array_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoo
     if depth >= MAX_EVAL_DEPTH {
         fail .Parse
     }
+    if fn_name == "LET" {
+        let expanded = expand_let_ast(wb, sheet_idx, eval_coord, ast, args, depth + 1u32)?
+        let (cur, body_id) = expanded
+        return eval_matrix_node(wb, sheet_idx, eval_coord, cur, body_id, depth + 1u32)?
+    }
     if fn_name == "SEQUENCE" {
         return eval_sequence_matrix(wb, sheet_idx, eval_coord, ast, args, depth)?
     }
@@ -695,6 +726,128 @@ pub fn eval_dynamic_array_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoo
         return eval_split_matrix(wb, sheet_idx, eval_coord, ast, args, depth)?
     }
     fail .Name
+}
+
+priv fn cell_val_to_arg_node(v: CellValue, text_empty: bool) -> ExprNode {
+    match v {
+        .Number { v: x } => .Number { v: x },
+        .Text { s } => .Text { s: s.clone() },
+        .Bool { b } => .Bool { b },
+        .Error { e } => .Error { e },
+        .Empty => if text_empty { .Text { s: "" } } else { .Number { v: 0.0 } },
+    }
+}
+
+priv fn is_text_empty_fn(fn_name: str) -> bool {
+    fn_name == "TRIM" || fn_name == "UPPER" || fn_name == "LOWER" || fn_name == "LEN"
+        || fn_name == "LEFT" || fn_name == "RIGHT" || fn_name == "MID" || fn_name == "SUBSTITUTE"
+        || fn_name == "REGEXMATCH" || fn_name == "REGEXTEST" || fn_name == "REGEXEXTRACT" || fn_name == "REGEXREPLACE"
+}
+
+/// Evaluates a scalar function element-by-element across array/matrix arguments using Excel broadcast dimensions.
+priv fn eval_broadcast_scalar_call(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    fn_name: str,
+    args: [u32],
+    depth: u32,
+) -> Vec<Vec<CellValue>> fails { CellError } {
+    if depth >= MAX_EVAL_DEPTH {
+        fail .Parse
+    }
+    let n_args = args.len()
+    if n_args == 0u64 {
+        fail .Value
+    }
+    let mats: Vec<Vec<Vec<CellValue>>> = []
+    let out_r: u64 = 0u64
+    let out_c: u64 = 0u64
+    for aid in args {
+        let m = eval_matrix_node(wb, sheet_idx, eval_coord, ast, aid, depth + 1u32)?
+        if m.len() > out_r { out_r = m.len() }
+        let mc = if m.len() > 0u64 { m[0u64].len() } else { 0u64 }
+        if mc > out_c { out_c = mc }
+        mats.push(move m)
+    }
+    if out_r == 0u64 || out_c == 0u64 {
+        fail .Value
+    }
+    if out_r * out_c > MAX_SPILL_CELLS {
+        fail .Ref
+    }
+    let text_empty = is_text_empty_fn(fn_name)
+    let is_unary_pred = n_args == 1u64 && (fn_name == "ISBLANK" || fn_name == "ISNUMBER" || fn_name == "ISTEXT" || fn_name == "ISERROR" || fn_name == "ISNA")
+    let out: Vec<Vec<CellValue>> = []
+    out.reserve(out_r)
+    let r: u64 = 0u64
+    while r < out_r {
+        let row_v: Vec<CellValue> = []
+        row_v.reserve(out_c)
+        let c: u64 = 0u64
+        while c < out_c {
+            if is_unary_pred {
+                let m0 = mats[0u64]
+                let mr = m0.len()
+                let mc = if mr > 0u64 { m0[0u64].len() } else { 0u64 }
+                let elem0: CellValue = if mr == 0u64 || mc == 0u64 {
+                    .Error { e: .Na }
+                } else {
+                    let rr = if r < mr { r } else if mr == 1u64 { 0u64 } else { mr }
+                    let cc = if c < mc { c } else if mc == 1u64 { 0u64 } else { mc }
+                    if rr >= mr || cc >= mc { .Error { e: .Na } } else { m0[rr][cc].clone_val() }
+                }
+                let pred_res: bool = if fn_name == "ISBLANK" {
+                    elem0 is .Empty
+                } else if fn_name == "ISNUMBER" {
+                    elem0 is .Number { .. }
+                } else if fn_name == "ISTEXT" {
+                    elem0 is .Text { .. }
+                } else if fn_name == "ISERROR" {
+                    elem0 is .Error { .. }
+                } else {
+                    elem0 is .Error { e: .Na }
+                }
+                row_v.push(.Bool { b: pred_res })
+                c += 1u64
+                continue
+            }
+            let nodes: Vec<ExprNode> = []
+            nodes.reserve(n_args + 1u64)
+            let arg_ids: Vec<u32> = []
+            arg_ids.reserve(n_args)
+            let k: u64 = 0u64
+            while k < n_args {
+                let m = mats[k]
+                let mr = m.len()
+                let mc = if mr > 0u64 { m[0u64].len() } else { 0u64 }
+                let elem: CellValue = if mr == 0u64 || mc == 0u64 {
+                    .Error { e: .Na }
+                } else {
+                    let rr = if r < mr { r } else if mr == 1u64 { 0u64 } else { mr }
+                    let cc = if c < mc { c } else if mc == 1u64 { 0u64 } else { mc }
+                    if rr >= mr || cc >= mc {
+                        .Error { e: .Na }
+                    } else {
+                        m[rr][cc].clone_val()
+                    }
+                }
+                nodes.push(cell_val_to_arg_node(elem, text_empty && k == 0u64))
+                arg_ids.push(k.to_u32())
+                k += 1u64
+            }
+            let call_node_id = nodes.len().to_u32()
+            nodes.push(.Call { name: fn_name.clone(), args: move arg_ids })
+            let tiny = FormulaAst { nodes: move nodes, root: call_node_id }
+            let ev = eval_node(wb, sheet_idx, eval_coord, tiny, call_node_id, depth + 1u32)
+            row_v.push(move ev)
+            c += 1u64
+        }
+        out.push(move row_v)
+        r += 1u64
+    }
+    out
 }
 
 /// Evaluates ANY AST node (`node_id`) into a 2D value matrix with Excel broadcasting for binary/unary array operations.
@@ -796,6 +949,11 @@ pub fn eval_matrix_node(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast
                 }
                 fail .Ref
             }
+            if fn_name == "LET" {
+                let expanded = expand_let_ast(wb, sheet_idx, eval_coord, ast, args.view_of(), depth + 1u32)?
+                let (cur, body_id) = expanded
+                return eval_matrix_node(wb, sheet_idx, eval_coord, cur, body_id, depth + 1u32)?
+            }
             if fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SEQUENCE"
                 || fn_name == "TRANSPOSE" || fn_name == "MINVERSE" || fn_name == "MMULT"
                 || fn_name == "VSTACK" || fn_name == "HSTACK" || fn_name == "TOCOL" || fn_name == "TOROW"
@@ -803,6 +961,18 @@ pub fn eval_matrix_node(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast
                 || (fn_name == "SPLIT" && args.len() == 2u64)
             {
                 return eval_dynamic_array_call(wb, sheet_idx, eval_coord, ast, fn_name, args.view_of(), depth + 1u32)?
+            }
+            if is_broadcastable_scalar_fn(fn_name) {
+                let any_matrix = for a in args {
+                    if is_matrix_expr_node(ast, a) {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if any_matrix {
+                    return eval_broadcast_scalar_call(wb, sheet_idx, eval_coord, ast, fn_name, args.view_of(), depth + 1u32)?
+                }
             }
             let sv = eval_node(wb, sheet_idx, eval_coord, ast, node_id, depth + 1u32)
             let row: Vec<CellValue> = [move sv]

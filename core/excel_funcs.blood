@@ -518,16 +518,17 @@ pub fn parse_complex_val(v: CellValue) -> Option<(f64, f64)> {
     }
 }
 
-pub fn format_complex(re: f64, im: f64) -> str {
+pub fn format_complex(re: f64, im: f64, suffix: str) -> str {
     let r = if std.f64.abs(re) < 1e-12 { 0.0 } else { re }
     let m = if std.f64.abs(im) < 1e-12 { 0.0 } else { im }
     if m == 0.0 { return format_number(r) }
+    let sfx = suffix.clone()
     let im_part = if std.f64.abs(m - 1.0) < 1e-12 {
-        "i"
+        sfx
     } else if std.f64.abs(m + 1.0) < 1e-12 {
-        "-i"
+        "-${sfx}"
     } else {
-        "${format_number(m)}i"
+        "${format_number(m)}${sfx}"
     }
     if r == 0.0 { return im_part }
     if m > 0.0 {
@@ -640,12 +641,12 @@ priv fn subst_named_in_subtrees(ast: FormulaAst, roots: [u32], target_upper: str
     FormulaAst { nodes: move nodes, root: ast.root }
 }
 
-/// Evaluates Excel 365 `=LET(name1, val1, [name2, val2, ...], calculation)` with proper nested shadowing
-/// and array/range binding preservation (e.g. `=LET(a, SEQUENCE(4,1,1,1), SUM(a*a))`).
-pub fn eval_let_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> CellValue {
+/// Expands Excel 365 `LET` bindings into a substituted AST and returns `(expanded_ast, body_node_id)`.
+/// Preserves nested shadowing and array/range bindings (e.g. `=LET(a, SEQUENCE(4), a*a)`).
+pub fn expand_let_ast(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> (FormulaAst, u32) fails { CellError } {
     let n = args.len()
     if n < 3u64 || (n & 1u64) == 0u64 {
-        return .Error { e: .Value }
+        fail .Value
     }
     let init_nodes: Vec<ExprNode> = []
     for nd in ast.nodes { init_nodes.push(clone_expr_node(nd)) }
@@ -654,10 +655,10 @@ pub fn eval_let_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: F
     let i: u64 = 0u64
     while i + 1u64 < n {
         let name_id = args[i].to_u64()
-        if name_id >= ast.nodes.len() { return .Error { e: .Value } }
+        if name_id >= ast.nodes.len() { fail .Value }
         let var_name = match ast.nodes[name_id] {
             .Named { name } => ascii_upper(strip_xlpm_prefix(name)),
-            _ => return .Error { e: .Value },
+            _ => fail .Value,
         }
         let val_id = args[i + 1u64]
         let repl_node = if is_matrix_expr_node(cur, val_id) && val_id.to_u64() < cur.nodes.len() {
@@ -677,7 +678,15 @@ pub fn eval_let_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: F
         cur = subst_named_in_subtrees(cur, target_roots.view_of(), var_name, repl_node)
         i += 2u64
     }
-    eval_node(wb, sheet_idx, eval_coord, cur, args[n - 1u64], depth + 1u32)
+    (cur, args[n - 1u64])
+}
+
+/// Evaluates Excel 365 `=LET(name1, val1, [name2, val2, ...], calculation)` with proper nested shadowing
+/// and array/range binding preservation (e.g. `=LET(a, SEQUENCE(4,1,1,1), SUM(a*a))`).
+pub fn eval_let_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> CellValue {
+    let expanded = try { expand_let_ast(wb, sheet_idx, eval_coord, ast, args, depth)? } catch { e => return .Error { e } }
+    let (cur, body_id) = expanded
+    eval_node(wb, sheet_idx, eval_coord, cur, body_id, depth + 1u32)
 }
 
 // --- 5. `INDIRECT` & `OFFSET` Dynamic Reference Resolvers ---

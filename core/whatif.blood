@@ -73,6 +73,43 @@ pub fn Workbook.describe_cell_label(wb: Workbook, sheet_idx: u64, coord: CellCoo
     }
 }
 
+/// Counts unique numeric leaf input cells feeding `start_key` transitively through formula dependencies.
+priv fn count_transitive_leaf_inputs(wb: Workbook, start_key: u64) -> u64 {
+    let visited: std.SecureMap<u64, bool> = std.SecureMap.with_key<u64, bool>(make_sip_key(0x7a12u64))
+    let queue: Vec<u64> = []
+    queue.reserve(512u64)
+    visited.insert(start_key, true)
+    queue.push(start_key)
+    let leaf_count: u64 = 0u64
+    let head: u64 = 0u64
+    while head < queue.len() && head < 512u64 {
+        let cur = queue[head]
+        head += 1u64
+        if wb.graph.deps.get_view(cur) is .Some(deps) {
+            for dk in deps.view_of() {
+                if visited.get_cloned(dk) is .Some(_) {
+                    continue
+                }
+                visited.insert(dk, true)
+                let d_sh = unpack_sheet_idx(dk).to_u64()
+                let d_coord = unpack_sheet_coord(dk)
+                if d_sh >= wb.sheets.len() {
+                    continue
+                }
+                let trimmed = wb.get_raw(d_sh, d_coord).trim()
+                if trimmed.starts_with("=") {
+                    queue.push(dk)
+                } else if wb.get_value(d_sh, d_coord) is .Number { v } {
+                    if std.f64.is_finite(v) {
+                        leaf_count += 1u64
+                    }
+                }
+            }
+        }
+    }
+    leaf_count
+}
+
 /// Picks the best default KPI target formula cell on `sheet_idx` when the active cell is not a numeric formula
 /// (e.g. on `Satışlar` selects `E8` `=SUM(E2:E6)` automatically).
 pub fn Workbook.pick_default_whatif_target(wb: Workbook, sheet_idx: u64, active: CellCoord) -> Option<CellCoord> {
@@ -87,7 +124,7 @@ pub fn Workbook.pick_default_whatif_target(wb: Workbook, sheet_idx: u64, active:
             return .Some(active)
         }
     }
-    // Otherwise scan for the formula cell with the largest transitive/direct dependency fan-in (usually Grand Total / NPV / OEE)
+    // Otherwise scan for the formula cell with the largest transitive leaf-input fan-in (ultimate KPI / Grand Total / NPV / OEE)
     let best_coord: Option<CellCoord> = .None
     let best_score: u64 = 0u64
     let (mr, mc) = wb.sheet_bounds(sheet_idx)
@@ -99,9 +136,9 @@ pub fn Workbook.pick_default_whatif_target(wb: Workbook, sheet_idx: u64, active:
             let raw = wb.get_raw(sheet_idx, coord).trim()
             if raw.starts_with("=") && wb.get_value(sheet_idx, coord) is .Number { .. } {
                 let key = pack_sheet_cell(sheet_idx.to_u32(), coord)
-                let dep_cnt: u64 = if wb.graph.deps.get_view(key) is .Some(d) { d.len() } else { 0u64 }
-                if dep_cnt > 0u64 {
-                    // Prefer primary Total / SUM / NPV KPI cells over Min/Max/Avg footer rows
+                let leaf_cnt = count_transitive_leaf_inputs(wb, key)
+                if leaf_cnt > 0u64 {
+                    // Prefer primary KPI / Total / SUM / NPV cells over Min/Max/Avg footer rows
                     let r_lbl = fold_lower_tr(wb.get_display(sheet_idx, CellCoord.new(r, 0u32)).trim())
                     let raw_up = ascii_upper(raw)
                     let tot_bonus: u64 = if r_lbl.starts_with("toplam") || r_lbl.starts_with("genel toplam") || r_lbl.starts_with("total") || raw_up.starts_with("=SUM(") || raw_up.starts_with("=TOPLA(") || raw_up.starts_with("=NPV(") {
@@ -111,7 +148,28 @@ pub fn Workbook.pick_default_whatif_target(wb: Workbook, sheet_idx: u64, active:
                     } else {
                         0u64
                     }
-                    let score = dep_cnt * 10u64 + tot_bonus + c.to_u64()
+                    let kpi_bonus: u64 = if r_lbl == "kar"
+                        || r_lbl == "kâr"
+                        || r_lbl.starts_with("net kar")
+                        || r_lbl.starts_with("net kâr")
+                        || r_lbl.starts_with("kar ")
+                        || r_lbl.starts_with("kâr ")
+                        || r_lbl == "profit"
+                        || r_lbl.starts_with("profit ")
+                        || r_lbl == "ebitda"
+                        || r_lbl == "npv"
+                        || r_lbl == "nbd"
+                        || r_lbl == "oee"
+                        || r_lbl == "toplam"
+                        || r_lbl == "genel toplam"
+                        || r_lbl == "total"
+                        || r_lbl == "grand total"
+                    {
+                        60u64
+                    } else {
+                        0u64
+                    }
+                    let score = leaf_cnt * 100u64 + tot_bonus + kpi_bonus + c.to_u64()
                     if score > best_score {
                         best_score = score
                         best_coord = .Some(coord)

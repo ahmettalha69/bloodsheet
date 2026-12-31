@@ -41,7 +41,9 @@ pub fn Workbook.run_pareto(wb: Workbook, sheet_idx: u64, label_col: u32, val_col
 
     let r: u32 = 1u32
     while r < mr {
-        if wb.is_row_hidden(sheet_idx, r) || is_summary_row(wb, sheet_idx, r, mc) {
+        let pareto_summary = is_summary_row_in_col(wb, sheet_idx, r, mc, label_col)
+            || (label_col != 0u32 && is_summary_row(wb, sheet_idx, r, mc))
+        if wb.is_row_hidden(sheet_idx, r) || pareto_summary {
             r += 1u32
             continue
         }

@@ -68,11 +68,17 @@ pub fn norm_cdf(x: f64, mean: f64, sd: f64) -> f64 {
     }
 }
 
-/// Standard normal inverse CDF `Phi^-1(p)` via Peter Acklam's rational approximation (error < 1.15e-9).
+/// Standard normal inverse CDF `Phi^-1(p)` via Peter Acklam's rational approximation refined by
+/// two Halley steps against the full-precision `math_erfc` upper tail (relative error < 1e-13).
 pub fn norm_inv(p: f64, mean: f64, sd: f64) -> Option<f64> {
     if p <= 0.0 || p >= 1.0 || sd <= 0.0 || !std.f64.is_finite(p) {
         return .None
     }
+    if p == 0.5 {
+        return .Some(mean)
+    }
+    let upper = p > 0.5
+    let q: f64 = if upper { 1.0 - p } else { p }
     let a1 = -39.69683028665376
     let a2 = 220.9460984245205
     let a3 = -275.9285104469687
@@ -99,19 +105,36 @@ pub fn norm_inv(p: f64, mean: f64, sd: f64) -> Option<f64> {
     let d4 = 3.754408661907416
 
     let p_low = 0.02425
-    let p_high = 1.0 - p_low
-    let z: f64 = if p < p_low {
-        let q = std.f64.sqrt(-2.0 * std.f64.ln(p))
-        (((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) / ((((d1 * q + d2) * q + d3) * q + d4) * q + 1.0)
-    } else if p <= p_high {
-        let q = p - 0.5
-        let r = q * q
-        (((((a1 * r + a2) * r + a3) * r + a4) * r + a5) * r + a6) * q / (((((b1 * r + b2) * r + b3) * r + b4) * r + b5) * r + 1.0)
+    let z: f64 = if q < p_low {
+        let r = std.f64.sqrt(-2.0 * std.f64.ln(q))
+        (((((c1 * r + c2) * r + c3) * r + c4) * r + c5) * r + c6) / ((((d1 * r + d2) * r + d3) * r + d4) * r + 1.0)
     } else {
-        let q = std.f64.sqrt(-2.0 * std.f64.ln(1.0 - p))
-        -(((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) / ((((d1 * q + d2) * q + d3) * q + d4) * q + 1.0)
+        let r = q - 0.5
+        let s = r * r
+        (((((a1 * s + a2) * s + a3) * s + a4) * s + a5) * s + a6) * r / (((((b1 * s + b2) * s + b3) * s + b4) * s + b5) * s + 1.0)
     }
-    .Some(mean + sd * z)
+    // Work in the positive tail: t > 0 with Q(t) = 0.5 * erfc(t / sqrt(2)) = q.
+    let t: f64 = -z
+    let inv_sqrt_2pi = 0.3989422804014327
+    let inv_sqrt_2 = 0.7071067811865476
+    let it: u32 = 0u32
+    while it < 2u32 {
+        let phi = inv_sqrt_2pi * std.f64.exp(-0.5 * t * t)
+        if phi > 1e-300 {
+            let err = 0.5 * math_erfc(t * inv_sqrt_2) - q
+            let u = err / phi
+            let denom = 1.0 - 0.5 * t * u
+            if std.f64.abs(denom) > 1e-12 {
+                let tn = t + u / denom
+                if std.f64.is_finite(tn) && tn > 0.0 {
+                    t = tn
+                }
+            }
+        }
+        it += 1u32
+    }
+    let zf: f64 = if upper { t } else { -t }
+    .Some(mean + sd * zf)
 }
 
 // --- 2. Linear Algebra & Matrix Laboratory ---
@@ -1036,8 +1059,23 @@ priv fn ec_parse_atom(mut c: ExprCursor) -> Option<f64> {
                 else if name == "ATAN" { std.f64.atan(arg) }
                 else if name == "ASIN" { if arg >= -1.0 && arg <= 1.0 { std.f64.asin(arg) } else { return .None } }
                 else if name == "ACOS" { if arg >= -1.0 && arg <= 1.0 { std.f64.acos(arg) } else { return .None } }
-                else if name == "SINH" { 0.5 * (std.f64.exp(arg) - std.f64.exp(-arg)) }
-                else if name == "COSH" { 0.5 * (std.f64.exp(arg) + std.f64.exp(-arg)) }
+                else if name == "SINH" {
+                    let ax = std.f64.abs(arg)
+                    if ax > 700.0 {
+                        let mag = std.f64.exp(ax - 0.6931471805599453)
+                        if arg < 0.0 { -mag } else { mag }
+                    } else {
+                        0.5 * (std.f64.exp(arg) - std.f64.exp(-arg))
+                    }
+                }
+                else if name == "COSH" {
+                    let ax = std.f64.abs(arg)
+                    if ax > 700.0 {
+                        std.f64.exp(ax - 0.6931471805599453)
+                    } else {
+                        0.5 * (std.f64.exp(ax) + std.f64.exp(-ax))
+                    }
+                }
                 else if name == "TANH" {
                     let ep = std.f64.exp(arg)
                     let em = std.f64.exp(-arg)

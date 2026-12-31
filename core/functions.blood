@@ -1760,9 +1760,20 @@ pub fn eval_call_ext(
         } else if fn_name == "ATAN" {
             std.f64.atan(x)
         } else if fn_name == "SINH" {
-            0.5 * (std.f64.exp(x) - std.f64.exp(-x))
+            let ax = std.f64.abs(x)
+            if ax > 700.0 {
+                let mag = std.f64.exp(ax - 0.6931471805599453)
+                if x < 0.0 { -mag } else { mag }
+            } else {
+                0.5 * (std.f64.exp(x) - std.f64.exp(-x))
+            }
         } else if fn_name == "COSH" {
-            0.5 * (std.f64.exp(x) + std.f64.exp(-x))
+            let ax = std.f64.abs(x)
+            if ax > 700.0 {
+                std.f64.exp(ax - 0.6931471805599453)
+            } else {
+                0.5 * (std.f64.exp(ax) + std.f64.exp(-ax))
+            }
         } else if fn_name == "TANH" {
             if x > 20.0 { 1.0 } else if x < -20.0 { -1.0 } else {
                 let ep = std.f64.exp(x)
@@ -2543,10 +2554,26 @@ pub fn eval_call_ext(
     }
 
     if fn_name == "COMPLEX" {
-        if args.len() != 2u64 { return .Error { e: .Value } }
+        if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
         let re = try { eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
         let im = try { eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()? } catch { e => return .Error { e } }
-        return .Text { s: format_complex(re, im) }
+        let suffix = "i"
+        if args.len() == 3u64 {
+            let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+            if sv is .Error { e } { return .Error { e } }
+            if sv is .Text { s } {
+                if s == "i" {
+                    suffix = "i"
+                } else if s == "j" {
+                    suffix = "j"
+                } else {
+                    return .Error { e: .Value }
+                }
+            } else {
+                return .Error { e: .Value }
+            }
+        }
+        return .Text { s: format_complex(re, im, suffix) }
     }
 
     if fn_name == "IMREAL" || fn_name == "IMAGINARY" || fn_name == "IMABS" || fn_name == "IMCONJUGATE" || fn_name == "IMARGUMENT" || fn_name == "IMSQRT" {
@@ -2556,7 +2583,7 @@ pub fn eval_call_ext(
         let .Some((re, im)) = parse_complex_val(cv) else { return .Error { e: .Num } }
         if fn_name == "IMREAL" { return .Number { v: re } }
         if fn_name == "IMAGINARY" { return .Number { v: im } }
-        if fn_name == "IMCONJUGATE" { return .Text { s: format_complex(re, -im) } }
+        if fn_name == "IMCONJUGATE" { return .Text { s: format_complex(re, -im, "i") } }
         if fn_name == "IMARGUMENT" {
             if re == 0.0 && im == 0.0 { return .Error { e: .DivZero } }
             return .Number { v: std.f64.atan2(im, re) }
@@ -2570,7 +2597,7 @@ pub fn eval_call_ext(
         // IMSQRT: sqrt(r) * (cos(theta/2) + i*sin(theta/2))
         let half_th = 0.5 * std.f64.atan2(im, re)
         let sr = std.f64.sqrt(mod_v)
-        return .Text { s: format_complex(sr * std.f64.cos(half_th), sr * std.f64.sin(half_th)) }
+        return .Text { s: format_complex(sr * std.f64.cos(half_th), sr * std.f64.sin(half_th), "i") }
     }
 
     if fn_name == "IMSUB" || fn_name == "IMDIV" {
@@ -2581,10 +2608,10 @@ pub fn eval_call_ext(
         if v2 is .Error { e } { return .Error { e } }
         let .Some((r1, i1)) = parse_complex_val(v1) else { return .Error { e: .Num } }
         let .Some((r2, i2)) = parse_complex_val(v2) else { return .Error { e: .Num } }
-        if fn_name == "IMSUB" { return .Text { s: format_complex(r1 - r2, i1 - i2) } }
+        if fn_name == "IMSUB" { return .Text { s: format_complex(r1 - r2, i1 - i2, "i") } }
         let d = r2 * r2 + i2 * i2
         if d == 0.0 { return .Error { e: .DivZero } }
-        return .Text { s: format_complex((r1 * r2 + i1 * i2) / d, (i1 * r2 - r1 * i2) / d) }
+        return .Text { s: format_complex((r1 * r2 + i1 * i2) / d, (i1 * r2 - r1 * i2) / d, "i") }
     }
 
     if fn_name == "IMSUM" || fn_name == "IMPRODUCT" {
@@ -2606,7 +2633,7 @@ pub fn eval_call_ext(
                 acc_i = ni
             }
         }
-        return .Text { s: format_complex(acc_r, acc_i) }
+        return .Text { s: format_complex(acc_r, acc_i, "i") }
     }
 
     if fn_name == "SPARKLINE" {
@@ -2827,7 +2854,7 @@ priv fn func_catalog() -> Vec<FuncHint> {
         FuncHint { name: "STEYX", sig: "STEYX(bilinen_y, bilinen_x)", desc: "Doğrusal regresyon standart hatası" },
         FuncHint { name: "XNPV", sig: "XNPV(oran, nakitler, tarihler)", desc: "Düzensiz tarihli Net Bugünkü Değer" },
         FuncHint { name: "XIRR", sig: "XIRR(nakitler, tarihler, [tahmin])", desc: "Düzensiz tarihli İç Verim Oranı" },
-        FuncHint { name: "COMPLEX", sig: "COMPLEX(gerçel, sanal)", desc: "Karmaşık sayı oluştur (a+bi)" },
+        FuncHint { name: "COMPLEX", sig: "COMPLEX(gerçel, sanal, [sonek])", desc: "Karmaşık sayı oluştur (a+bi / a+bj)" },
         FuncHint { name: "IMREAL", sig: "IMREAL(karmaşık)", desc: "Karmaşık sayının gerçel kısmı" },
         FuncHint { name: "IMAGINARY", sig: "IMAGINARY(karmaşık)", desc: "Karmaşık sayının sanal kısmı" },
         FuncHint { name: "IMABS", sig: "IMABS(karmaşık)", desc: "Karmaşık sayı modülü |z|" },
