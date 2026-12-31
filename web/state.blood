@@ -285,6 +285,9 @@ pub enum Msg {
     IeUslChange { change: ui.FieldChange },
     ApplyIeSpec,
     RunIeLpPreset { preset: u8 },
+    ReadIeLpFromSheet,
+    ToggleIeLpMaximize,
+    CycleIeSpcSubgroup,
     ExportLpSheet,
     ToggleMathPanel,
     OpenMathTab { tab: MathTab },
@@ -402,6 +405,10 @@ pub struct AppModel {
     pub ie_usl_field: ui.TextField = ui.TextField {}
     pub ie_lp_preset: u8 = 0u8
     pub ie_lp: core.LpSolution = core.LpSolution {}
+    pub ie_lp_source: u8 = 0u8
+    pub ie_lp_max: bool = true
+    pub ie_lp_msg: str = ""
+    pub ie_spc_subgroup: u32 = 1u32
     pub math_open: bool = false
     pub panel_x: f32 = -1.0
     pub panel_y: f32 = -1.0

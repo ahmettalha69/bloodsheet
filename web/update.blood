@@ -2553,7 +2553,7 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             }
         }
         .ExportSpcSheet => {
-            if s.ie_spc.n >= 2u32 {
+            if s.ie_spc.n >= 2u32 && s.ie_spc.points.len() >= 1u64 {
                 let prev_sh = s.wb.active_sheet
                 let prev_cnt = s.wb.sheets.len()
                 let undo_before = s.wb.undo_stack.len()
@@ -2576,19 +2576,73 @@ pub fn on(mut s: AppModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .ApplyIeSpec => {
             ie_refresh(mut s)
             s.status_msg = if s.ie_spc.has_spec {
-                "SPC spesifikasyon uygulandı · Cp=${core.format_number(std.f64.round(s.ie_spc.cp * 100.0) / 100.0)} · Cpk=${core.format_number(std.f64.round(s.ie_spc.cpk * 100.0) / 100.0)}"
+                "SPC spesifikasyon uygulandı · Cp=${core.format_number(std.f64.round(s.ie_spc.cp * 100.0) / 100.0)} · Cpk=${core.format_number(std.f64.round(s.ie_spc.cpk * 100.0) / 100.0)} · Pp=${core.format_number(std.f64.round(s.ie_spc.pp * 100.0) / 100.0)} · Ppk=${core.format_number(std.f64.round(s.ie_spc.ppk * 100.0) / 100.0)}"
             } else {
                 "Geçerli sayısal LSL < USL girin"
             }
             cmds.focus(ui.Id.none())
         }
+        .CycleIeSpcSubgroup => {
+            s.ie_spc_subgroup = if s.ie_spc_subgroup >= 5u32 { 1u32 } else { s.ie_spc_subgroup + 1u32 }
+            ie_refresh(mut s)
+            s.status_msg = if s.ie_spc.subgroup_size > 1u32 {
+                "SPC kontrol grafiği: Xbar-R (n=${s.ie_spc.subgroup_size})"
+            } else {
+                "SPC kontrol grafiği: I-MR (n=1)"
+            }
+        }
         .RunIeLpPreset { preset } => {
             s.ie_lp_preset = preset
-            s.ie_lp = core.solve_lp_simplex(core.make_ie_lp_preset(preset))
-            s.status_msg = "Simplex LP çözüldü: Z* = ${core.format_number(std.f64.round(s.ie_lp.optimal_z * 100.0) / 100.0)} (${s.ie_lp.iterations} iterasyon)"
+            s.ie_lp_source = 0u8
+            s.ie_lp_max = true
+            s.ie_lp_msg = ""
+            let prob = core.make_ie_lp_preset(preset)
+            prob.maximize = true
+            s.ie_lp = core.solve_general_lp(prob)
+            s.status_msg = ie_lp_result_msg(s.ie_lp.optimal, s.ie_lp.is_max, s.ie_lp.optimal_z, s.ie_lp.iterations, s.ie_lp.infeasible, s.ie_lp.unbounded)
+        }
+        .ReadIeLpFromSheet => {
+            let sh = s.wb.active_sheet
+            if core.parse_lp_from_sheet(s.wb, sh) is .Some(prob) {
+                s.ie_lp_source = 1u8
+                s.ie_lp_max = prob.maximize
+                s.ie_lp_msg = ""
+                s.ie_lp = core.solve_general_lp(prob)
+                s.status_msg = ie_lp_result_msg(s.ie_lp.optimal, s.ie_lp.is_max, s.ie_lp.optimal_z, s.ie_lp.iterations, s.ie_lp.infeasible, s.ie_lp.unbounded)
+            } else {
+                s.ie_lp_source = 2u8
+                s.ie_lp = core.LpSolution {}
+                s.ie_lp_msg = "Geçerli LP tablosu bulunamadı: satır 1'de Kısıt/Amaç, x1..xn, İşaret (<=, >=, =), RHS başlıkları ve bir Amaç/MAX/MIN satırı gerekli."
+                s.status_msg = "LP tablosu okunamadı: aktif sayfada geçerli bir LP tablosu yok"
+            }
+        }
+        .ToggleIeLpMaximize => {
+            s.ie_lp_max = !s.ie_lp_max
+            if s.ie_lp_source == 0u8 {
+                let prob = core.make_ie_lp_preset(s.ie_lp_preset)
+                prob.maximize = s.ie_lp_max
+                s.ie_lp = core.solve_general_lp(prob)
+                s.ie_lp_msg = ""
+                s.status_msg = ie_lp_result_msg(s.ie_lp.optimal, s.ie_lp.is_max, s.ie_lp.optimal_z, s.ie_lp.iterations, s.ie_lp.infeasible, s.ie_lp.unbounded)
+            } else if s.ie_lp_source == 1u8 {
+                let sh = s.wb.active_sheet
+                if core.parse_lp_from_sheet(s.wb, sh) is .Some(prob2) {
+                    prob2.maximize = s.ie_lp_max
+                    s.ie_lp = core.solve_general_lp(prob2)
+                    s.ie_lp_msg = ""
+                    s.status_msg = ie_lp_result_msg(s.ie_lp.optimal, s.ie_lp.is_max, s.ie_lp.optimal_z, s.ie_lp.iterations, s.ie_lp.infeasible, s.ie_lp.unbounded)
+                } else {
+                    s.ie_lp_source = 2u8
+                    s.ie_lp = core.LpSolution {}
+                    s.ie_lp_msg = "Geçerli LP tablosu bulunamadı: satır 1'de Kısıt/Amaç, x1..xn, İşaret (<=, >=, =), RHS başlıkları ve bir Amaç/MAX/MIN satırı gerekli."
+                    s.status_msg = "LP tablosu okunamadı: aktif sayfada geçerli bir LP tablosu yok"
+                }
+            } else {
+                s.status_msg = "Önce bir LP modeli seçin veya Sayfadan Oku ile geçerli bir tablo yükleyin"
+            }
         }
         .ExportLpSheet => {
-            if s.ie_lp.optimal {
+            if s.ie_lp.optimal || s.ie_lp.infeasible || s.ie_lp.unbounded {
                 let prev_sh = s.wb.active_sheet
                 let prev_cnt = s.wb.sheets.len()
                 let undo_before = s.wb.undo_stack.len()
@@ -3072,9 +3126,24 @@ priv fn ie_refresh(mut s: AppModel) {
     s.ie_pareto = s.wb.run_pareto(sh, s.ie_label_col, s.ie_val_col)
     let lsl_opt = core.parse_f64_strict(s.ie_lsl_field.value.trim())
     let usl_opt = core.parse_f64_strict(s.ie_usl_field.value.trim())
-    s.ie_spc = s.wb.run_spc(sh, s.ie_val_col, lsl_opt, usl_opt)
-    if !s.ie_lp.optimal {
-        s.ie_lp = core.solve_lp_simplex(core.make_ie_lp_preset(s.ie_lp_preset))
+    s.ie_spc = s.wb.run_spc_subgrouped(sh, s.ie_val_col, lsl_opt, usl_opt, s.ie_spc_subgroup)
+    if s.ie_lp_source == 0u8 && !s.ie_lp.optimal {
+        let prob = core.make_ie_lp_preset(s.ie_lp_preset)
+        prob.maximize = s.ie_lp_max
+        s.ie_lp = core.solve_general_lp(prob)
+    }
+}
+
+priv fn ie_lp_result_msg(optimal: bool, is_max: bool, z: f64, iters: u32, infeasible: bool, unbounded: bool) -> str {
+    if optimal {
+        let dir = if is_max { "MAX" } else { "MIN" }
+        "Simplex LP (${dir}) çözüldü: Z* = ${core.format_number(std.f64.round(z * 100.0) / 100.0)} (${iters} iterasyon)"
+    } else if infeasible {
+        "LP çözülemedi: UYGUNSUZ (Infeasible — Faz 1 yapay toplamı > 1e-7)"
+    } else if unbounded {
+        "LP çözülemedi: SINIRSIZ (Unbounded)"
+    } else {
+        "LP çözülemedi: geçersiz model veya boş kısıt"
     }
 }
 

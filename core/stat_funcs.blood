@@ -1,0 +1,778 @@
+namespace core
+
+// --- Statistical Distributions & Math Extensions (`caps: []`, Pure Blood) ---
+// High-precision regularized incomplete beta/gamma helpers and Excel-compatible
+// left/right tail quantiles for F, Chi-Square, Log-Normal, Exponential, Weibull,
+// Gamma, Beta, Binomial, Hypergeometric, Negative Binomial, ERF/ERFC, FACT, LOG2.
+
+// --- 1. High-precision special functions ---
+
+priv fn stat_betacf(a: f64, b: f64, x: f64) -> f64 {
+    let fpmin = 1e-300
+    let qab = a + b
+    let qap = a + 1.0
+    let qam = a - 1.0
+    let c: f64 = 1.0
+    let d: f64 = 1.0 - qab * x / qap
+    if std.f64.abs(d) < fpmin { d = fpmin }
+    d = 1.0 / d
+    let h = d
+    let m: u32 = 1u32
+    while m <= 500u32 {
+        let mf = m.to_f64()
+        let m2 = 2.0 * mf
+        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if std.f64.abs(d) < fpmin { d = fpmin }
+        c = 1.0 + aa / c
+        if std.f64.abs(c) < fpmin { c = fpmin }
+        d = 1.0 / d
+        h = h * d * c
+        let aa2 = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa2 * d
+        if std.f64.abs(d) < fpmin { d = fpmin }
+        c = 1.0 + aa2 / c
+        if std.f64.abs(c) < fpmin { c = fpmin }
+        d = 1.0 / d
+        let del = d * c
+        h = h * del
+        if std.f64.abs(del - 1.0) < 1e-15 {
+            break
+        }
+        m += 1u32
+    }
+    h
+}
+
+/// Regularized incomplete beta function `I_x(a, b)` (continued fraction to ~1e-15).
+priv fn stat_reg_inc_beta(a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    if x >= 1.0 { return 1.0 }
+    let lbt = math_ln_gamma(a + b) - math_ln_gamma(a) - math_ln_gamma(b)
+        + a * std.f64.ln(x) + b * std.f64.ln(1.0 - x)
+    let bt = std.f64.exp(lbt)
+    let r: f64 = if x < (a + 1.0) / (a + b + 2.0) {
+        bt * stat_betacf(a, b, x) / a
+    } else {
+        1.0 - bt * stat_betacf(b, a, 1.0 - x) / b
+    }
+    if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+}
+
+priv fn stat_gamma_p_series(a: f64, x: f64) -> f64 {
+    let gln = math_ln_gamma(a)
+    let ap = a
+    let sum = 1.0 / a
+    let del = sum
+    let n: u32 = 1u32
+    while n <= 5000u32 {
+        ap += 1.0
+        del = del * x / ap
+        sum += del
+        if std.f64.abs(del) < std.f64.abs(sum) * 1e-16 {
+            break
+        }
+        n += 1u32
+    }
+    let r = sum * std.f64.exp(-x + a * std.f64.ln(x) - gln)
+    if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+}
+
+priv fn stat_gamma_q_cf(a: f64, x: f64) -> f64 {
+    let gln = math_ln_gamma(a)
+    let fpmin = 1e-300
+    let b = x + 1.0 - a
+    let c = 1.0 / fpmin
+    let d = 1.0 / b
+    let h = d
+    let i: u32 = 1u32
+    while i <= 5000u32 {
+        let fi = i.to_f64()
+        let an = -fi * (fi - a)
+        b += 2.0
+        d = an * d + b
+        if std.f64.abs(d) < fpmin { d = fpmin }
+        c = b + an / c
+        if std.f64.abs(c) < fpmin { c = fpmin }
+        d = 1.0 / d
+        let del = d * c
+        h = h * del
+        if std.f64.abs(del - 1.0) < 1e-15 {
+            break
+        }
+        i += 1u32
+    }
+    let q = std.f64.exp(-x + a * std.f64.ln(x) - gln) * h
+    if q < 0.0 { 0.0 } else if q > 1.0 { 1.0 } else { q }
+}
+
+/// Regularized lower incomplete gamma `P(a, x)`.
+priv fn stat_reg_inc_gamma_p(a: f64, x: f64) -> f64 {
+    if x <= 0.0 || a <= 0.0 { return 0.0 }
+    if x < a + 1.0 {
+        stat_gamma_p_series(a, x)
+    } else {
+        let q = stat_gamma_q_cf(a, x)
+        let p = 1.0 - q
+        if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
+    }
+}
+
+/// Regularized upper incomplete gamma `Q(a, x)`.
+priv fn stat_reg_inc_gamma_q(a: f64, x: f64) -> f64 {
+    if a <= 0.0 { return 0.0 }
+    if x <= 0.0 { return 1.0 }
+    if x < a + 1.0 {
+        let p = stat_gamma_p_series(a, x)
+        let q = 1.0 - p
+        if q < 0.0 { 0.0 } else if q > 1.0 { 1.0 } else { q }
+    } else {
+        stat_gamma_q_cf(a, x)
+    }
+}
+
+/// F distribution lower-tail CDF `P(F <= x)` computed directly without upper tail cancellation.
+priv fn stat_f_cdf(x: f64, d1: f64, d2: f64) -> f64 {
+    if x <= 0.0 || d1 < 1.0 || d2 < 1.0 { return 0.0 }
+    let z = (d1 * x) / (d1 * x + d2)
+    stat_reg_inc_beta(0.5 * d1, 0.5 * d2, z)
+}
+
+/// F distribution upper-tail survival `P(F >= x)` computed directly.
+priv fn stat_f_rt(x: f64, d1: f64, d2: f64) -> f64 {
+    if d1 < 1.0 || d2 < 1.0 { return 0.0 }
+    if x <= 0.0 { return 1.0 }
+    let z = d2 / (d1 * x + d2)
+    stat_reg_inc_beta(0.5 * d2, 0.5 * d1, z)
+}
+
+/// Chi-Square lower-tail CDF `P(X <= x)`.
+priv fn stat_chisq_cdf(x: f64, df: f64) -> f64 {
+    if x <= 0.0 || df < 1.0 { return 0.0 }
+    stat_reg_inc_gamma_p(0.5 * df, 0.5 * x)
+}
+
+/// Chi-Square upper-tail survival `P(X >= x)`.
+priv fn stat_chisq_rt(x: f64, df: f64) -> f64 {
+    if df < 1.0 { return 0.0 }
+    if x <= 0.0 { return 1.0 }
+    stat_reg_inc_gamma_q(0.5 * df, 0.5 * x)
+}
+
+/// High-precision error function `erf(x)` (no catastrophic `1 - erfc` near 0).
+priv fn stat_erf(x: f64) -> f64 {
+    if x == 0.0 { return 0.0 }
+    let sign: f64 = if x < 0.0 { -1.0 } else { 1.0 }
+    let ax = std.f64.abs(x)
+    if ax >= 2.2 {
+        return sign * (1.0 - math_erfc(ax))
+    }
+    let two_x2 = 2.0 * ax * ax
+    let term: f64 = 1.0
+    let sum: f64 = 1.0
+    let k: u32 = 1u32
+    while k <= 60u32 {
+        term = term * two_x2 / (2u32 * k + 1u32).to_f64()
+        sum += term
+        if term < 1e-17 * sum {
+            break
+        }
+        k += 1u32
+    }
+    let erf_v = (2.0 / std.f64.sqrt(std.f64.PI)) * std.f64.exp(-(ax * ax)) * ax * sum
+    sign * erf_v
+}
+
+/// `ln(C(n, k))` via log-gamma (overflow-safe for large populations).
+priv fn stat_ln_comb(n: u64, k: u64) -> f64 {
+    if k > n { return -1e300 }
+    let nf = n.to_f64()
+    let kf = k.to_f64()
+    math_ln_gamma(nf + 1.0) - math_ln_gamma(kf + 1.0) - math_ln_gamma(nf - kf + 1.0)
+}
+
+// --- 2. Tail-precision inverse distributions ---
+
+/// Left-tail inverse F distribution: finds `x >= 0` with `P(F <= x) == p`.
+/// Uses lower-tail CDF for `p <= 0.5` and direct upper-tail survival for `p > 0.5`.
+priv fn stat_f_inv(p: f64, d1: f64, d2: f64) -> Option<f64> {
+    if p <= 0.0 || p >= 1.0 || d1 < 1.0 || d2 < 1.0 || !std.f64.is_finite(p) { return .None }
+    let lo: f64 = 0.0
+    let hi: f64 = 1.0
+    let expand: u32 = 0u32
+    if p <= 0.5 {
+        while stat_f_cdf(hi, d1, d2) < p && expand < 200u32 {
+            hi = hi * 2.0
+            expand += 1u32
+        }
+        if !std.f64.is_finite(hi) { return .None }
+        let it: u32 = 0u32
+        while it < 240u32 {
+            let mid = 0.5 * (lo + hi)
+            if mid <= 0.0 { break }
+            if stat_f_cdf(mid, d1, d2) < p {
+                lo = mid
+            } else {
+                hi = mid
+            }
+            if hi - lo <= 1e-14 * mid {
+                break
+            }
+            it += 1u32
+        }
+        return .Some(0.5 * (lo + hi))
+    }
+    let q = 1.0 - p
+    while stat_f_rt(hi, d1, d2) > q && expand < 200u32 {
+        hi = hi * 2.0
+        expand += 1u32
+    }
+    if !std.f64.is_finite(hi) { return .None }
+    let it: u32 = 0u32
+    while it < 240u32 {
+        let mid = 0.5 * (lo + hi)
+        if mid <= 0.0 { break }
+        if stat_f_rt(mid, d1, d2) > q {
+            lo = mid
+        } else {
+            hi = mid
+        }
+        if hi - lo <= 1e-14 * mid {
+            break
+        }
+        it += 1u32
+    }
+    .Some(0.5 * (lo + hi))
+}
+
+/// Left-tail inverse Chi-Square distribution: finds `x >= 0` with `P(X <= x) == p`.
+priv fn stat_chisq_inv(p: f64, df: f64) -> Option<f64> {
+    if p <= 0.0 || p >= 1.0 || df < 1.0 || !std.f64.is_finite(p) { return .None }
+    let lo: f64 = 0.0
+    let hi: f64 = if df > 1.0 { df } else { 1.0 }
+    let expand: u32 = 0u32
+    if p <= 0.5 {
+        while stat_chisq_cdf(hi, df) < p && expand < 200u32 {
+            hi = hi * 2.0
+            expand += 1u32
+        }
+        if !std.f64.is_finite(hi) { return .None }
+        let it: u32 = 0u32
+        while it < 240u32 {
+            let mid = 0.5 * (lo + hi)
+            if mid <= 0.0 { break }
+            if stat_chisq_cdf(mid, df) < p {
+                lo = mid
+            } else {
+                hi = mid
+            }
+            if hi - lo <= 1e-14 * mid {
+                break
+            }
+            it += 1u32
+        }
+        return .Some(0.5 * (lo + hi))
+    }
+    let q = 1.0 - p
+    while stat_chisq_rt(hi, df) > q && expand < 200u32 {
+        hi = hi * 2.0
+        expand += 1u32
+    }
+    if !std.f64.is_finite(hi) { return .None }
+    let it: u32 = 0u32
+    while it < 240u32 {
+        let mid = 0.5 * (lo + hi)
+        if mid <= 0.0 { break }
+        if stat_chisq_rt(mid, df) > q {
+            lo = mid
+        } else {
+            hi = mid
+        }
+        if hi - lo <= 1e-14 * mid {
+            break
+        }
+        it += 1u32
+    }
+    .Some(0.5 * (lo + hi))
+}
+
+/// Left-tail inverse Gamma distribution: finds `x >= 0` with `P(X <= x) == p`.
+priv fn stat_gamma_inv(p: f64, alpha: f64, beta: f64) -> Option<f64> {
+    if p <= 0.0 || p >= 1.0 || alpha <= 0.0 || beta <= 0.0 || !std.f64.is_finite(p) { return .None }
+    let lo: f64 = 0.0
+    let hi: f64 = if alpha * beta > 1.0 { alpha * beta } else { 1.0 }
+    let expand: u32 = 0u32
+    if p <= 0.5 {
+        while stat_reg_inc_gamma_p(alpha, hi / beta) < p && expand < 200u32 {
+            hi = hi * 2.0
+            expand += 1u32
+        }
+        if !std.f64.is_finite(hi) { return .None }
+        let it: u32 = 0u32
+        while it < 240u32 {
+            let mid = 0.5 * (lo + hi)
+            if mid <= 0.0 { break }
+            if stat_reg_inc_gamma_p(alpha, mid / beta) < p {
+                lo = mid
+            } else {
+                hi = mid
+            }
+            if hi - lo <= 1e-14 * mid {
+                break
+            }
+            it += 1u32
+        }
+        return .Some(0.5 * (lo + hi))
+    }
+    let q = 1.0 - p
+    while stat_reg_inc_gamma_q(alpha, hi / beta) > q && expand < 200u32 {
+        hi = hi * 2.0
+        expand += 1u32
+    }
+    if !std.f64.is_finite(hi) { return .None }
+    let it: u32 = 0u32
+    while it < 240u32 {
+        let mid = 0.5 * (lo + hi)
+        if mid <= 0.0 { break }
+        if stat_reg_inc_gamma_q(alpha, mid / beta) > q {
+            lo = mid
+        } else {
+            hi = mid
+        }
+        if hi - lo <= 1e-14 * mid {
+            break
+        }
+        it += 1u32
+    }
+    .Some(0.5 * (lo + hi))
+}
+
+// --- 3. Formula argument helpers ---
+
+priv fn stat_num_arg(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, arg_id: u32, depth: u32) -> f64 fails { CellError } {
+    eval_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32).to_number()?
+}
+
+priv fn stat_bool_arg(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, arg_id: u32, depth: u32) -> bool fails { CellError } {
+    eval_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32).to_bool()?
+}
+
+priv fn stat_all_finite2(a: f64, b: f64) -> bool {
+    std.f64.is_finite(a) && std.f64.is_finite(b)
+}
+
+// --- 4. Extended statistical / mathematical evaluator ---
+
+priv fn eval_stat_ext_impl(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    fn_name: str,
+    args: [u32],
+    depth: u32,
+) -> Option<CellValue> fails { CellError } {
+    // F.INV(p, df1, df2) — left-tail F quantile
+    if fn_name == "F.INV" {
+        if args.len() != 3u64 { fail .Value }
+        let p = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        let d1 = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)?
+        let d2 = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[2u64], depth)?
+        if !std.f64.is_finite(p) || !stat_all_finite2(d1, d2) || p < 0.0 || p > 1.0 || d1 < 1.0 || d2 < 1.0 {
+            fail .Num
+        }
+        if p == 0.0 { return .Some(.Number { v: 0.0 }) }
+        if p >= 1.0 { fail .Num }
+        let .Some(v) = stat_f_inv(p, d1, d2) else { fail .Num }
+        if !std.f64.is_finite(v) { fail .Num }
+        return .Some(.Number { v })
+    }
+
+    // CHISQ.INV(p, df) — left-tail Chi-Square quantile
+    if fn_name == "CHISQ.INV" {
+        if args.len() != 2u64 { fail .Value }
+        let p = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        let df = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)?
+        if !std.f64.is_finite(p) || !std.f64.is_finite(df) || p < 0.0 || p > 1.0 || df < 1.0 {
+            fail .Num
+        }
+        if p == 0.0 { return .Some(.Number { v: 0.0 }) }
+        if p >= 1.0 { fail .Num }
+        let .Some(v) = stat_chisq_inv(p, df) else { fail .Num }
+        if !std.f64.is_finite(v) { fail .Num }
+        return .Some(.Number { v })
+    }
+
+    // LOGNORM.DIST(x, mean, sd, cumulative)
+    if fn_name == "LOGNORM.DIST" {
+        if args.len() != 4u64 { fail .Value }
+        let x = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        let mean = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)?
+        let sd = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[2u64], depth)?
+        let is_cum = stat_bool_arg(wb, sheet_idx, eval_coord, ast, args[3u64], depth)?
+        if x <= 0.0 || sd <= 0.0 || !std.f64.is_finite(x) || !stat_all_finite2(mean, sd) {
+            fail .Num
+        }
+        let lx = std.f64.ln(x)
+        let res: f64 = if is_cum {
+            norm_cdf(lx, mean, sd)
+        } else {
+            norm_pdf(lx, mean, sd) / x
+        }
+        if !std.f64.is_finite(res) { fail .Num }
+        return .Some(.Number { v: res })
+    }
+
+    // LOGNORM.INV(p, mean, sd)
+    if fn_name == "LOGNORM.INV" {
+        if args.len() != 3u64 { fail .Value }
+        let p = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        let mean = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)?
+        let sd = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[2u64], depth)?
+        if p <= 0.0 || p >= 1.0 || sd <= 0.0 || !std.f64.is_finite(p) || !stat_all_finite2(mean, sd) {
+            fail .Num
+        }
+        let .Some(z) = norm_inv(p, 0.0, 1.0) else { fail .Num }
+        let res = std.f64.exp(mean + sd * z)
+        if !std.f64.is_finite(res) { fail .Num }
+        return .Some(.Number { v: res })
+    }
+
+    // EXPON.DIST(x, lambda, cumulative)
+    if fn_name == "EXPON.DIST" {
+        if args.len() != 3u64 { fail .Value }
+        let x = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        let lam = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)?
+        let is_cum = stat_bool_arg(wb, sheet_idx, eval_coord, ast, args[2u64], depth)?
+        if x < 0.0 || lam <= 0.0 || !stat_all_finite2(x, lam) { fail .Num }
+        let res: f64 = if is_cum {
+            1.0 - std.f64.exp(-lam * x)
+        } else {
+            lam * std.f64.exp(-lam * x)
+        }
+        if !std.f64.is_finite(res) { fail .Num }
+        return .Some(.Number { v: res })
+    }
+
+    // WEIBULL.DIST(x, alpha, beta, cumulative)
+    if fn_name == "WEIBULL.DIST" {
+        if args.len() != 4u64 { fail .Value }
+        let x = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        let alpha = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)?
+        let beta = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[2u64], depth)?
+        let is_cum = stat_bool_arg(wb, sheet_idx, eval_coord, ast, args[3u64], depth)?
+        if x < 0.0 || alpha <= 0.0 || beta <= 0.0 || !std.f64.is_finite(x) || !stat_all_finite2(alpha, beta) {
+            fail .Num
+        }
+        if is_cum {
+            if x == 0.0 { return .Some(.Number { v: 0.0 }) }
+            let t = std.f64.pow(x / beta, alpha)
+            let res = 1.0 - std.f64.exp(-t)
+            if !std.f64.is_finite(res) { fail .Num }
+            return .Some(.Number { v: res })
+        }
+        if x == 0.0 {
+            if alpha < 1.0 { fail .Num }
+            if alpha == 1.0 { return .Some(.Number { v: 1.0 / beta }) }
+            return .Some(.Number { v: 0.0 })
+        }
+        let t = std.f64.pow(x / beta, alpha)
+        let res = (alpha / beta) * std.f64.pow(x / beta, alpha - 1.0) * std.f64.exp(-t)
+        if !std.f64.is_finite(res) { fail .Num }
+        return .Some(.Number { v: res })
+    }
+
+    // GAMMA.DIST(x, alpha, beta, cumulative)
+    if fn_name == "GAMMA.DIST" {
+        if args.len() != 4u64 { fail .Value }
+        let x = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        let alpha = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)?
+        let beta = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[2u64], depth)?
+        let is_cum = stat_bool_arg(wb, sheet_idx, eval_coord, ast, args[3u64], depth)?
+        if x < 0.0 || alpha <= 0.0 || beta <= 0.0 || !std.f64.is_finite(x) || !stat_all_finite2(alpha, beta) {
+            fail .Num
+        }
+        if is_cum {
+            let res = stat_reg_inc_gamma_p(alpha, x / beta)
+            if !std.f64.is_finite(res) { fail .Num }
+            return .Some(.Number { v: res })
+        }
+        if x == 0.0 {
+            if alpha < 1.0 { fail .Num }
+            if alpha == 1.0 { return .Some(.Number { v: 1.0 / beta }) }
+            return .Some(.Number { v: 0.0 })
+        }
+        let log_pdf = (alpha - 1.0) * std.f64.ln(x) - x / beta - alpha * std.f64.ln(beta) - math_ln_gamma(alpha)
+        let res = std.f64.exp(log_pdf)
+        if !std.f64.is_finite(res) { fail .Num }
+        return .Some(.Number { v: res })
+    }
+
+    // GAMMA.INV(p, alpha, beta)
+    if fn_name == "GAMMA.INV" {
+        if args.len() != 3u64 { fail .Value }
+        let p = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        let alpha = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)?
+        let beta = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[2u64], depth)?
+        if !std.f64.is_finite(p) || !stat_all_finite2(alpha, beta) || p < 0.0 || p >= 1.0 || alpha <= 0.0 || beta <= 0.0 {
+            fail .Num
+        }
+        if p == 0.0 { return .Some(.Number { v: 0.0 }) }
+        let .Some(v) = stat_gamma_inv(p, alpha, beta) else { fail .Num }
+        if !std.f64.is_finite(v) { fail .Num }
+        return .Some(.Number { v })
+    }
+
+    // GAMMALN(x)
+    if fn_name == "GAMMALN" {
+        if args.len() != 1u64 { fail .Value }
+        let x = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        if x <= 0.0 || !std.f64.is_finite(x) { fail .Num }
+        let res = math_ln_gamma(x)
+        if !std.f64.is_finite(res) { fail .Num }
+        return .Some(.Number { v: res })
+    }
+
+    // BETA.DIST(x, alpha, beta, cumulative, [A=0], [B=1])
+    if fn_name == "BETA.DIST" {
+        if args.len() < 4u64 || args.len() > 6u64 { fail .Value }
+        let x = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        let alpha = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)?
+        let beta = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[2u64], depth)?
+        let is_cum = stat_bool_arg(wb, sheet_idx, eval_coord, ast, args[3u64], depth)?
+        let a_bound: f64 = if args.len() >= 5u64 {
+            stat_num_arg(wb, sheet_idx, eval_coord, ast, args[4u64], depth)?
+        } else {
+            0.0
+        }
+        let b_bound: f64 = if args.len() >= 6u64 {
+            stat_num_arg(wb, sheet_idx, eval_coord, ast, args[5u64], depth)?
+        } else {
+            1.0
+        }
+        if !std.f64.is_finite(x) || !stat_all_finite2(alpha, beta) || !stat_all_finite2(a_bound, b_bound)
+            || alpha <= 0.0 || beta <= 0.0 || a_bound >= b_bound || x < a_bound || x > b_bound {
+            fail .Num
+        }
+        let span = b_bound - a_bound
+        let z = (x - a_bound) / span
+        if is_cum {
+            if z <= 0.0 { return .Some(.Number { v: 0.0 }) }
+            if z >= 1.0 { return .Some(.Number { v: 1.0 }) }
+            let res = stat_reg_inc_beta(alpha, beta, z)
+            if !std.f64.is_finite(res) { fail .Num }
+            return .Some(.Number { v: res })
+        }
+        if z <= 0.0 {
+            if alpha < 1.0 { fail .Num }
+            if alpha == 1.0 { return .Some(.Number { v: beta / span }) }
+            return .Some(.Number { v: 0.0 })
+        }
+        if z >= 1.0 {
+            if beta < 1.0 { fail .Num }
+            if beta == 1.0 { return .Some(.Number { v: alpha / span }) }
+            return .Some(.Number { v: 0.0 })
+        }
+        let ln_beta = math_ln_gamma(alpha) + math_ln_gamma(beta) - math_ln_gamma(alpha + beta)
+        let log_pdf = (alpha - 1.0) * std.f64.ln(z) + (beta - 1.0) * std.f64.ln(1.0 - z) - ln_beta
+        let res = std.f64.exp(log_pdf) / span
+        if !std.f64.is_finite(res) { fail .Num }
+        return .Some(.Number { v: res })
+    }
+
+    // BINOM.INV(trials, prob_s, alpha)
+    if fn_name == "BINOM.INV" {
+        if args.len() != 3u64 { fail .Value }
+        let nf = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        let p = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)?
+        let alpha = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[2u64], depth)?
+        if !std.f64.is_finite(nf) || !std.f64.is_finite(p) || !std.f64.is_finite(alpha)
+            || nf < 0.0 || p < 0.0 || p > 1.0 || alpha < 0.0 || alpha > 1.0 {
+            fail .Num
+        }
+        let n = std.f64.trunc(nf).to_u64()
+        let lo: u64 = 0u64
+        let hi: u64 = n
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2u64
+            let cdf_v: f64 = if mid >= n {
+                1.0
+            } else if p <= 0.0 {
+                1.0
+            } else if p >= 1.0 {
+                0.0
+            } else {
+                stat_reg_inc_beta((n - mid).to_f64(), (mid + 1u64).to_f64(), 1.0 - p)
+            }
+            if cdf_v + 1e-13 >= alpha {
+                hi = mid
+            } else {
+                lo = mid + 1u64
+            }
+        }
+        return .Some(.Number { v: lo.to_f64() })
+    }
+
+    // HYPGEOM.DIST(sample_s, number_sample, pop_s, number_pop, cumulative)
+    if fn_name == "HYPGEOM.DIST" {
+        if args.len() != 5u64 { fail .Value }
+        let sf = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        let nf = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)?
+        let kf = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[2u64], depth)?
+        let nf_total = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[3u64], depth)?
+        let is_cum = stat_bool_arg(wb, sheet_idx, eval_coord, ast, args[4u64], depth)?
+        if !std.f64.is_finite(sf) || !std.f64.is_finite(nf) || !std.f64.is_finite(kf) || !std.f64.is_finite(nf_total)
+            || sf < 0.0 || nf < 1.0 || kf < 0.0 || nf_total < 1.0
+            || nf > nf_total || kf > nf_total || sf > nf || sf > kf {
+            fail .Num
+        }
+        let k = std.f64.trunc(sf).to_u64()
+        let n = std.f64.trunc(nf).to_u64()
+        let pop_k = std.f64.trunc(kf).to_u64()
+        let pop_n = std.f64.trunc(nf_total).to_u64()
+        if n == 0u64 || pop_n == 0u64 || n > pop_n || pop_k > pop_n || k > n || k > pop_k {
+            fail .Num
+        }
+        let lo_s = if n > pop_n - pop_k { n - (pop_n - pop_k) } else { 0u64 }
+        let hi_s = if n < pop_k { n } else { pop_k }
+        if k < lo_s {
+            return .Some(.Number { v: 0.0 })
+        }
+        if !is_cum {
+            if k > hi_s { return .Some(.Number { v: 0.0 }) }
+            let log_p = stat_ln_comb(pop_k, k) + stat_ln_comb(pop_n - pop_k, n - k) - stat_ln_comb(pop_n, n)
+            let res = std.f64.exp(log_p)
+            if !std.f64.is_finite(res) { fail .Num }
+            return .Some(.Number { v: res })
+        }
+        if k >= hi_s {
+            return .Some(.Number { v: 1.0 })
+        }
+        let log_p0 = stat_ln_comb(pop_k, lo_s) + stat_ln_comb(pop_n - pop_k, n - lo_s) - stat_ln_comb(pop_n, n)
+        let first = std.f64.exp(log_p0)
+        let sum: f64 = first
+        let cur: f64 = first
+        let i: u64 = lo_s
+        while i < k {
+            let num = (pop_k - i).to_f64() * (n - i).to_f64()
+            let den = (i + 1u64).to_f64() * ((pop_n - pop_k) + (i + 1u64) - n).to_f64()
+            if den <= 0.0 { break }
+            cur = cur * num / den
+            sum += cur
+            i += 1u64
+        }
+        let res = if sum > 1.0 { 1.0 } else if sum < 0.0 { 0.0 } else { sum }
+        return .Some(.Number { v: res })
+    }
+
+    // NEGBINOM.DIST(num_f, num_s, prob_s, cumulative)
+    if fn_name == "NEGBINOM.DIST" {
+        if args.len() != 4u64 { fail .Value }
+        let ff = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        let ss = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)?
+        let p = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[2u64], depth)?
+        let is_cum = stat_bool_arg(wb, sheet_idx, eval_coord, ast, args[3u64], depth)?
+        if !std.f64.is_finite(ff) || !std.f64.is_finite(ss) || !std.f64.is_finite(p)
+            || ff < 0.0 || ss < 1.0 || p < 0.0 || p > 1.0 {
+            fail .Num
+        }
+        let f = std.f64.trunc(ff).to_u64()
+        let s = std.f64.trunc(ss).to_u64()
+        if s == 0u64 { fail .Num }
+        if !is_cum {
+            if p <= 0.0 { return .Some(.Number { v: 0.0 }) }
+            if p >= 1.0 {
+                return .Some(.Number { v: if f == 0u64 { 1.0 } else { 0.0 } })
+            }
+            let sf = s.to_f64()
+            let f_d = f.to_f64()
+            let log_p = math_ln_gamma(sf + f_d) - math_ln_gamma(f_d + 1.0) - math_ln_gamma(sf)
+                + sf * std.f64.ln(p) + f_d * std.f64.ln(1.0 - p)
+            let res = std.f64.exp(log_p)
+            if !std.f64.is_finite(res) { fail .Num }
+            return .Some(.Number { v: res })
+        }
+        if p <= 0.0 { return .Some(.Number { v: 0.0 }) }
+        if p >= 1.0 { return .Some(.Number { v: 1.0 }) }
+        let res = stat_reg_inc_beta(s.to_f64(), f.to_f64() + 1.0, p)
+        if !std.f64.is_finite(res) { fail .Num }
+        return .Some(.Number { v: res })
+    }
+
+    // ERF(lower, [upper])
+    if fn_name == "ERF" {
+        if args.len() < 1u64 || args.len() > 2u64 { fail .Value }
+        let lower = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        if args.len() == 1u64 {
+            if !std.f64.is_finite(lower) { fail .Num }
+            return .Some(.Number { v: stat_erf(lower) })
+        }
+        let upper = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[1u64], depth)?
+        if !stat_all_finite2(lower, upper) { fail .Num }
+        let res: f64 = if lower >= 0.0 && upper >= 0.0 {
+            math_erfc(lower) - math_erfc(upper)
+        } else if lower <= 0.0 && upper <= 0.0 {
+            math_erfc(-upper) - math_erfc(-lower)
+        } else {
+            stat_erf(upper) - stat_erf(lower)
+        }
+        if !std.f64.is_finite(res) { fail .Num }
+        return .Some(.Number { v: res })
+    }
+
+    // ERFC(x)
+    if fn_name == "ERFC" {
+        if args.len() != 1u64 { fail .Value }
+        let x = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        if !std.f64.is_finite(x) { fail .Num }
+        let res = math_erfc(x)
+        if !std.f64.is_finite(res) { fail .Num }
+        return .Some(.Number { v: res })
+    }
+
+    // FACT(n)
+    if fn_name == "FACT" {
+        if args.len() != 1u64 { fail .Value }
+        let n = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        if !std.f64.is_finite(n) { fail .Num }
+        let k = std.f64.floor(n)
+        if k < 0.0 || k > 170.0 { fail .Num }
+        let lim = k.to_u64()
+        let acc: f64 = 1.0
+        let i: u64 = 2u64
+        while i <= lim {
+            acc = acc * i.to_f64()
+            i += 1u64
+        }
+        if !std.f64.is_finite(acc) { fail .Num }
+        return .Some(.Number { v: acc })
+    }
+
+    // LOG2(x)
+    if fn_name == "LOG2" {
+        if args.len() != 1u64 { fail .Value }
+        let x = stat_num_arg(wb, sheet_idx, eval_coord, ast, args[0u64], depth)?
+        if x <= 0.0 || !std.f64.is_finite(x) { fail .Num }
+        let res = std.f64.ln(x) / 0.6931471805599453
+        if !std.f64.is_finite(res) { fail .Num }
+        return .Some(.Number { v: res })
+    }
+
+    .None
+}
+
+/// Evaluates the 17 extended statistics/math functions; returns `.None` for any other function name.
+pub fn eval_stat_ext(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    fn_name: str,
+    args: [u32],
+    depth: u32,
+) -> Option<CellValue> {
+    match try eval_stat_ext_impl(wb, sheet_idx, eval_coord, ast, fn_name, args, depth) {
+        .Ok(v) => v,
+        .Err(e) => .Some(.Error { e }),
+    }
+}

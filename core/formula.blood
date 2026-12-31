@@ -1418,6 +1418,20 @@ pub fn export_fn_name_tr_to_en(upper_clean: str) -> str {
     if upper_clean == "BD" { return "PV" }
     if upper_clean == "NBD" { return "NPV" }
     if upper_clean == "İÇ_VERİM_ORANI" || upper_clean == "IC_VERIM_ORANI" { return "IRR" }
+    if upper_clean == "FAİZORANI" || upper_clean == "FAIZORANI" { return "RATE" }
+    if upper_clean == "DÖNEM_SAYISI" || upper_clean == "DONEM_SAYISI" || upper_clean == "TAKSİTSAYISI" || upper_clean == "TAKSITSAYISI" { return "NPER" }
+    if upper_clean == "FAİZTUTARI" || upper_clean == "FAIZTUTARI" { return "IPMT" }
+    if upper_clean == "ANA_PARA_ÖDEMESİ" || upper_clean == "ANAPARAODEMESI" { return "PPMT" }
+    if upper_clean == "TOPFAİZÖDEME" || upper_clean == "TOPFAIZODEME" { return "CUMIPMT" }
+    if upper_clean == "TOPANAPARA" { return "CUMPRINC" }
+    if upper_clean == "ETKİN" || upper_clean == "ETKIN" { return "EFFECT" }
+    if upper_clean == "NOMİNAL" { return "NOMINAL" }
+    if upper_clean == "D_İÇ_VERİM_ORANI" || upper_clean == "DICVERIMORANI" { return "MIRR" }
+    if upper_clean == "DA" { return "SLN" }
+    if upper_clean == "AZALANBAKİYE" || upper_clean == "AZALANBAKIYE" { return "DB" }
+    if upper_clean == "ÇİFTAZALANBAKİYE" || upper_clean == "CIFTAZALANBAKIYE" { return "DDB" }
+    if upper_clean == "YILORAN" { return "YEARFRAC" }
+    if upper_clean == "GÜN360" || upper_clean == "GUN360" { return "DAYS360" }
     if upper_clean == "FİLTRE" || upper_clean == "FILTRE" { return "FILTER" }
     if upper_clean == "BENZERSİZ" || upper_clean == "BENZERSIZ" { return "UNIQUE" }
     if upper_clean == "SIRALA" { return "SORT" }

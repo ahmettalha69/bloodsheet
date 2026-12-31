@@ -101,6 +101,20 @@ pub fn normalize_fn_name(raw_name: str) -> str {
     if name == "BD" { return "PV" }
     if name == "NBD" { return "NPV" }
     if name == "İÇ_VERİM_ORANI" || name == "IC_VERIM_ORANI" { return "IRR" }
+    if name == "FAİZORANI" || name == "FAIZORANI" { return "RATE" }
+    if name == "DÖNEM_SAYISI" || name == "DONEM_SAYISI" || name == "TAKSİTSAYISI" || name == "TAKSITSAYISI" { return "NPER" }
+    if name == "FAİZTUTARI" || name == "FAIZTUTARI" { return "IPMT" }
+    if name == "ANA_PARA_ÖDEMESİ" || name == "ANAPARAODEMESI" { return "PPMT" }
+    if name == "TOPFAİZÖDEME" || name == "TOPFAIZODEME" { return "CUMIPMT" }
+    if name == "TOPANAPARA" { return "CUMPRINC" }
+    if name == "ETKİN" || name == "ETKIN" { return "EFFECT" }
+    if name == "NOMİNAL" { return "NOMINAL" }
+    if name == "D_İÇ_VERİM_ORANI" || name == "DICVERIMORANI" { return "MIRR" }
+    if name == "DA" { return "SLN" }
+    if name == "AZALANBAKİYE" || name == "AZALANBAKIYE" { return "DB" }
+    if name == "ÇİFTAZALANBAKİYE" || name == "CIFTAZALANBAKIYE" { return "DDB" }
+    if name == "YILORAN" { return "YEARFRAC" }
+    if name == "GÜN360" || name == "GUN360" { return "DAYS360" }
 
     // Phase 12 Dynamic Arrays & Sparkline
     if name == "FİLTRE" || name == "FILTRE" { return "FILTER" }
@@ -728,6 +742,16 @@ pub fn eval_call_ext(
     args: [u32],
     depth: u32,
 ) -> CellValue {
+    // Modular finance extension (`core/finance_funcs.blood`)
+    if eval_finance_ext(wb, sheet_idx, eval_coord, ast, fn_name, args, depth) is .Some(v) {
+        return v
+    }
+
+    // Extended statistics & math distributions (`core/stat_funcs.blood`)
+    if eval_stat_ext(wb, sheet_idx, eval_coord, ast, fn_name, args, depth) is .Some(v) {
+        return v
+    }
+
     // 0. SUBTOTAL (skips hidden AutoFilter rows!)
     if fn_name == "SUBTOTAL" {
         if args.len() < 2u64 { return .Error { e: .Value } }
@@ -1172,32 +1196,73 @@ pub fn eval_call_ext(
     }
     if fn_name == "INDEX" {
         if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
-        let .Some((r_sh, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Error { e: .Value } }
-        let rv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
-        let r_i = try { std.f64.trunc(rv.to_number()?).to_i64() } catch { e => return .Error { e } }
-        let rows_n = (rng.end.row - rng.start.row).to_i64() + 1i64
-        let cols_n = (rng.end.col - rng.start.col).to_i64() + 1i64
-        let c_i: i64 = if args.len() == 3u64 {
-            let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
-            try { std.f64.trunc(cv.to_number()?).to_i64() } catch { e => return .Error { e } }
-        } else {
-            if rows_n == 1i64 && cols_n > 1i64 {
-                // 1D horizontal vector: INDEX(A1:E1, 3) indexes column 3
-                let tmp = r_i
-                r_i = 1i64
-                tmp
+        if resolve_range_arg(wb, sheet_idx, ast, args[0u64]) is .Some(ref_pair) {
+            let r_sh = ref_pair.0
+            let rng = ref_pair.1
+            let rv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+            let r_i = try { std.f64.trunc(rv.to_number()?).to_i64() } catch { e => return .Error { e } }
+            let rows_n = (rng.end.row - rng.start.row).to_i64() + 1i64
+            let cols_n = (rng.end.col - rng.start.col).to_i64() + 1i64
+            let c_i: i64 = if args.len() == 3u64 {
+                let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+                try { std.f64.trunc(cv.to_number()?).to_i64() } catch { e => return .Error { e } }
             } else {
-                1i64
+                if rows_n == 1i64 && cols_n > 1i64 {
+                    // 1D horizontal vector: INDEX(A1:E1, 3) indexes column 3
+                    let tmp = r_i
+                    r_i = 1i64
+                    tmp
+                } else {
+                    1i64
+                }
             }
+            if r_i < 1i64 || r_i > rows_n || c_i < 1i64 || c_i > cols_n {
+                return .Error { e: .Ref }
+            }
+            let target_coord = CellCoord {
+                row: rng.start.row + (r_i - 1i64).to_u32(),
+                col: rng.start.col + (c_i - 1i64).to_u32(),
+            }
+            return wb.get_value(r_sh, target_coord)
         }
-        if r_i < 1i64 || r_i > rows_n || c_i < 1i64 || c_i > cols_n {
-            return .Error { e: .Ref }
+        if is_matrix_expr_node(ast, args[0u64]) {
+            let mat = match try eval_matrix_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32) {
+                .Ok(m) => move m,
+                .Err(e) => return .Error { e },
+            }
+            let rows_n = mat.len().to_i64()
+            if rows_n == 0i64 { return .Error { e: .Value } }
+            let cols_n = mat[0u64].len().to_i64()
+            if cols_n == 0i64 { return .Error { e: .Value } }
+            let rv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+            let r_i = try { std.f64.trunc(rv.to_number()?).to_i64() } catch { e => return .Error { e } }
+            let c_i: i64 = if args.len() == 3u64 {
+                let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+                try { std.f64.trunc(cv.to_number()?).to_i64() } catch { e => return .Error { e } }
+            } else {
+                if rows_n == 1i64 && cols_n > 1i64 {
+                    let tmp = r_i
+                    r_i = 1i64
+                    tmp
+                } else {
+                    1i64
+                }
+            }
+            if r_i < 0i64 || r_i > rows_n || c_i < 0i64 || c_i > cols_n {
+                return .Error { e: .Ref }
+            }
+            if r_i == 0i64 && c_i == 0i64 {
+                return mat[0u64][0u64].clone_val()
+            }
+            if r_i == 0i64 {
+                return mat[0u64][(c_i - 1i64).to_u64()].clone_val()
+            }
+            if c_i == 0i64 {
+                return mat[(r_i - 1i64).to_u64()][0u64].clone_val()
+            }
+            return mat[(r_i - 1i64).to_u64()][(c_i - 1i64).to_u64()].clone_val()
         }
-        let target_coord = CellCoord {
-            row: rng.start.row + (r_i - 1i64).to_u32(),
-            col: rng.start.col + (c_i - 1i64).to_u32(),
-        }
-        return wb.get_value(r_sh, target_coord)
+        return .Error { e: .Value }
     }
     if fn_name == "MATCH" {
         if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
@@ -2640,7 +2705,8 @@ pub fn eval_call_ext(
         return eval_sparkline(wb, sheet_idx, eval_coord, ast, args, depth)
     }
 
-    if fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SEQUENCE"
+    if fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SORTBY"
+        || fn_name == "SEQUENCE" || fn_name == "RANDARRAY"
         || fn_name == "TRANSPOSE" || fn_name == "MINVERSE" || fn_name == "MMULT"
         || fn_name == "VSTACK" || fn_name == "HSTACK" || fn_name == "TOCOL" || fn_name == "TOROW"
         || fn_name == "TAKE" || fn_name == "DROP" || fn_name == "CHOOSECOLS" || fn_name == "CHOOSEROWS"
@@ -2781,6 +2847,20 @@ priv fn func_catalog() -> Vec<FuncHint> {
         FuncHint { name: "PV", sig: "PV(oran, dönem, ödeme, [gd])", desc: "Bugünkü değer" },
         FuncHint { name: "NPV", sig: "NPV(oran, nakit1, ...)", desc: "Net bugünkü değer" },
         FuncHint { name: "IRR", sig: "IRR(nakit_akışı, [tahmin])", desc: "İç verim oranı" },
+        FuncHint { name: "RATE", sig: "RATE(dönem, ödeme, bd, [gd], [tür], [tahmin])", desc: "Dönem faiz oranı (FAİZORANI)" },
+        FuncHint { name: "NPER", sig: "NPER(oran, ödeme, bd, [gd], [tür])", desc: "Dönem sayısı (DÖNEM_SAYISI)" },
+        FuncHint { name: "IPMT", sig: "IPMT(oran, dönem, toplam_dönem, bd, [gd], [tür])", desc: "Dönem faiz tutarı (FAİZTUTARI)" },
+        FuncHint { name: "PPMT", sig: "PPMT(oran, dönem, toplam_dönem, bd, [gd], [tür])", desc: "Dönem ana para ödemesi (ANA_PARA_ÖDEMESİ)" },
+        FuncHint { name: "CUMIPMT", sig: "CUMIPMT(oran, dönem, bd, başlangıç, bitiş, tür)", desc: "Kümülatif faiz ödemesi (TOPFAİZÖDEME)" },
+        FuncHint { name: "CUMPRINC", sig: "CUMPRINC(oran, dönem, bd, başlangıç, bitiş, tür)", desc: "Kümülatif ana para ödemesi (TOPANAPARA)" },
+        FuncHint { name: "EFFECT", sig: "EFFECT(nominal_oran, dönem_sayısı)", desc: "Etkin yıllık faiz oranı (ETKİN)" },
+        FuncHint { name: "NOMINAL", sig: "NOMINAL(etkin_oran, dönem_sayısı)", desc: "Nominal yıllık faiz oranı (NOMİNAL)" },
+        FuncHint { name: "MIRR", sig: "MIRR(nakit_akışı, finansman_oranı, yeniden_yatırım_oranı)", desc: "Değiştirilmiş iç verim oranı (D_İÇ_VERİM_ORANI)" },
+        FuncHint { name: "SLN", sig: "SLN(maliyet, kalan_değer, ömür)", desc: "Eşit tutarlı amortisman (DA)" },
+        FuncHint { name: "DB", sig: "DB(maliyet, kalan_değer, ömür, dönem, [ay])", desc: "Sabit azalan bakiye amortismanı (AZALANBAKİYE)" },
+        FuncHint { name: "DDB", sig: "DDB(maliyet, kalan_değer, ömür, dönem, [çarpan])", desc: "Çift azalan bakiye amortismanı (ÇİFTAZALANBAKİYE)" },
+        FuncHint { name: "YEARFRAC", sig: "YEARFRAC(başlangıç, bitiş, [temel])", desc: "Yıl kesri (YILORAN)" },
+        FuncHint { name: "DAYS360", sig: "DAYS360(başlangıç, bitiş, [yöntem])", desc: "360 günlük yıl gün farkı (GÜN360)" },
         FuncHint { name: "ISBLANK", sig: "ISBLANK(değer)", desc: "Boş mu?" },
         FuncHint { name: "ISERROR", sig: "ISERROR(değer)", desc: "Hata mı?" },
         FuncHint { name: "ISNUMBER", sig: "ISNUMBER(değer)", desc: "Sayı mı?" },
@@ -2844,6 +2924,25 @@ priv fn func_catalog() -> Vec<FuncHint> {
         FuncHint { name: "F.DIST", sig: "F.DIST(x, df1, df2, birikimli)", desc: "F dağılımı (PDF / CDF)" },
         FuncHint { name: "F.DIST.RT", sig: "F.DIST.RT(x, df1, df2)", desc: "Sağ kuyruk F testi p-değeri" },
         FuncHint { name: "F.INV.RT", sig: "F.INV.RT(p, df1, df2)", desc: "Sağ kuyruk kritik F değeri" },
+        FuncHint { name: "F.INV", sig: "F.INV(p, df1, df2)", desc: "Sol kuyruk kritik F değeri" },
+        FuncHint { name: "CHISQ.INV", sig: "CHISQ.INV(p, df)", desc: "Sol kuyruk kritik Ki-Kare değeri" },
+        FuncHint { name: "LOGNORM.DIST", sig: "LOGNORM.DIST(x, ort, ss, birikimli)", desc: "Log-normal dağılım PDF/CDF" },
+        FuncHint { name: "LOGNORM.INV", sig: "LOGNORM.INV(olasılık, ort, ss)", desc: "Log-normal ters dağılım" },
+        FuncHint { name: "EXPON.DIST", sig: "EXPON.DIST(x, lambda, birikimli)", desc: "Üstel dağılım PDF/CDF" },
+        FuncHint { name: "WEIBULL.DIST", sig: "WEIBULL.DIST(x, alfa, beta, birikimli)", desc: "Weibull dağılım PDF/CDF" },
+        FuncHint { name: "GAMMA.DIST", sig: "GAMMA.DIST(x, alfa, beta, birikimli)", desc: "Gama dağılım PDF/CDF" },
+        FuncHint { name: "GAMMA.INV", sig: "GAMMA.INV(olasılık, alfa, beta)", desc: "Ters gama dağılım" },
+        FuncHint { name: "GAMMALN", sig: "GAMMALN(x)", desc: "Gama fonksiyonu doğal logaritması" },
+        FuncHint { name: "BETA.DIST", sig: "BETA.DIST(x, alfa, beta, birikimli, [A], [B])", desc: "Beta dağılım PDF/CDF" },
+        FuncHint { name: "BINOM.INV", sig: "BINOM.INV(deneme, olasılık, alfa)", desc: "Kümülatif ters binom" },
+        FuncHint { name: "HYPGEOM.DIST", sig: "HYPGEOM.DIST(başarı, örnek, toplam_başarı, toplam, birikimli)", desc: "Hipergeometrik dağılım" },
+        FuncHint { name: "NEGBINOM.DIST", sig: "NEGBINOM.DIST(başarısız, başarı, olasılık, birikimli)", desc: "Negatif binom dağılımı" },
+        FuncHint { name: "ERF", sig: "ERF(alt, [üst])", desc: "Hata fonksiyonu" },
+        FuncHint { name: "ERFC", sig: "ERFC(x)", desc: "Tamamlayıcı hata fonksiyonu" },
+        FuncHint { name: "FACT", sig: "FACT(sayı)", desc: "Faktöriyel" },
+        FuncHint { name: "LOG2", sig: "LOG2(sayı)", desc: "2 tabanlı logaritma" },
+        FuncHint { name: "SORTBY", sig: "SORTBY(dizi, sıralama_dizisi, [sıra], ...)", desc: "Başka diziye göre sırala" },
+        FuncHint { name: "RANDARRAY", sig: "RANDARRAY([satır], [sütun], [min], [max], [tam_sayı])", desc: "Rastgele sayı dizisi" },
         FuncHint { name: "T.TEST", sig: "T.TEST(dizi1, dizi2, kuyruk, tür)", desc: "İki örneklem / Welch t-testi p-değeri" },
         FuncHint { name: "CONFIDENCE.NORM", sig: "CONFIDENCE.NORM(alfa, ss, n)", desc: "Normal güven aralığı yarı genişliği" },
         FuncHint { name: "CONFIDENCE.T", sig: "CONFIDENCE.T(alfa, ss, n)", desc: "Student-t güven aralığı yarı genişliği" },

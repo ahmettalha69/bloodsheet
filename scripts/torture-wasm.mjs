@@ -742,8 +742,8 @@ test('adversarial full-column SUM/COUNTBLANK/MATCH exact results without trap', 
   })
 })
 
-// 9. OWASP CSV injection: raw preservation
-test('OWASP raw CSV preserves dangerous formula inputs', () => {
+// 9. OWASP CSV injection: raw preservation + whitespace-prefixed formula neutralization
+test('OWASP raw CSV preserves inputs and neutralizes whitespace-prefixed formulas', () => {
   return withSurface((s) => {
     const inputs = [
       "=cmd|' /C calc'!A0",
@@ -759,13 +759,27 @@ test('OWASP raw CSV preserves dangerous formula inputs', () => {
       'a;b',
       "'already",
     ]
+    const expectedRaw = [
+      "=cmd|' /C calc'!A0",
+      '+1+1',
+      '-1+1',
+      '@SUM(1,1)',
+      "'\t=1+1",
+      "'\r=1+1",
+      '＝1+1',
+      "'   =1+1",
+      '-42.5',
+      '+1e5',
+      'a;b',
+      "'already",
+    ]
     const csv = csvImportRow(inputs) + '\n'
     const rows = importCsv(s.handle, csv)
     assert.equal(rows, 1, `OWASP CSV import expected 1 row, got ${rows}`)
     s.step('after OWASP CSV import')
     const rawText = readRawCsv(s.handle)
     const parsed = parseCsv(rawText)
-    assert.deepEqual(parsed[0], inputs, `raw CSV did not preserve inputs: ${JSON.stringify(parsed[0])}`)
+    assert.deepEqual(parsed[0], expectedRaw, `raw CSV mismatch: ${JSON.stringify(parsed[0])}`)
     return `rawCells=${parsed[0].length}`
   })
 })

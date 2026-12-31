@@ -1,0 +1,355 @@
+namespace core
+
+priv fn stat_test_num(wb: Workbook, sh: u64, r: u32, c: u32) -> f64 {
+    match wb.get_value(sh, CellCoord.new(r, c)) {
+        .Number { v } => v,
+        _ => -9.87e307,
+    }
+}
+
+priv fn stat_test_rel(got: f64, expected: f64) -> f64 {
+    std.f64.abs(got - expected) / std.f64.abs(expected)
+}
+
+test "stat v0.2.0 f.inv and chisq.inv left-tail precision and symmetry" {
+    let wb = Workbook.new()
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "=F.INV(0.95,5,10)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "=F.INV(0.05,5,10)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "=F.INV(0.99,1,1)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 0u32), "=F.INV(0.975,4,20)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 0u32), "=F.INV(0.5,10,10)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 0u32), "=F.INV(1e-8,3,7)")
+    wb.set_cell(0u64, CellCoord.new(6u32, 0u32), "=F.INV(1-1e-8,3,7)")
+    wb.set_cell(0u64, CellCoord.new(7u32, 0u32), "=F.INV(0.999999,2,30)")
+    wb.set_cell(0u64, CellCoord.new(8u32, 0u32), "=F.INV(0.95,2,2)")
+    wb.set_cell(0u64, CellCoord.new(9u32, 0u32), "=F.INV(0.05,2,2)")
+    assert stat_test_rel(stat_test_num(wb, 0u64, 0u32, 0u32), 3.325834530413009) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 1u32, 0u32), 0.2111904287823449) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 2u32, 0u32), 4052.1806954768163) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 3u32, 0u32), 3.5146951622584117) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 4u32, 0u32), 1.0) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 5u32, 0u32), 3.5046571139783233e-06) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 6u32, 0u32), 570.9347780000583) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 7u32, 0u32), 22.678296472571468) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 8u32, 0u32), 19.0) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 9u32, 0u32), 0.05263157894736842) < 1e-10
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "=CHISQ.INV(0.95,1)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "=CHISQ.INV(0.95,2)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 1u32), "=CHISQ.INV(0.95,10)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 1u32), "=CHISQ.INV(0.5,1)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 1u32), "=CHISQ.INV(0.5,4)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 1u32), "=CHISQ.INV(0.01,5)")
+    wb.set_cell(0u64, CellCoord.new(6u32, 1u32), "=CHISQ.INV(1e-10,4)")
+    wb.set_cell(0u64, CellCoord.new(7u32, 1u32), "=CHISQ.INV(0.999999,3)")
+    wb.set_cell(0u64, CellCoord.new(8u32, 1u32), "=CHISQ.INV(0,4)")
+    assert stat_test_rel(stat_test_num(wb, 0u64, 0u32, 1u32), 3.8414588206941236) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 1u32, 1u32), 5.991464547107979) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 2u32, 1u32), 18.307038053275157) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 3u32, 1u32), 0.4549364231195725) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 4u32, 1u32), 3.356693980033321) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 5u32, 1u32), 0.5542980767282772) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 6u32, 1u32), 2.828440458165945e-05) < 1e-10
+    assert stat_test_rel(stat_test_num(wb, 0u64, 7u32, 1u32), 30.66484970615426) < 1e-10
+    assert stat_test_num(wb, 0u64, 8u32, 1u32) == 0.0
+
+    // Symmetry with existing right-tail inverses
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "=F.INV.RT(0.05,5,10)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "=CHISQ.INV.RT(0.05,10)")
+    assert stat_test_rel(stat_test_num(wb, 0u64, 0u32, 2u32), 3.325834530413009) < 1e-9
+    assert stat_test_rel(stat_test_num(wb, 0u64, 1u32, 2u32), 18.307038053275157) < 1e-9
+
+    // Invalid domains
+    wb.set_cell(0u64, CellCoord.new(0u32, 3u32), "=F.INV(-0.1,4,10)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 3u32), "=F.INV(1,4,10)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 3u32), "=F.INV(0.5,0,10)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 3u32), "=CHISQ.INV(1.2,4)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 3u32), "=CHISQ.INV(0.5,0)")
+    assert wb.get_value(0u64, CellCoord.new(0u32, 3u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(1u32, 3u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(2u32, 3u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 3u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(4u32, 3u32)) == .Error { e: .Num }
+}
+
+test "stat v0.2.0 lognormal expon weibull gamma gammaln and beta" {
+    let wb = Workbook.new()
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "=LOGNORM.DIST(2,0,1,TRUE)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "=LOGNORM.DIST(2,0,1,FALSE)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "=LOGNORM.INV(0.75,1,0.5)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 0u32), "=LOGNORM.INV(LOGNORM.DIST(2,0,1,TRUE),0,1)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 0u32), "=LOGNORM.DIST(0,0,1,TRUE)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 0u32), "=LOGNORM.INV(1,0,1)")
+    assert stat_test_rel(stat_test_num(wb, 0u64, 0u32, 0u32), 0.7558914042144173) < 1e-12
+    assert stat_test_rel(stat_test_num(wb, 0u64, 1u32, 0u32), 0.1568740192789811) < 1e-12
+    assert stat_test_rel(stat_test_num(wb, 0u64, 2u32, 0u32), 3.808536044832714) < 1e-11
+    assert stat_test_rel(stat_test_num(wb, 0u64, 3u32, 0u32), 2.0) < 1e-11
+    assert wb.get_value(0u64, CellCoord.new(4u32, 0u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(5u32, 0u32)) == .Error { e: .Num }
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "=EXPON.DIST(2,0.5,TRUE)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "=EXPON.DIST(2,0.5,FALSE)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 1u32), "=EXPON.DIST(-1,0.5,TRUE)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 1u32), "=EXPON.DIST(1,0,TRUE)")
+    assert stat_test_rel(stat_test_num(wb, 0u64, 0u32, 1u32), 0.6321205588285577) < 1e-13
+    assert stat_test_rel(stat_test_num(wb, 0u64, 1u32, 1u32), 0.18393972058572117) < 1e-13
+    assert wb.get_value(0u64, CellCoord.new(2u32, 1u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 1u32)) == .Error { e: .Num }
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "=WEIBULL.DIST(2,2,1.5,TRUE)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "=WEIBULL.DIST(2,2,1.5,FALSE)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 2u32), "=WEIBULL.DIST(-1,2,1.5,TRUE)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 2u32), "=WEIBULL.DIST(1,0,1.5,FALSE)")
+    assert stat_test_rel(stat_test_num(wb, 0u64, 0u32, 2u32), 0.8309866845939339) < 1e-13
+    assert stat_test_rel(stat_test_num(wb, 0u64, 1u32, 2u32), 0.3004681162774508) < 1e-13
+    assert wb.get_value(0u64, CellCoord.new(2u32, 2u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 2u32)) == .Error { e: .Num }
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 3u32), "=GAMMA.DIST(2,2,1,TRUE)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 3u32), "=GAMMA.DIST(2,2,1,FALSE)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 3u32), "=GAMMA.DIST(2,1,0.5,TRUE)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 3u32), "=GAMMA.INV(0.5,2,1)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 3u32), "=GAMMA.INV(0.95,3,2)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 3u32), "=GAMMA.INV(0.01,1,2)")
+    wb.set_cell(0u64, CellCoord.new(6u32, 3u32), "=GAMMA.INV(0,2,1)")
+    wb.set_cell(0u64, CellCoord.new(7u32, 3u32), "=GAMMA.INV(1,2,1)")
+    wb.set_cell(0u64, CellCoord.new(8u32, 3u32), "=GAMMA.DIST(-1,2,1,TRUE)")
+    assert stat_test_rel(stat_test_num(wb, 0u64, 0u32, 3u32), 0.5939941502901619) < 1e-12
+    assert stat_test_rel(stat_test_num(wb, 0u64, 1u32, 3u32), 0.2706705664732254) < 1e-12
+    assert stat_test_rel(stat_test_num(wb, 0u64, 2u32, 3u32), 1.0 - std.f64.exp(-4.0)) < 1e-13
+    assert stat_test_rel(stat_test_num(wb, 0u64, 3u32, 3u32), 1.6783469900166605) < 1e-11
+    assert stat_test_rel(stat_test_num(wb, 0u64, 4u32, 3u32), 12.591587243743982) < 1e-11
+    assert stat_test_rel(stat_test_num(wb, 0u64, 5u32, 3u32), 0.02010067170700288) < 1e-11
+    assert stat_test_num(wb, 0u64, 6u32, 3u32) == 0.0
+    assert wb.get_value(0u64, CellCoord.new(7u32, 3u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(8u32, 3u32)) == .Error { e: .Num }
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 4u32), "=GAMMALN(5)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 4u32), "=GAMMALN(0.5)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 4u32), "=GAMMALN(0)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 4u32), "=GAMMALN(-1)")
+    assert stat_test_rel(stat_test_num(wb, 0u64, 0u32, 4u32), 3.178053830347945) < 1e-12
+    assert stat_test_rel(stat_test_num(wb, 0u64, 1u32, 4u32), 0.5723649429247004) < 1e-12
+    assert wb.get_value(0u64, CellCoord.new(2u32, 4u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(3u32, 4u32)) == .Error { e: .Num }
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 5u32), "=BETA.DIST(0.5,2,3,TRUE)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 5u32), "=BETA.DIST(0.5,2,3,FALSE)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 5u32), "=BETA.DIST(15,2,3,TRUE,10,20)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 5u32), "=BETA.DIST(15,2,3,FALSE,10,20)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 5u32), "=BETA.DIST(9,2,3,TRUE,10,20)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 5u32), "=BETA.DIST(0.5,2,3,TRUE,1,1)")
+    wb.set_cell(0u64, CellCoord.new(6u32, 5u32), "=BETA.DIST(-0.1,2,3,TRUE)")
+    assert stat_test_rel(stat_test_num(wb, 0u64, 0u32, 5u32), 0.6875) < 1e-13
+    assert stat_test_rel(stat_test_num(wb, 0u64, 1u32, 5u32), 1.5) < 1e-13
+    assert stat_test_rel(stat_test_num(wb, 0u64, 2u32, 5u32), 0.6875) < 1e-13
+    assert stat_test_rel(stat_test_num(wb, 0u64, 3u32, 5u32), 0.15) < 1e-13
+    assert wb.get_value(0u64, CellCoord.new(4u32, 5u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(5u32, 5u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(6u32, 5u32)) == .Error { e: .Num }
+}
+
+test "stat v0.2.0 binom.inv hypergeom negbinom erf erfc fact and log2" {
+    let wb = Workbook.new()
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "=BINOM.INV(10,0.5,0.5)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "=BINOM.INV(10,0.5,0.376953125)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "=BINOM.INV(10,0.5,0.623046875)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 0u32), "=BINOM.INV(100,0.01,0.95)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 0u32), "=BINOM.INV(10,1.2,0.5)")
+    assert stat_test_num(wb, 0u64, 0u32, 0u32) == 5.0
+    assert stat_test_num(wb, 0u64, 1u32, 0u32) == 4.0
+    assert stat_test_num(wb, 0u64, 2u32, 0u32) == 5.0
+    assert stat_test_num(wb, 0u64, 3u32, 0u32) == 3.0
+    assert wb.get_value(0u64, CellCoord.new(4u32, 0u32)) == .Error { e: .Num }
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "=HYPGEOM.DIST(1,4,8,20,FALSE)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "=HYPGEOM.DIST(1,4,8,20,TRUE)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 1u32), "=HYPGEOM.DIST(5,10,7,15,FALSE)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 1u32), "=HYPGEOM.DIST(5,10,7,15,TRUE)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 1u32), "=HYPGEOM.DIST(0,4,8,20,FALSE)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 1u32), "=HYPGEOM.DIST(-1,4,8,20,TRUE)")
+    assert stat_test_rel(stat_test_num(wb, 0u64, 0u32, 1u32), 0.3632610939112487) < 1e-12
+    assert stat_test_rel(stat_test_num(wb, 0u64, 1u32, 1u32), 0.46542827657378744) < 1e-12
+    assert stat_test_rel(stat_test_num(wb, 0u64, 2u32, 1u32), 0.3916083916083916) < 1e-12
+    assert stat_test_rel(stat_test_num(wb, 0u64, 3u32, 1u32), 0.8181818181818182) < 1e-12
+    assert stat_test_rel(stat_test_num(wb, 0u64, 4u32, 1u32), 0.1021671826625387) < 1e-12
+    assert wb.get_value(0u64, CellCoord.new(5u32, 1u32)) == .Error { e: .Num }
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "=NEGBINOM.DIST(3,2,0.5,FALSE)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "=NEGBINOM.DIST(3,2,0.5,TRUE)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 2u32), "=NEGBINOM.DIST(0,2,0.5,FALSE)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 2u32), "=NEGBINOM.DIST(3,2,1,TRUE)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 2u32), "=NEGBINOM.DIST(3,0,0.5,TRUE)")
+    assert stat_test_rel(stat_test_num(wb, 0u64, 0u32, 2u32), 0.125) < 1e-12
+    assert stat_test_rel(stat_test_num(wb, 0u64, 1u32, 2u32), 0.8125) < 1e-12
+    assert stat_test_rel(stat_test_num(wb, 0u64, 2u32, 2u32), 0.25) < 1e-12
+    assert stat_test_num(wb, 0u64, 3u32, 2u32) == 1.0
+    assert wb.get_value(0u64, CellCoord.new(4u32, 2u32)) == .Error { e: .Num }
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 3u32), "=ERF(1)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 3u32), "=ERF(0,1)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 3u32), "=ERF(-1)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 3u32), "=ERF(1,2)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 3u32), "=ERF(1e-10)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 3u32), "=ERFC(1)")
+    wb.set_cell(0u64, CellCoord.new(6u32, 3u32), "=ERFC(2.5)")
+    assert stat_test_rel(stat_test_num(wb, 0u64, 0u32, 3u32), 0.8427007929497149) < 1e-14
+    assert stat_test_rel(stat_test_num(wb, 0u64, 1u32, 3u32), 0.8427007929497149) < 1e-14
+    assert stat_test_rel(stat_test_num(wb, 0u64, 2u32, 3u32), -0.8427007929497149) < 1e-14
+    assert stat_test_rel(stat_test_num(wb, 0u64, 3u32, 3u32), 0.15262147206923782) < 1e-13
+    assert stat_test_rel(stat_test_num(wb, 0u64, 4u32, 3u32), 1.1283791670955126e-10) < 1e-12
+    assert stat_test_rel(stat_test_num(wb, 0u64, 5u32, 3u32), 0.15729920705028513) < 1e-14
+    assert stat_test_rel(stat_test_num(wb, 0u64, 6u32, 3u32), 0.000406952017444959) < 1e-13
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 4u32), "=FACT(5)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 4u32), "=FACT(0)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 4u32), "=FACT(170)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 4u32), "=FACT(3.9)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 4u32), "=FACT(-1)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 4u32), "=FACT(171)")
+    wb.set_cell(0u64, CellCoord.new(6u32, 4u32), "=FACT(-0.5)")
+    assert stat_test_num(wb, 0u64, 0u32, 4u32) == 120.0
+    assert stat_test_num(wb, 0u64, 1u32, 4u32) == 1.0
+    assert stat_test_rel(stat_test_num(wb, 0u64, 2u32, 4u32), 7.257415615307998e306) < 1e-12
+    assert stat_test_num(wb, 0u64, 3u32, 4u32) == 6.0
+    assert wb.get_value(0u64, CellCoord.new(4u32, 4u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(5u32, 4u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(6u32, 4u32)) == .Error { e: .Num }
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 5u32), "=LOG2(8)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 5u32), "=LOG2(1)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 5u32), "=LOG2(1024)")
+    wb.set_cell(0u64, CellCoord.new(3u32, 5u32), "=LOG2(0.5)")
+    wb.set_cell(0u64, CellCoord.new(4u32, 5u32), "=LOG2(0)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 5u32), "=LOG2(-1)")
+    assert stat_test_rel(stat_test_num(wb, 0u64, 0u32, 5u32), 3.0) < 1e-14
+    assert stat_test_num(wb, 0u64, 1u32, 5u32) == 0.0
+    assert stat_test_rel(stat_test_num(wb, 0u64, 2u32, 5u32), 10.0) < 1e-14
+    assert stat_test_rel(stat_test_num(wb, 0u64, 3u32, 5u32), -1.0) < 1e-14
+    assert wb.get_value(0u64, CellCoord.new(4u32, 5u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(5u32, 5u32)) == .Error { e: .Num }
+}
+
+test "spill v0.2.0 sortby randarray index matrix and 5000-cell sequence" {
+    let wb = Workbook.new()
+    // A=label, B=value, C=primary key, D=secondary key
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "urun1")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "30")
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "2")
+    wb.set_cell(0u64, CellCoord.new(0u32, 3u32), "20")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "urun2")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "10")
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "1")
+    wb.set_cell(0u64, CellCoord.new(1u32, 3u32), "30")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "urun3")
+    wb.set_cell(0u64, CellCoord.new(2u32, 1u32), "20")
+    // C3 intentionally blank (blank key must sort last in both directions)
+    wb.set_cell(0u64, CellCoord.new(3u32, 0u32), "urun4")
+    wb.set_cell(0u64, CellCoord.new(3u32, 1u32), "40")
+    wb.set_cell(0u64, CellCoord.new(3u32, 2u32), "2")
+    wb.set_cell(0u64, CellCoord.new(3u32, 3u32), "10")
+
+    // Ascending by C (stable ties, blank last): urun2(1), urun1(2), urun4(2), urun3(blank)
+    wb.set_cell(0u64, CellCoord.new(0u32, 5u32), "=SORTBY(A1:B4,C1:C4,1)")
+    assert wb.get_display(0u64, CellCoord.new(0u32, 5u32)) == "urun2"
+    assert wb.get_display(0u64, CellCoord.new(1u32, 5u32)) == "urun1"
+    assert wb.get_display(0u64, CellCoord.new(2u32, 5u32)) == "urun4"
+    assert wb.get_display(0u64, CellCoord.new(3u32, 5u32)) == "urun3"
+    assert wb.get_display(0u64, CellCoord.new(3u32, 6u32)) == "20"
+
+    // Descending by C (blank still last): urun1(2), urun4(2), urun2(1), urun3(blank)
+    wb.set_cell(0u64, CellCoord.new(5u32, 5u32), "=SORTBY(A1:B4,C1:C4,-1)")
+    assert wb.get_display(0u64, CellCoord.new(5u32, 5u32)) == "urun1"
+    assert wb.get_display(0u64, CellCoord.new(6u32, 5u32)) == "urun4"
+    assert wb.get_display(0u64, CellCoord.new(7u32, 5u32)) == "urun2"
+    assert wb.get_display(0u64, CellCoord.new(8u32, 5u32)) == "urun3"
+
+    // Multi-key: C asc, D desc -> urun2(C1,D30), urun1(C2,D20), urun4(C2,D10), urun3(blank)
+    wb.set_cell(0u64, CellCoord.new(10u32, 5u32), "=SORTBY(A1:B4,C1:C4,1,D1:D4,-1)")
+    assert wb.get_display(0u64, CellCoord.new(10u32, 5u32)) == "urun2"
+    assert wb.get_display(0u64, CellCoord.new(11u32, 5u32)) == "urun1"
+    assert wb.get_display(0u64, CellCoord.new(12u32, 5u32)) == "urun4"
+    assert wb.get_display(0u64, CellCoord.new(13u32, 5u32)) == "urun3"
+
+    // Invalid order / mismatched by_array
+    wb.set_cell(0u64, CellCoord.new(15u32, 5u32), "=SORTBY(A1:B4,C1:C4,0)")
+    wb.set_cell(0u64, CellCoord.new(16u32, 5u32), "=SORTBY(A1:B4,C1:C3,1)")
+    assert wb.get_value(0u64, CellCoord.new(15u32, 5u32)) == .Error { e: .Value }
+    assert wb.get_value(0u64, CellCoord.new(16u32, 5u32)) == .Error { e: .Value }
+
+    // RANDARRAY shape, determinism, bounds, whole numbers and errors
+    let rsh = wb.add_sheet("Rastgele")
+    wb.set_cell(rsh, CellCoord.new(0u32, 0u32), "=RANDARRAY(3,4)")
+    let first_val = stat_test_num(wb, rsh, 0u32, 0u32)
+    assert wb.is_spilled_cell(rsh, CellCoord.new(2u32, 3u32))
+    let r: u32 = 0u32
+    let all_in_range = true
+    let distinct: std.SecureMap<str, bool> = std.SecureMap.with_key<str, bool>(make_sip_key(0x51a7u64))
+    while r < 3u32 {
+        let c: u32 = 0u32
+        while c < 4u32 {
+            let v = stat_test_num(wb, rsh, r, c)
+            if v < 0.0 || v >= 1.0 { all_in_range = false }
+            distinct.insert(format_number(v), true)
+            c += 1u32
+        }
+        r += 1u32
+    }
+    assert all_in_range
+    assert distinct.len() >= 10u64
+    // Deterministic seed: unrelated edit/recalc keeps the same value at the same cell
+    wb.set_cell(rsh, CellCoord.new(30u32, 8u32), "42")
+    assert stat_test_num(wb, rsh, 0u32, 0u32) == first_val
+
+    wb.set_cell(rsh, CellCoord.new(5u32, 0u32), "=RANDARRAY(2,2,5,10,TRUE)")
+    let r2: u32 = 0u32
+    let whole_ok = true
+    while r2 < 2u32 {
+        let c2: u32 = 0u32
+        while c2 < 2u32 {
+            let v = stat_test_num(wb, rsh, 5u32 + r2, c2)
+            if v < 5.0 || v > 10.0 || v != std.f64.floor(v) { whole_ok = false }
+            c2 += 1u32
+        }
+        r2 += 1u32
+    }
+    assert whole_ok
+    wb.set_cell(rsh, CellCoord.new(9u32, 0u32), "=RANDARRAY(1,1,10,5)")
+    wb.set_cell(rsh, CellCoord.new(10u32, 0u32), "=RANDARRAY(0,1)")
+    wb.set_cell(rsh, CellCoord.new(11u32, 0u32), "=RANDARRAY(100,1000)")
+    assert wb.get_value(rsh, CellCoord.new(9u32, 0u32)) == .Error { e: .Value }
+    assert wb.get_value(rsh, CellCoord.new(10u32, 0u32)) == .Error { e: .Value }
+    assert wb.get_value(rsh, CellCoord.new(11u32, 0u32)) == .Error { e: .Num }
+
+    // INDEX on dynamic array expressions
+    let ish = wb.add_sheet("Indeksle")
+    wb.set_cell(ish, CellCoord.new(0u32, 0u32), "=INDEX(SEQUENCE(10),3)")
+    wb.set_cell(ish, CellCoord.new(1u32, 0u32), "=INDEX(SEQUENCE(3,3),2,3)")
+    wb.set_cell(ish, CellCoord.new(2u32, 0u32), "=INDEX(SEQUENCE(1,5),4)")
+    wb.set_cell(ish, CellCoord.new(3u32, 0u32), "=INDEX(SEQUENCE(10),11)")
+    wb.set_cell(0u64, CellCoord.new(20u32, 5u32), "=INDEX(SORTBY(A1:B4,C1:C4,-1),2,1)")
+    assert wb.get_display(ish, CellCoord.new(0u32, 0u32)) == "3"
+    assert wb.get_display(ish, CellCoord.new(1u32, 0u32)) == "6"
+    assert wb.get_display(ish, CellCoord.new(2u32, 0u32)) == "4"
+    assert wb.get_display(0u64, CellCoord.new(20u32, 5u32)) == "urun4"
+    assert wb.get_value(ish, CellCoord.new(3u32, 0u32)) == .Error { e: .Ref }
+
+    // Bonus: zero-index full column / row slices spill
+    wb.set_cell(ish, CellCoord.new(10u32, 0u32), "=INDEX(SEQUENCE(3,3),0,2)")
+    assert wb.get_display(ish, CellCoord.new(10u32, 0u32)) == "2"
+    assert wb.get_display(ish, CellCoord.new(11u32, 0u32)) == "5"
+    assert wb.get_display(ish, CellCoord.new(12u32, 0u32)) == "8"
+    wb.set_cell(ish, CellCoord.new(15u32, 0u32), "=INDEX(SEQUENCE(3,3),2,0)")
+    assert wb.get_display(ish, CellCoord.new(15u32, 0u32)) == "4"
+    assert wb.get_display(ish, CellCoord.new(15u32, 1u32)) == "5"
+    assert wb.get_display(ish, CellCoord.new(15u32, 2u32)) == "6"
+
+    // MAX_SPILL_CELLS 5000: SUM(SEQUENCE(5000)) and a 5000-cell spill
+    let bsh = wb.add_sheet("BuyukDizi")
+    wb.set_cell(bsh, CellCoord.new(0u32, 0u32), "=SUM(SEQUENCE(5000))")
+    assert wb.get_display(bsh, CellCoord.new(0u32, 0u32)) == "12502500"
+    wb.set_cell(bsh, CellCoord.new(0u32, 2u32), "=SEQUENCE(5000)")
+    assert wb.get_display(bsh, CellCoord.new(0u32, 2u32)) == "1"
+    assert wb.get_display(bsh, CellCoord.new(4999u32, 2u32)) == "5000"
+    assert wb.is_spilled_cell(bsh, CellCoord.new(4999u32, 2u32))
+}

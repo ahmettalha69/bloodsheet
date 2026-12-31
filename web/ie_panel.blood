@@ -1,7 +1,7 @@
 namespace web
 
 pub const IE_CARD_W: f32 = 472.0
-pub const IE_CARD_H: f32 = 540.0
+pub const IE_CARD_H: f32 = 590.0
 
 @derive(Copy, Eq, Show)
 pub enum IeTab {
@@ -292,9 +292,18 @@ pub fn draw_ie_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                 }
                 .Spc => {
                     let spc = s.ie_spc
+                    let chart_short = if spc.subgroup_size > 1u32 { "Xbar-R" } else { "I-MR" }
+                    let chart_lbl = if spc.subgroup_size > 1u32 {
+                        "Kontrol Grafiği: Xbar-R (n=${spc.subgroup_size})"
+                    } else {
+                        "Kontrol Grafiği: I-MR (n=1)"
+                    }
                     v.row("is-ctrl", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
                         v.button_box("is-vc", "Ölçüm Sütunu: ${spc.header}", .Fill, .Hug, btn_st, .CycleIeValCol)
                         v.text("is-n", "N = ${spc.n}", sub_st)
+                    }
+                    v.row("is-sub", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                        v.button_box("is-sg", chart_lbl, .Fill, .Hug, btn_st, .CycleIeSpcSubgroup)
                     }
                     v.row("is-spec", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
                         v.text("ll", "LSL:", sub_st)
@@ -315,7 +324,7 @@ pub fn draw_ie_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                         )
                         tool_btn_w(mut v, "is-go", "Uygula", estimate_btn_w("Uygula", 11.0, 7.0), btn_st, .ApplyIeSpec)
                     }
-                    if spc.n >= 2u32 {
+                    if spc.n >= 2u32 && spc.points.len() >= 1u64 {
                         let is_dark = s.dark_theme
                         let pts_copy: Vec<core.SpcPoint> = []
                         for p in spc.points {
@@ -334,8 +343,13 @@ pub fn draw_ie_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                             has_spec: spc.has_spec,
                             cp: spc.cp,
                             cpk: spc.cpk,
+                            overall_sigma: spc.overall_sigma,
+                            pp: spc.pp,
+                            ppk: spc.ppk,
                             oob_count: spc.oob_count,
                             run_violations: spc.run_violations,
+                            run_events: spc.run_events,
+                            subgroup_size: spc.subgroup_size,
                             verdict: spc.verdict.clone(),
                             points: move pts_copy,
                         }
@@ -345,7 +359,7 @@ pub fn draw_ie_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                         v.col("is-stat", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: box_st }) { mut v =>
                             v.text_box("ver", spc.verdict.clone(), .Fill, .Hug, if spc.oob_count > 0u32 { err_st } else { ok_st })
                             v.row("r1", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                                v.text("l", "CL (Ort) / σ̂ (I-MR):", sub_st)
+                                v.text("l", "CL (Ort) / σ̂ (${chart_short}):", sub_st)
                                 v.text_box("v", "${core.format_number(std.f64.round(spc.mean * 100.0) / 100.0)} · σ=${core.format_number(std.f64.round(spc.sigma_hat * 100.0) / 100.0)}", .Fill, .Hug, val_r_st)
                             }
                             v.row("r2", ui.Box { w: .Fill, h: .Hug }) { mut v =>
@@ -361,24 +375,43 @@ pub fn draw_ie_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                                 }
                                 v.text_box("v", cap_s, .Fill, .Hug, val_r_st)
                             }
+                            v.row("r4", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.text("l", "Süreç Performansı (Pp / Ppk):", sub_st)
+                                let perf_s = if spc.has_spec {
+                                    "Pp=${core.format_number(std.f64.round(spc.pp * 100.0) / 100.0)} · Ppk=${core.format_number(std.f64.round(spc.ppk * 100.0) / 100.0)}"
+                                } else {
+                                    "LSL & USL girin"
+                                }
+                                v.text_box("v", perf_s, .Fill, .Hug, val_r_st)
+                            }
+                            v.row("r5", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.text("l", "Nelson (7+ ardışık):", sub_st)
+                                v.text_box("v", "${spc.run_violations} nokta · ${spc.run_events} eğilim", .Fill, .Hug, val_r_st)
+                            }
                         }
                         v.button_box("is-exp", "SPC Kontrol Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportSpcSheet)
                     } else {
-                        v.text_box("is-empty", "SPC kontrol grafiği için en az 2 sayısal değer içeren sütun seçin.", .Fill, .Hug, sub_st)
+                        v.text_box("is-empty", "SPC kontrol grafiği için seçili alt-gruba yetecek sayısal değer içeren sütun seçin.", .Fill, .Hug, sub_st)
                     }
                 }
                 .LpSolver => {
                     v.row("il-pre", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                        v.button_box("lp-p0", "Üretim Karışımı (3 Ürün)", .Fill, .Hug, if s.ie_lp_preset == 0u8 { tab_on_st } else { btn_st }, .RunIeLpPreset { preset: 0u8 })
-                        v.button_box("lp-p1", "Vardiya & Hat Planı", .Fill, .Hug, if s.ie_lp_preset == 1u8 { tab_on_st } else { btn_st }, .RunIeLpPreset { preset: 1u8 })
+                        v.button_box("lp-p0", "Üretim Karışımı (3 Ürün)", .Fill, .Hug, if s.ie_lp_source == 0u8 && s.ie_lp_preset == 0u8 { tab_on_st } else { btn_st }, .RunIeLpPreset { preset: 0u8 })
+                        v.button_box("lp-p1", "Vardiya & Hat Planı", .Fill, .Hug, if s.ie_lp_source == 0u8 && s.ie_lp_preset == 1u8 { tab_on_st } else { btn_st }, .RunIeLpPreset { preset: 1u8 })
+                    }
+                    let dir_lbl = if s.ie_lp_max { "Yön: MAX (Maksimize)" } else { "Yön: MIN (Minimize)" }
+                    v.row("il-pre2", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                        v.button_box("lp-read", "Sayfadan Oku", .Fill, .Hug, if s.ie_lp_source == 1u8 { tab_on_st } else { btn_st }, .ReadIeLpFromSheet)
+                        v.button_box("lp-dir", dir_lbl, .Fill, .Hug, if !s.ie_lp_max { tab_on_st } else { btn_st }, .ToggleIeLpMaximize)
                     }
                     let sol = s.ie_lp
                     if sol.optimal {
                         let z_s = core.format_value_with_fmt(.Number { v: sol.optimal_z }, .Number { decimals: 2u8, thousands: true })
+                        let z_lbl = if sol.is_max { "Maksimum Amaç" } else { "Minimum Amaç" }
                         v.col("il-z", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: box_st }) { mut v =>
                             v.text_box("t", sol.title.clone(), .Fill, .Hug, sub_st)
                             v.row("zr", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                                v.text("l", "Optimal Amaç (Z* · ${sol.iterations} iter):", lbl_st)
+                                v.text("l", "${z_lbl} (Z* · ${sol.iterations} iter):", lbl_st)
                                 v.text_box("v", z_s, .Fill, .Hug, ok_st)
                             }
                         }
@@ -397,15 +430,33 @@ pub fn draw_ie_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
                             let u_s = core.format_number(std.f64.round(sol.used_vals[ci] * 10.0) / 10.0)
                             let r_s = core.format_number(std.f64.round(sol.rhs_vals[ci] * 10.0) / 10.0)
                             let d_s = core.format_number(std.f64.round(sol.shadow_prices[ci] * 100.0) / 100.0)
+                            let sg_s = if ci < sol.senses.len() { core.lp_sense_label(sol.senses[ci]) } else { "<=" }
                             v.row("ilc-${ci}", ui.Box { w: .Fill, h: .Fixed(18.0), align: .Center }) { mut v =>
                                 v.text_box("l", sol.con_names[ci].clone(), .Fill, .Hug, lbl_st)
-                                v.text_box("v", "${u_s}/${r_s} · Dual: ${d_s}", .Fixed(170.0), .Hug, val_r_st)
+                                v.text_box("v", "${u_s} ${sg_s} ${r_s} · Dual: ${d_s}", .Fixed(190.0), .Hug, val_r_st)
                             }
                             ci += 1u64
                         }
                         v.button_box("il-exp", "LP Çözüm Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportLpSheet)
+                    } else if sol.infeasible {
+                        v.col("il-inf", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: box_st }) { mut v =>
+                            v.text_box("t", sol.title.clone(), .Fill, .Hug, sub_st)
+                            v.text_box("m", "UYGUNSUZ ÇÖZÜM (Infeasible): Faz 1 yapay değişken toplamı > 1e-7 — kısıtlar birlikte sağlanamıyor.", .Fill, .Hug, err_st)
+                        }
+                        v.button_box("il-exp", "LP Çözüm Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportLpSheet)
+                    } else if sol.unbounded {
+                        v.col("il-unb", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: box_st }) { mut v =>
+                            v.text_box("t", sol.title.clone(), .Fill, .Hug, sub_st)
+                            v.text_box("m", "SINIRSIZ ÇÖZÜM (Unbounded): iyileştirici sütunda oran testi sınırı yok — amaç değeri sonsuza gidiyor.", .Fill, .Hug, err_st)
+                        }
+                        v.button_box("il-exp", "LP Çözüm Sayfası Oluştur", .Fill, .Hug, cta_st, .ExportLpSheet)
                     } else {
-                        v.text_box("il-empty", "Simplex çözücüyü çalıştırmak için yukarıdan bir optimizasyon modeli seçin.", .Fill, .Hug, sub_st)
+                        let empty_msg = if !s.ie_lp_msg.is_empty() {
+                            s.ie_lp_msg.clone()
+                        } else {
+                            "Simplex çözücüyü çalıştırmak için yukarıdan bir optimizasyon modeli seçin veya Sayfadan Oku'ya tıklayın."
+                        }
+                        v.text_box("il-empty", empty_msg, .Fill, .Hug, if !s.ie_lp_msg.is_empty() { err_st } else { sub_st })
                     }
                 }
             }

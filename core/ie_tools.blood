@@ -1,6 +1,6 @@
 namespace core
 
-// --- Industrial Engineering Suite (`caps: []`, Pure Blood): Pareto 80/20 + ABC, SPC I-MR + Cp/Cpk, Tableau Simplex LP ---
+// --- Industrial Engineering Suite (`caps: []`, Pure Blood): Pareto 80/20 + ABC, SPC I-MR/Xbar-R + Cp/Cpk & Pp/Ppk, 2-Phase Simplex LP ---
 
 pub struct ParetoItem {
     pub label: str = ""
@@ -154,7 +154,7 @@ pub fn Workbook.create_pareto_sheet(mut wb: Workbook, rep: ParetoReport) -> u64 
     sh
 }
 
-// --- SPC Statistical Process Control (I-MR Chart + Nelson Rules + Cp/Cpk Capability) ---
+// --- SPC Statistical Process Control (I-MR / Xbar-R Charts + Nelson Rules + Cp/Cpk & Pp/Ppk) ---
 
 pub struct SpcPoint {
     pub label: str = ""
@@ -176,14 +176,34 @@ pub struct SpcReport {
     pub has_spec: bool = false
     pub cp: f64 = 0.0
     pub cpk: f64 = 0.0
+    pub overall_sigma: f64 = 0.0
+    pub pp: f64 = 0.0
+    pub ppk: f64 = 0.0
     pub oob_count: u32 = 0u32
     pub run_violations: u32 = 0u32
+    pub run_events: u64 = 0u64
+    pub subgroup_size: u32 = 1u32
     pub verdict: str = ""
     pub points: Vec<SpcPoint> = []
 }
 
+/// ASTM E2587 / classic Xbar-R chart constants `(A2, D3, D4, d2)` for subgroup sizes 2..=5.
+priv fn spc_xbar_r_constants(n: u32) -> (f64, f64, f64, f64) {
+    if n == 2u32 {
+        (1.880, 0.0, 3.267, 1.128)
+    } else if n == 3u32 {
+        (1.023, 0.0, 2.574, 1.693)
+    } else if n == 4u32 {
+        (0.729, 0.0, 2.282, 2.059)
+    } else if n == 5u32 {
+        (0.577, 0.0, 2.114, 2.326)
+    } else {
+        (0.0, 0.0, 0.0, 1.0)
+    }
+}
+
 /// Runs an I-MR Statistical Process Control analysis on `val_col` (ASTM d2=1.128),
-/// detecting ±3σ out-of-control points (Nelson Rule 1), 7-point runs (Rule 2), and Cp/Cpk capability.
+/// detecting ±3σ out-of-control points (Nelson Rule 1), 7-point runs (Rule 2), and Cp/Cpk + Pp/Ppk capability.
 pub fn Workbook.run_spc(
     wb: Workbook,
     sheet_idx: u64,
@@ -191,7 +211,21 @@ pub fn Workbook.run_spc(
     lsl_opt: Option<f64>,
     usl_opt: Option<f64>,
 ) -> SpcReport {
+    wb.run_spc_subgrouped(sheet_idx, val_col, lsl_opt, usl_opt, 1u32)
+}
+
+/// Runs SPC on `val_col` with subgroup size 1 (I-MR) or 2..=5 (Xbar-R chart with ASTM A2/D3/D4/d2 constants).
+pub fn Workbook.run_spc_subgrouped(
+    wb: Workbook,
+    sheet_idx: u64,
+    val_col: u32,
+    lsl_opt: Option<f64>,
+    usl_opt: Option<f64>,
+    subgroup_n: u32,
+) -> SpcReport {
     let rep = SpcReport {}
+    let sg_n: u32 = if subgroup_n >= 2u32 && subgroup_n <= 5u32 { subgroup_n } else { 1u32 }
+    rep.subgroup_size = sg_n
     if sheet_idx >= wb.sheets.len() {
         return rep
     }
@@ -202,9 +236,12 @@ pub fn Workbook.run_spc(
         return rep
     }
 
-    let sum_v: f64 = 0.0
+    let raw_labels: Vec<str> = []
+    raw_labels.reserve(120u64)
+    let raw_vals: Vec<f64> = []
+    raw_vals.reserve(120u64)
     let r: u32 = 1u32
-    while r < mr && rep.points.len() < 120u64 {
+    while r < mr && raw_vals.len() < 120u64 {
         if wb.is_row_hidden(sheet_idx, r) || is_summary_row(wb, sheet_idx, r, mc) {
             r += 1u32
             continue
@@ -212,36 +249,102 @@ pub fn Workbook.run_spc(
         if wb.get_value(sheet_idx, CellCoord.new(r, val_col)) is .Number { v } {
             if std.f64.is_finite(v) {
                 let lbl_raw = wb.get_display(sheet_idx, CellCoord.new(r, 0u32)).trim()
-                let lbl = if lbl_raw.is_empty() { "#${rep.points.len() + 1u64}" } else { lbl_raw }
-                rep.points.push(SpcPoint { label: lbl, value: v })
-                sum_v += v
+                let lbl = if lbl_raw.is_empty() { "#${raw_vals.len() + 1u64}" } else { lbl_raw }
+                raw_labels.push(lbl)
+                raw_vals.push(v)
             }
         }
         r += 1u32
     }
 
-    let n = rep.points.len()
-    rep.n = n.to_u32()
-    if n < 2u64 {
+    let obs_n = raw_vals.len()
+    rep.n = obs_n.to_u32()
+    if obs_n < 2u64 {
         rep.verdict = "En az 2 sayısal gözlem gerekir"
         return rep
     }
-    rep.mean = sum_v / n.to_f64()
-
-    let mr_sum: f64 = 0.0
-    let i: u64 = 1u64
-    while i < n {
-        mr_sum += std.f64.abs(rep.points[i].value - rep.points[i - 1u64].value)
-        i += 1u64
+    if sg_n > 1u32 && obs_n < sg_n.to_u64() {
+        rep.verdict = "Xbar-R (n=${sg_n}) için en az ${sg_n} gözlem gerekir"
+        return rep
     }
-    rep.mr_bar = mr_sum / (n - 1u64).to_f64()
-    // Exact ASTM E2587 d2(n=2) = 2 / sqrt(pi) = 1.128379167
-    let d2_exact = 2.0 / std.f64.sqrt(std.f64.PI)
-    rep.sigma_hat = rep.mr_bar / d2_exact
-    rep.ucl = rep.mean + 3.0 * rep.sigma_hat
-    rep.lcl = rep.mean - 3.0 * rep.sigma_hat
 
-    // Only compute Cp / Cpk when explicit engineering LSL & USL are provided (never fabricate fake 1.17!)
+    let used_n: u64 = obs_n
+    if sg_n == 1u32 {
+        rep.points.reserve(obs_n)
+        let sum_v: f64 = 0.0
+        let i: u64 = 0u64
+        while i < obs_n {
+            sum_v += raw_vals[i]
+            rep.points.push(SpcPoint { label: raw_labels[i].clone(), value: raw_vals[i] })
+            i += 1u64
+        }
+        rep.mean = sum_v / obs_n.to_f64()
+
+        let mr_sum: f64 = 0.0
+        let mi: u64 = 1u64
+        while mi < obs_n {
+            mr_sum += std.f64.abs(raw_vals[mi] - raw_vals[mi - 1u64])
+            mi += 1u64
+        }
+        rep.mr_bar = mr_sum / (obs_n - 1u64).to_f64()
+        // Exact ASTM E2587 d2(n=2) = 2 / sqrt(pi) = 1.128379167
+        let d2_exact = 2.0 / std.f64.sqrt(std.f64.PI)
+        rep.sigma_hat = rep.mr_bar / d2_exact
+        rep.ucl = rep.mean + 3.0 * rep.sigma_hat
+        rep.lcl = rep.mean - 3.0 * rep.sigma_hat
+        used_n = obs_n
+    } else {
+        let n_sg = sg_n.to_u64()
+        let k_count = obs_n / n_sg
+        rep.points.reserve(k_count)
+        let grand_sum: f64 = 0.0
+        let r_sum: f64 = 0.0
+        let k: u64 = 0u64
+        while k < k_count {
+            let base = k * n_sg
+            let ssum: f64 = 0.0
+            let vmin = raw_vals[base]
+            let vmax = raw_vals[base]
+            let j: u64 = 0u64
+            while j < n_sg {
+                let v = raw_vals[base + j]
+                ssum += v
+                if v < vmin { vmin = v }
+                if v > vmax { vmax = v }
+                j += 1u64
+            }
+            let xbar = ssum / sg_n.to_f64()
+            let rg = vmax - vmin
+            grand_sum += xbar
+            r_sum += rg
+            rep.points.push(SpcPoint { label: raw_labels[base].clone(), value: xbar })
+            k += 1u64
+        }
+        rep.mean = grand_sum / k_count.to_f64()
+        rep.mr_bar = r_sum / k_count.to_f64()
+        let (a2, _d3, _d4, d2) = spc_xbar_r_constants(sg_n)
+        rep.sigma_hat = rep.mr_bar / d2
+        rep.ucl = rep.mean + a2 * rep.mr_bar
+        rep.lcl = rep.mean - a2 * rep.mr_bar
+        used_n = k_count * n_sg
+    }
+
+    // Overall sample standard deviation (n-1) is always computed for Pp/Ppk when specs exist
+    if used_n >= 2u64 {
+        let sq_sum: f64 = 0.0
+        let oi: u64 = 0u64
+        while oi < used_n {
+            let d = raw_vals[oi] - rep.mean
+            sq_sum += d * d
+            oi += 1u64
+        }
+        let var = sq_sum / (used_n - 1u64).to_f64()
+        if var > 0.0 {
+            rep.overall_sigma = std.f64.sqrt(var)
+        }
+    }
+
+    // Only compute Cp/Cpk/Pp/Ppk when explicit engineering LSL & USL are provided (never fabricate fake 1.17!)
     if lsl_opt is .Some(lsl_v) && usl_opt is .Some(usl_v) && usl_v > lsl_v {
         rep.lsl = lsl_v
         rep.usl = usl_v
@@ -252,13 +355,19 @@ pub fn Workbook.run_spc(
             let cpl = (rep.mean - rep.lsl) / (3.0 * rep.sigma_hat)
             rep.cpk = if cpu < cpl { cpu } else { cpl }
         }
+        if rep.overall_sigma > 1e-12 {
+            rep.pp = (rep.usl - rep.lsl) / (6.0 * rep.overall_sigma)
+            let ppu = (rep.usl - rep.mean) / (3.0 * rep.overall_sigma)
+            let ppl = (rep.mean - rep.lsl) / (3.0 * rep.overall_sigma)
+            rep.ppk = if ppu < ppl { ppu } else { ppl }
+        }
     }
 
     // Check Nelson Rule 1 (±3σ OOB) and Rule 2 (7 consecutive points on one side of CL)
     let above_run: u32 = 0u32
     let below_run: u32 = 0u32
     let pi: u64 = 0u64
-    while pi < n {
+    while pi < rep.points.len() {
         let v = rep.points[pi].value
         if v > rep.ucl || v < rep.lcl {
             rep.points[pi].oob = true
@@ -277,6 +386,9 @@ pub fn Workbook.run_spc(
         if above_run >= 7u32 || below_run >= 7u32 {
             rep.points[pi].run_viol = true
             rep.run_violations += 1u32
+        }
+        if above_run == 7u32 || below_run == 7u32 {
+            rep.run_events += 1u64
         }
         pi += 1u64
     }
@@ -310,7 +422,7 @@ pub fn Workbook.create_spc_sheet(mut wb: Workbook, rep: SpcReport) -> u64 {
     }
 
     let items: Vec<(CellCoord, str)> = []
-    items.push((CellCoord.new(0u32, 0u32), "Gözlem"))
+    items.push((CellCoord.new(0u32, 0u32), if rep.subgroup_size > 1u32 { "Alt-Grup" } else { "Gözlem" }))
     items.push((CellCoord.new(0u32, 1u32), rep.header.clone()))
     items.push((CellCoord.new(0u32, 2u32), "LCL (-3σ)"))
     items.push((CellCoord.new(0u32, 3u32), "CL (Ort)"))
@@ -343,7 +455,22 @@ pub fn Workbook.create_spc_sheet(mut wb: Workbook, rep: SpcReport) -> u64 {
     sh
 }
 
-// --- Pure-Blood Tableau Simplex Linear Programming Solver (with Shadow Prices / Duals) ---
+// --- Pure-Blood 2-Phase Simplex Linear Programming Solver (Max/Min, <=/>=/=, Shadow Prices / Duals) ---
+
+@derive(Copy, Eq, Show)
+pub enum LpConstraintSense {
+    Le,
+    Ge,
+    Eq,
+}
+
+pub fn lp_sense_label(sense: LpConstraintSense) -> str {
+    match sense {
+        .Le => "<=",
+        .Ge => ">=",
+        .Eq => "=",
+    }
+}
 
 pub struct LpProblem {
     pub title: str = ""
@@ -352,95 +479,368 @@ pub struct LpProblem {
     pub c_obj: Vec<f64> = []
     pub a_rows: Vec<Vec<f64>> = []
     pub b_rhs: Vec<f64> = []
+    pub senses: Vec<LpConstraintSense> = []
+    pub maximize: bool = true
 }
 
 pub struct LpSolution {
     pub title: str = ""
     pub optimal: bool = false
     pub unbounded: bool = false
+    pub infeasible: bool = false
+    pub is_max: bool = true
     pub iterations: u32 = 0u32
     pub optimal_z: f64 = 0.0
     pub var_names: Vec<str> = []
     pub x_vals: Vec<f64> = []
     pub con_names: Vec<str> = []
+    pub senses: Vec<LpConstraintSense> = []
     pub used_vals: Vec<f64> = []
     pub rhs_vals: Vec<f64> = []
     pub slack_vals: Vec<f64> = []
     pub shadow_prices: Vec<f64> = []
 }
 
-/// Solves `Maximize c·x` subject to `A·x <= b, x >= 0` (b >= 0) via Tableau Simplex (Bland's rule),
-/// returning optimal decision variables, objective value Z*, slack capacities, and dual shadow prices.
-pub fn solve_lp_simplex(prob: LpProblem) -> LpSolution {
-    let sol = LpSolution { title: prob.title.clone() }
+/// General 2-Phase Simplex LP solver (up to 20 variables x 20 constraints):
+/// supports Max/Min objectives and `<=`, `>=`, `=` constraints with negative RHS normalization,
+/// Phase 1 feasibility (artificial variables), Phase 2 Bland's anti-cycling pivots, unbounded detection,
+/// and constraint usage, slack/surplus, and dual shadow prices.
+pub fn solve_general_lp(prob: LpProblem) -> LpSolution {
+    let sol = LpSolution {}
+    sol.title = prob.title.clone()
+    sol.is_max = prob.maximize
     let n = prob.c_obj.len()
     let m = prob.b_rhs.len()
-    if n == 0u64 || m == 0u64 || prob.a_rows.len() != m {
+    if n == 0u64 || m == 0u64 || n > 20u64 || m > 20u64 || prob.a_rows.len() != m || prob.b_rhs.len() != m {
         return sol
     }
-    // Validate non-negative RHS (b >= 0 precondition for Phase-II tableau simplex)
-    for bv in prob.b_rhs {
-        if !std.f64.is_finite(bv) || bv < -1e-12 {
+    let is_max = prob.maximize
+
+    // Populate variable/constraint metadata for every outcome (optimal, infeasible, unbounded)
+    sol.var_names.reserve(n)
+    let vi0: u64 = 0u64
+    while vi0 < n {
+        sol.var_names.push(if vi0 < prob.var_names.len() { prob.var_names[vi0].clone() } else { "x${vi0 + 1u64}" })
+        vi0 += 1u64
+    }
+    sol.con_names.reserve(m)
+    sol.senses.reserve(m)
+    sol.rhs_vals.reserve(m)
+    sol.used_vals.reserve(m)
+    sol.slack_vals.reserve(m)
+    sol.shadow_prices.reserve(m)
+    let ci0: u64 = 0u64
+    while ci0 < m {
+        sol.con_names.push(if ci0 < prob.con_names.len() { prob.con_names[ci0].clone() } else { "Kısıt ${ci0 + 1u64}" })
+        sol.senses.push(if ci0 < prob.senses.len() { prob.senses[ci0] } else { .Le })
+        sol.rhs_vals.push(prob.b_rhs[ci0])
+        sol.used_vals.push(0.0)
+        sol.slack_vals.push(0.0)
+        sol.shadow_prices.push(0.0)
+        ci0 += 1u64
+    }
+
+    // Validate finite inputs and standardize rows with negative RHS: multiply by -1 and flip sense
+    let flipped: Vec<bool> = []
+    flipped.reserve(m)
+    let sense_std: Vec<LpConstraintSense> = []
+    sense_std.reserve(m)
+    let b_std: Vec<f64> = []
+    b_std.reserve(m)
+    let i: u64 = 0u64
+    while i < m {
+        let bv = prob.b_rhs[i]
+        if !std.f64.is_finite(bv) {
             return sol
         }
+        let row_len = prob.a_rows[i].len()
+        let k: u64 = 0u64
+        while k < n {
+            let av = if k < row_len { prob.a_rows[i][k] } else { 0.0 }
+            if !std.f64.is_finite(av) {
+                return sol
+            }
+            k += 1u64
+        }
+        let orig_sense = sol.senses[i]
+        if bv < 0.0 {
+            flipped.push(true)
+            b_std.push(-bv)
+            sense_std.push(match orig_sense {
+                .Le => .Ge,
+                .Ge => .Le,
+                .Eq => .Eq,
+            })
+        } else {
+            flipped.push(false)
+            b_std.push(bv)
+            sense_std.push(orig_sense)
+        }
+        i += 1u64
     }
-    let cols = n + m + 1u64 // n decision + m slacks + 1 RHS
-    let rows = m + 1u64     // m constraints + 1 objective row
+    let cj0: u64 = 0u64
+    while cj0 < n {
+        if !std.f64.is_finite(prob.c_obj[cj0]) {
+            return sol
+        }
+        cj0 += 1u64
+    }
 
+    // Column layout: [decision x1..xn] [slack/surplus cols] [artificial cols] [RHS]
+    let slack_col: Vec<u64> = []
+    slack_col.reserve(m)
+    let art_col: Vec<u64> = []
+    art_col.reserve(m)
+    let ai: u64 = 0u64
+    while ai < m {
+        slack_col.push(0u64)
+        art_col.push(0u64)
+        ai += 1u64
+    }
+    let next_col: u64 = n
+    let si: u64 = 0u64
+    while si < m {
+        if !(sense_std[si] is .Eq) {
+            slack_col[si] = next_col
+            next_col += 1u64
+        }
+        si += 1u64
+    }
+    let art_start: u64 = next_col
+    let ar: u64 = 0u64
+    while ar < m {
+        if !(sense_std[ar] is .Le) {
+            art_col[ar] = next_col
+            next_col += 1u64
+        }
+        ar += 1u64
+    }
+    let total_vars = next_col
+    let rhs_c = total_vars
+    let cols = total_vars + 1u64
+
+    // Build constraint tableau rows and initial basis (slack for <=, artificial for >= and =)
     let tab: Vec<Vec<f64>> = []
+    tab.reserve(m)
     let basis: Vec<u64> = []
+    basis.reserve(m)
     let r: u64 = 0u64
     while r < m {
         let row_v: Vec<f64> = []
+        row_v.reserve(cols)
+        let zc: u64 = 0u64
+        while zc < cols {
+            row_v.push(0.0)
+            zc += 1u64
+        }
+        let sign = if flipped[r] { -1.0 } else { 1.0 }
+        let row_len = prob.a_rows[r].len()
         let c: u64 = 0u64
         while c < n {
-            let av = if c < prob.a_rows[r].len() { prob.a_rows[r][c] } else { 0.0 }
-            row_v.push(av)
+            let av = if c < row_len { prob.a_rows[r][c] } else { 0.0 }
+            row_v[c] = sign * av
             c += 1u64
         }
-        let s: u64 = 0u64
-        while s < m {
-            row_v.push(if s == r { 1.0 } else { 0.0 })
-            s += 1u64
+        if !(sense_std[r] is .Eq) {
+            if sense_std[r] is .Le {
+                row_v[slack_col[r]] = 1.0
+                basis.push(slack_col[r])
+            } else {
+                row_v[slack_col[r]] = -1.0
+                row_v[art_col[r]] = 1.0
+                basis.push(art_col[r])
+            }
+        } else {
+            row_v[art_col[r]] = 1.0
+            basis.push(art_col[r])
         }
-        row_v.push(prob.b_rhs[r])
+        row_v[rhs_c] = b_std[r]
         tab.push(move row_v)
-        basis.push(n + r)
         r += 1u64
     }
-    // Objective row: -c_j for decision vars, 0 for slacks and RHS
-    let obj_row: Vec<f64> = []
-    let j: u64 = 0u64
-    while j < n { obj_row.push(-prob.c_obj[j]); j += 1u64 }
-    let s2: u64 = 0u64
-    while s2 <= m { obj_row.push(0.0); s2 += 1u64 }
-    tab.push(move obj_row)
+
+    // Identity column for each original row (slack/surplus? no: slack for <=, artificial for >=/= is always +e_i)
+    let id_col: Vec<u64> = []
+    id_col.reserve(m)
+    let ic: u64 = 0u64
+    while ic < m {
+        id_col.push(basis[ic])
+        ic += 1u64
+    }
+
+    // Standard-form maximization objective coefficients c_std (minimize => maximize -c^T x)
+    let c_std: Vec<f64> = []
+    c_std.reserve(total_vars)
+    let cs: u64 = 0u64
+    while cs < total_vars {
+        if cs < n {
+            c_std.push(if is_max { prob.c_obj[cs] } else { -prob.c_obj[cs] })
+        } else {
+            c_std.push(0.0)
+        }
+        cs += 1u64
+    }
 
     let iters: u32 = 0u32
-    while iters < 200u32 {
-        // Bland's anti-cycling rule: choose smallest-index column with negative reduced cost
-        let enter_opt: Option<u64> = .None
-        let c: u64 = 0u64
-        while c < n + m {
-            if tab[m][c] < -1e-9 {
-                enter_opt = .Some(c)
+    let has_any_art = art_start < total_vars
+
+    // --- Phase 1: maximize W = -sum(artificials) ---
+    if has_any_art {
+        let obj1: Vec<f64> = []
+        obj1.reserve(cols)
+        let z1: u64 = 0u64
+        while z1 < cols {
+            obj1.push(0.0)
+            z1 += 1u64
+        }
+        let pr: u64 = 0u64
+        while pr < m {
+            if !(sense_std[pr] is .Le) {
+                let pc: u64 = 0u64
+                while pc < cols {
+                    obj1[pc] -= tab[pr][pc]
+                    pc += 1u64
+                }
+            }
+            pr += 1u64
+        }
+        while iters < 500u32 {
+            let enter_opt: Option<u64> = .None
+            let pc: u64 = 0u64
+            while pc < art_start {
+                if obj1[pc] < -1e-9 {
+                    enter_opt = .Some(pc)
+                    break
+                }
+                pc += 1u64
+            }
+            let .Some(enter) = enter_opt else {
                 break
             }
-            c += 1u64
+            let leave_opt: Option<u64> = .None
+            let min_ratio: f64 = 1e308
+            let ri: u64 = 0u64
+            while ri < m {
+                let aij = tab[ri][enter]
+                if aij > 1e-12 {
+                    let rhs_v = tab[ri][rhs_c]
+                    let ratio = (if rhs_v < 0.0 { 0.0 } else { rhs_v }) / aij
+                    let better = if ratio < min_ratio - 1e-12 {
+                        true
+                    } else if std.f64.abs(ratio - min_ratio) <= 1e-12 {
+                        if leave_opt is .Some(prev_l) { basis[ri] < basis[prev_l] } else { true }
+                    } else {
+                        false
+                    }
+                    if better {
+                        min_ratio = ratio
+                        leave_opt = .Some(ri)
+                    }
+                }
+                ri += 1u64
+            }
+            let .Some(leave) = leave_opt else {
+                break
+            }
+            let piv = tab[leave][enter]
+            let c2: u64 = 0u64
+            while c2 < cols {
+                tab[leave][c2] = tab[leave][c2] / piv
+                c2 += 1u64
+            }
+            let r2: u64 = 0u64
+            while r2 < m {
+                if r2 != leave {
+                    let f = tab[r2][enter]
+                    if std.f64.abs(f) > 1e-15 {
+                        let c3: u64 = 0u64
+                        while c3 < cols {
+                            tab[r2][c3] = tab[r2][c3] - f * tab[leave][c3]
+                            c3 += 1u64
+                        }
+                    }
+                }
+                r2 += 1u64
+            }
+            let fobj = obj1[enter]
+            if std.f64.abs(fobj) > 1e-15 {
+                let c4: u64 = 0u64
+                while c4 < cols {
+                    obj1[c4] = obj1[c4] - fobj * tab[leave][c4]
+                    c4 += 1u64
+                }
+            }
+            basis[leave] = enter
+            iters += 1u32
+        }
+
+        // Phase 1 optimal value: total remaining artificial mass must be <= 1e-7 for a feasible basis
+        let sum_art: f64 = 0.0
+        let bri: u64 = 0u64
+        while bri < m {
+            let bv = basis[bri]
+            if bv >= art_start && bv < total_vars {
+                let av = tab[bri][rhs_c]
+                if av > 0.0 {
+                    sum_art += av
+                }
+            }
+            bri += 1u64
+        }
+        if sum_art > 1e-7 {
+            sol.iterations = iters
+            sol.infeasible = true
+            return sol
+        }
+    }
+
+    // --- Phase 2: maximize original objective (or -c for minimization) ---
+    let obj2: Vec<f64> = []
+    obj2.reserve(cols)
+    let z2: u64 = 0u64
+    while z2 < cols {
+        let cost = if z2 < n { c_std[z2] } else { 0.0 }
+        obj2.push(-cost)
+        z2 += 1u64
+    }
+    let er: u64 = 0u64
+    while er < m {
+        let bv = basis[er]
+        let cb = if bv < n { c_std[bv] } else { 0.0 }
+        if std.f64.abs(cb) > 1e-15 {
+            let ec: u64 = 0u64
+            while ec < cols {
+                obj2[ec] += cb * tab[er][ec]
+                ec += 1u64
+            }
+        }
+        er += 1u64
+    }
+
+    while iters < 2000u32 {
+        // Bland's anti-cycling rule: smallest-index non-artificial column with negative reduced cost
+        let enter_opt: Option<u64> = .None
+        let pc: u64 = 0u64
+        while pc < art_start {
+            if obj2[pc] < -1e-9 {
+                enter_opt = .Some(pc)
+                break
+            }
+            pc += 1u64
         }
         let .Some(enter) = enter_opt else {
             sol.optimal = true
             break
         }
 
-        // Minimum ratio test with Bland's smallest-basis-index tie-breaker
         let leave_opt: Option<u64> = .None
         let min_ratio: f64 = 1e308
         let ri: u64 = 0u64
         while ri < m {
             let aij = tab[ri][enter]
             if aij > 1e-12 {
-                let ratio = tab[ri][cols - 1u64] / aij
+                let rhs_v = tab[ri][rhs_c]
+                let ratio = (if rhs_v < 0.0 { 0.0 } else { rhs_v }) / aij
                 let better = if ratio < min_ratio - 1e-12 {
                     true
                 } else if std.f64.abs(ratio - min_ratio) <= 1e-12 {
@@ -456,11 +856,11 @@ pub fn solve_lp_simplex(prob: LpProblem) -> LpSolution {
             ri += 1u64
         }
         let .Some(leave) = leave_opt else {
+            sol.iterations = iters
             sol.unbounded = true
-            break
+            return sol
         }
 
-        // Pivot on (leave, enter)
         let piv = tab[leave][enter]
         let c2: u64 = 0u64
         while c2 < cols {
@@ -468,7 +868,7 @@ pub fn solve_lp_simplex(prob: LpProblem) -> LpSolution {
             c2 += 1u64
         }
         let r2: u64 = 0u64
-        while r2 < rows {
+        while r2 < m {
             if r2 != leave {
                 let f = tab[r2][enter]
                 if std.f64.abs(f) > 1e-15 {
@@ -481,6 +881,14 @@ pub fn solve_lp_simplex(prob: LpProblem) -> LpSolution {
             }
             r2 += 1u64
         }
+        let fobj = obj2[enter]
+        if std.f64.abs(fobj) > 1e-15 {
+            let c4: u64 = 0u64
+            while c4 < cols {
+                obj2[c4] = obj2[c4] - fobj * tab[leave][c4]
+                c4 += 1u64
+            }
+        }
         basis[leave] = enter
         iters += 1u32
     }
@@ -489,43 +897,88 @@ pub fn solve_lp_simplex(prob: LpProblem) -> LpSolution {
     if !sol.optimal {
         return sol
     }
-    sol.optimal_z = tab[m][cols - 1u64]
+
+    // Extract decision variables x*
     let x_out: Vec<f64> = []
-    let vi: u64 = 0u64
-    while vi < n {
+    x_out.reserve(n)
+    let xz: u64 = 0u64
+    while xz < n {
         x_out.push(0.0)
-        sol.var_names.push(if vi < prob.var_names.len() { prob.var_names[vi].clone() } else { "x${vi + 1u64}" })
-        vi += 1u64
+        xz += 1u64
     }
     let bi: u64 = 0u64
     while bi < m {
-        if basis[bi] < n {
-            x_out[basis[bi]] = tab[bi][cols - 1u64]
+        let bv = basis[bi]
+        if bv < n {
+            let raw_x = tab[bi][rhs_c]
+            x_out[bv] = if std.f64.abs(raw_x) < 1e-9 { 0.0 } else { raw_x }
         }
         bi += 1u64
     }
     sol.x_vals = move x_out
 
-    // Constraint usage, slack, and dual shadow prices (final objective row entries for slack columns!)
+    // Original objective value Z* = c^T x*
+    let z_orig: f64 = 0.0
+    let zi: u64 = 0u64
+    while zi < n {
+        z_orig += prob.c_obj[zi] * sol.x_vals[zi]
+        zi += 1u64
+    }
+    sol.optimal_z = if std.f64.abs(z_orig) < 1e-9 { 0.0 } else { z_orig }
+
+    // Constraint usage, slack/surplus, and dual shadow prices (dZ*/db_i sensitivity)
     let ci: u64 = 0u64
     while ci < m {
         let used: f64 = 0.0
         let k: u64 = 0u64
+        let row_len = prob.a_rows[ci].len()
         while k < n {
-            let av = if k < prob.a_rows[ci].len() { prob.a_rows[ci][k] } else { 0.0 }
+            let av = if k < row_len { prob.a_rows[ci][k] } else { 0.0 }
             used += av * sol.x_vals[k]
             k += 1u64
         }
+        let used_clean = if std.f64.abs(used) < 1e-9 { 0.0 } else { used }
         let rhs = prob.b_rhs[ci]
-        let slk = rhs - used
-        sol.con_names.push(if ci < prob.con_names.len() { prob.con_names[ci].clone() } else { "Kısıt ${ci + 1u64}" })
-        sol.used_vals.push(used)
-        sol.rhs_vals.push(rhs)
-        sol.slack_vals.push(if std.f64.abs(slk) < 1e-9 { 0.0 } else { slk })
-        sol.shadow_prices.push(tab[m][n + ci])
+        let sense = sol.senses[ci]
+        let slk_raw = match sense {
+            .Le => rhs - used_clean,
+            .Ge => used_clean - rhs,
+            .Eq => 0.0,
+        }
+        let slk = if std.f64.abs(slk_raw) < 1e-9 { 0.0 } else { slk_raw }
+
+        // y = c_B^T B^-1 from the final tableau: column `id_col[ci]` started as +e_ci
+        let y: f64 = 0.0
+        let rk: u64 = 0u64
+        while rk < m {
+            let bv = basis[rk]
+            let cb = if bv < n { c_std[bv] } else { 0.0 }
+            if std.f64.abs(cb) > 1e-15 {
+                y += cb * tab[rk][id_col[ci]]
+            }
+            rk += 1u64
+        }
+        let sign_dir = if is_max { 1.0 } else { -1.0 }
+        let sign_row = if flipped[ci] { -1.0 } else { 1.0 }
+        let dual_raw = y * sign_dir * sign_row
+        let dual = if std.f64.abs(dual_raw) < 1e-9 { 0.0 } else { dual_raw }
+
+        sol.used_vals[ci] = used_clean
+        sol.slack_vals[ci] = slk
+        sol.shadow_prices[ci] = dual
         ci += 1u64
     }
     sol
+}
+
+/// Backward-compatible alias of `solve_general_lp` for `<=` / `>=` / `=` models (default sense is `<=`).
+pub fn solve_lp_simplex(prob: LpProblem) -> LpSolution {
+    solve_general_lp(prob)
+}
+
+/// Backward-compatible alias name for existing `solve_lp_simplex` callers.
+pub fn solve_simplex_lp(prob: LpProblem) -> LpSolution {
+    solve_general_lp(prob)
 }
 
 /// Built-in Industrial Engineering LP optimization presets (0 = Üretim Karışımı, 1 = Vardiya Kapasite Planı).
@@ -559,7 +1012,17 @@ pub fn make_ie_lp_preset(preset_id: u8) -> LpProblem {
     }
 }
 
+/// Named preset aliases: 0 = Üretim Karışımı (Max, `<=`), 1 = Vardiya & Hat Kapasite Planı (Max, `<=`).
+pub fn lp_preset_product_mix() -> LpProblem {
+    make_ie_lp_preset(0u8)
+}
+
+pub fn lp_preset_shift_plan() -> LpProblem {
+    make_ie_lp_preset(1u8)
+}
+
 /// Writes the optimal LP plan, binding capacities, and dual shadow prices to an `LP Çözüm` sheet.
+/// Supports both Max/Min models, constraint senses (`<=`, `>=`, `=`), and Infeasible/Unbounded statuses.
 pub fn Workbook.create_lp_sheet(mut wb: Workbook, sol: LpSolution) -> u64 {
     let name = "LP Çözüm"
     let sh: u64 = if wb.find_sheet(name) is .Some(existing) {
@@ -570,37 +1033,308 @@ pub fn Workbook.create_lp_sheet(mut wb: Workbook, sol: LpSolution) -> u64 {
     }
 
     let items: Vec<(CellCoord, str)> = []
+    items.reserve(64u64)
     items.push((CellCoord.new(0u32, 0u32), "Karar Değişkeni / Kısıt"))
     items.push((CellCoord.new(0u32, 1u32), "Optimal Değer / Kullanım"))
-    items.push((CellCoord.new(0u32, 2u32), "Kapasite (RHS)"))
-    items.push((CellCoord.new(0u32, 3u32), "Atıl (Slack)"))
-    items.push((CellCoord.new(0u32, 4u32), "Gölge Fiyat (Dual)"))
+    items.push((CellCoord.new(0u32, 2u32), "İşaret / Yön"))
+    items.push((CellCoord.new(0u32, 3u32), "Kapasite (RHS)"))
+    items.push((CellCoord.new(0u32, 4u32), "Atıl / Fazla (Slack)"))
+    items.push((CellCoord.new(0u32, 5u32), "Gölge Fiyat (Dual)"))
+    let dir_txt = if sol.is_max { "MAX" } else { "MIN" }
 
     let r: u32 = 1u32
-    let vi: u64 = 0u64
-    while vi < sol.var_names.len() {
-        items.push((CellCoord.new(r, 0u32), sol.var_names[vi].clone()))
-        items.push((CellCoord.new(r, 1u32), format_number(std.f64.round(sol.x_vals[vi] * 100.0) / 100.0)))
+    if !sol.optimal {
+        let status = if sol.infeasible {
+            "UYGUNSUZ (Infeasible — Faz 1 yapay toplamı > 1e-7)"
+        } else if sol.unbounded {
+            "SINIRSIZ (Unbounded — iyileştirici sütun mevcut)"
+        } else {
+            "ÇÖZÜLEMEDİ (Geçersiz model veya iterasyon limiti)"
+        }
+        items.push((CellCoord.new(r, 0u32), "DURUM"))
+        items.push((CellCoord.new(r, 1u32), status))
+        items.push((CellCoord.new(r, 2u32), dir_txt.clone()))
         r += 1u32
-        vi += 1u64
-    }
-    items.push((CellCoord.new(r, 0u32), "MAKSİMUM AMAÇ DEĞERİ (Z*)"))
-    items.push((CellCoord.new(r, 1u32), format_number(std.f64.round(sol.optimal_z * 100.0) / 100.0)))
-    r += 2u32
+        let vi_n: u64 = 0u64
+        while vi_n < sol.var_names.len() {
+            items.push((CellCoord.new(r, 0u32), sol.var_names[vi_n].clone()))
+            items.push((CellCoord.new(r, 1u32), "-"))
+            items.push((CellCoord.new(r, 2u32), dir_txt.clone()))
+            r += 1u32
+            vi_n += 1u64
+        }
+        let ci_n: u64 = 0u64
+        while ci_n < sol.con_names.len() {
+            items.push((CellCoord.new(r, 0u32), sol.con_names[ci_n].clone()))
+            items.push((CellCoord.new(r, 1u32), "-"))
+            items.push((CellCoord.new(r, 2u32), if ci_n < sol.senses.len() { lp_sense_label(sol.senses[ci_n]) } else { "<=" }))
+            items.push((CellCoord.new(r, 3u32), if ci_n < sol.rhs_vals.len() { format_number(std.f64.round(sol.rhs_vals[ci_n] * 100.0) / 100.0) } else { "0" }))
+            r += 1u32
+            ci_n += 1u64
+        }
+    } else {
+        let vi: u64 = 0u64
+        while vi < sol.var_names.len() {
+            items.push((CellCoord.new(r, 0u32), sol.var_names[vi].clone()))
+            items.push((CellCoord.new(r, 1u32), format_number(std.f64.round(sol.x_vals[vi] * 100.0) / 100.0)))
+            items.push((CellCoord.new(r, 2u32), dir_txt.clone()))
+            r += 1u32
+            vi += 1u64
+        }
+        let z_lbl = if sol.is_max { "MAKSİMUM AMAÇ DEĞERİ (Z*)" } else { "MİNİMUM AMAÇ DEĞERİ (Z*)" }
+        items.push((CellCoord.new(r, 0u32), z_lbl))
+        items.push((CellCoord.new(r, 1u32), format_number(std.f64.round(sol.optimal_z * 100.0) / 100.0)))
+        items.push((CellCoord.new(r, 2u32), dir_txt.clone()))
+        r += 2u32
 
-    let ci: u64 = 0u64
-    while ci < sol.con_names.len() {
-        items.push((CellCoord.new(r, 0u32), sol.con_names[ci].clone()))
-        items.push((CellCoord.new(r, 1u32), format_number(std.f64.round(sol.used_vals[ci] * 100.0) / 100.0)))
-        items.push((CellCoord.new(r, 2u32), format_number(std.f64.round(sol.rhs_vals[ci] * 100.0) / 100.0)))
-        items.push((CellCoord.new(r, 3u32), format_number(std.f64.round(sol.slack_vals[ci] * 100.0) / 100.0)))
-        items.push((CellCoord.new(r, 4u32), format_number(std.f64.round(sol.shadow_prices[ci] * 100.0) / 100.0)))
-        r += 1u32
-        ci += 1u64
+        let ci: u64 = 0u64
+        while ci < sol.con_names.len() {
+            items.push((CellCoord.new(r, 0u32), sol.con_names[ci].clone()))
+            items.push((CellCoord.new(r, 1u32), format_number(std.f64.round(sol.used_vals[ci] * 100.0) / 100.0)))
+            items.push((CellCoord.new(r, 2u32), if ci < sol.senses.len() { lp_sense_label(sol.senses[ci]) } else { "<=" }))
+            items.push((CellCoord.new(r, 3u32), format_number(std.f64.round(sol.rhs_vals[ci] * 100.0) / 100.0)))
+            items.push((CellCoord.new(r, 4u32), format_number(std.f64.round(sol.slack_vals[ci] * 100.0) / 100.0)))
+            items.push((CellCoord.new(r, 5u32), format_number(std.f64.round(sol.shadow_prices[ci] * 100.0) / 100.0)))
+            r += 1u32
+            ci += 1u64
+        }
     }
 
     wb.set_cells_batch(sh, items.view_of())
-    wb.format_as_table(sh, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(r - 1u32, 4u32) }, 1u8)
+    wb.format_as_table(sh, CellRange { start: CellCoord.new(0u32, 0u32), end: CellCoord.new(r - 1u32, 5u32) }, 1u8)
     wb.set_col_width(sh, 0u32, 220.0)
     sh
+}
+
+/// Backward-compatible alias name for `create_lp_sheet`.
+pub fn Workbook.write_lp_sheet(mut wb: Workbook, sol: LpSolution) -> u64 {
+    wb.create_lp_sheet(sol)
+}
+
+// --- Sheet LP Table Parser ---
+
+priv fn lp_header_is_sign(h: str) -> bool {
+    let t = fold_lower_tr(h).trim()
+    if t.is_empty() {
+        return false
+    }
+    t.contains("işaret") || t.contains("isaret") || t.contains("sign") || t == "yön" || t == "yon"
+        || t.contains("ilişki") || t.contains("iliski") || t == "op" || t == "operator" || t == "sense"
+}
+
+priv fn lp_header_is_rhs(h: str) -> bool {
+    let t = fold_lower_tr(h).trim()
+    if t.is_empty() {
+        return false
+    }
+    t.contains("rhs") || t.contains("sağ taraf") || t.contains("sag taraf") || t.contains("sağtaraf")
+        || t.contains("sagtaraf") || t.contains("kapasite") || t.contains("sınır") || t.contains("sinir")
+        || t.contains("limit") || t == "b" || t == "sağ" || t == "sag"
+}
+
+priv fn lp_is_objective_label(lbl: str) -> bool {
+    if lbl == "amaç" || lbl == "amac" || lbl == "max" || lbl == "min" || lbl == "objective" || lbl == "maks" || lbl == "minim" {
+        return true
+    }
+    if lbl.contains("amaç") || lbl.contains("amac") || lbl.contains("objective") {
+        return true
+    }
+    lbl.starts_with("max ") || lbl.starts_with("min ") || lbl.starts_with("max:") || lbl.starts_with("min:")
+        || lbl.starts_with("maksimize") || lbl.starts_with("minimize")
+}
+
+priv fn parse_lp_sense_text(raw: str) -> LpConstraintSense {
+    let t = fold_lower_tr(raw).trim()
+    if t.contains(">") || t.contains("≥") || t.contains("büyük") || t.contains("buyuk") || t == "ge" {
+        return .Ge
+    }
+    if t.contains("<") || t.contains("≤") || t.contains("küçük") || t.contains("kucuk") || t == "le" {
+        return .Le
+    }
+    if t.contains("=") || t == "eq" || t == "eşit" || t == "esit" {
+        return .Eq
+    }
+    .Le
+}
+
+priv fn lp_cell_number(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> (bool, f64) {
+    let val = wb.get_value(sheet_idx, coord)
+    if val is .Number { v } {
+        if std.f64.is_finite(v) {
+            return (true, v)
+        }
+        return (false, 0.0)
+    }
+    if val is .Text { s } {
+        if parse_f64_strict(s) is .Some(v) {
+            return (true, v)
+        }
+    }
+    (false, 0.0)
+}
+
+priv fn lp_cell_f64_opt(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> Option<f64> {
+    let val = wb.get_value(sheet_idx, coord)
+    if val is .Number { v } {
+        if std.f64.is_finite(v) {
+            return .Some(v)
+        }
+        return .None
+    }
+    if val is .Text { s } {
+        if parse_f64_strict(s) is .Some(v) {
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+/// Reads a standard LP table from a sheet:
+/// Row 0 headers: `Kısıt / Amaç` | `x1` | `x2` | ... | `İşaret` (`<=`, `>=`, `=`) | `RHS` (`Sağ Taraf` / `Kapasite` / `Sınır`).
+/// Objective row labelled `Amaç` / `MAX` / `MIN` / `Objective` (MIN => maximize = false, otherwise MAX).
+/// Returns `None` when no valid LP table exists or limits (>20 variables / >20 constraints) are exceeded.
+pub fn parse_lp_from_sheet(wb: Workbook, sheet_idx: u64) -> Option<LpProblem> {
+    if sheet_idx >= wb.sheets.len() {
+        return .None
+    }
+    let (mr, mc) = wb.sheet_bounds(sheet_idx)
+    if mr < 2u32 || mc < 3u32 {
+        return .None
+    }
+    let sign_col: Option<u64> = .None
+    let rhs_col: Option<u64> = .None
+    let ch: u64 = 1u64
+    while ch < mc.to_u64() {
+        let h = wb.get_display(sheet_idx, CellCoord.new(0u32, ch.to_u32())).trim()
+        if !h.is_empty() {
+            if lp_header_is_sign(h) && sign_col is .None {
+                sign_col = .Some(ch)
+            }
+            if lp_header_is_rhs(h) && rhs_col is .None {
+                rhs_col = .Some(ch)
+            }
+        }
+        ch += 1u64
+    }
+    let .Some(rhs_c) = rhs_col else {
+        return .None
+    }
+    let limit: u64 = rhs_c
+    if sign_col is .Some(sc) {
+        if sc < limit {
+            limit = sc
+        }
+    }
+    if limit <= 1u64 {
+        return .None
+    }
+
+    let var_cols: Vec<u64> = []
+    var_cols.reserve(20u64)
+    let var_names: Vec<str> = []
+    var_names.reserve(20u64)
+    let cv: u64 = 1u64
+    while cv < limit {
+        let h = wb.get_display(sheet_idx, CellCoord.new(0u32, cv.to_u32())).trim()
+        if !h.is_empty() {
+            var_cols.push(cv)
+            var_names.push(h)
+        }
+        cv += 1u64
+    }
+    let n_vars = var_cols.len()
+    if n_vars == 0u64 || n_vars > 20u64 {
+        return .None
+    }
+
+    let c_obj: Vec<f64> = []
+    c_obj.reserve(n_vars)
+    let czi: u64 = 0u64
+    while czi < n_vars {
+        c_obj.push(0.0)
+        czi += 1u64
+    }
+    let a_rows: Vec<Vec<f64>> = []
+    a_rows.reserve(20u64)
+    let b_rhs: Vec<f64> = []
+    b_rhs.reserve(20u64)
+    let con_names: Vec<str> = []
+    con_names.reserve(20u64)
+    let senses: Vec<LpConstraintSense> = []
+    senses.reserve(20u64)
+    let obj_found = false
+    let maximize = true
+
+    let r: u64 = 1u64
+    while r < mr.to_u64() {
+        let r32 = r.to_u32()
+        if wb.is_row_hidden(sheet_idx, r32) {
+            r += 1u64
+            continue
+        }
+        let raw_lbl = wb.get_display(sheet_idx, CellCoord.new(r32, 0u32)).trim()
+        let lbl = fold_lower_tr(raw_lbl)
+        let row_vals: Vec<f64> = []
+        row_vals.reserve(n_vars)
+        let has_num = false
+        let vi: u64 = 0u64
+        while vi < n_vars {
+            let (ok, v) = lp_cell_number(wb, sheet_idx, CellCoord.new(r32, var_cols[vi].to_u32()))
+            if ok {
+                has_num = true
+                row_vals.push(v)
+            } else {
+                row_vals.push(0.0)
+            }
+            vi += 1u64
+        }
+        if !has_num {
+            r += 1u64
+            continue
+        }
+        if lp_is_objective_label(lbl) && !obj_found {
+            obj_found = true
+            maximize = !(lbl.contains("min") || lbl.contains("küçült") || lbl.contains("kucult"))
+            let oi: u64 = 0u64
+            while oi < n_vars {
+                c_obj[oi] = row_vals[oi]
+                oi += 1u64
+            }
+            r += 1u64
+            continue
+        }
+        if lp_cell_f64_opt(wb, sheet_idx, CellCoord.new(r32, rhs_c.to_u32())) is .Some(rhs_v) {
+            let sense: LpConstraintSense = if sign_col is .Some(sc_col) {
+                let stxt = wb.get_display(sheet_idx, CellCoord.new(r32, sc_col.to_u32())).trim()
+                parse_lp_sense_text(stxt)
+            } else {
+                .Le
+            }
+            let cname = if raw_lbl.is_empty() {
+                "Kısıt ${b_rhs.len() + 1u64}"
+            } else {
+                raw_lbl.clone()
+            }
+            con_names.push(cname)
+            b_rhs.push(rhs_v)
+            senses.push(sense)
+            a_rows.push(move row_vals)
+        }
+        r += 1u64
+    }
+    if !obj_found || a_rows.len() == 0u64 || a_rows.len() > 20u64 {
+        return .None
+    }
+    let sheet_name = wb.sheets[sheet_idx].name.clone()
+    let title = "Sayfa LP: ${sheet_name}"
+    .Some(LpProblem {
+        title: title,
+        var_names: var_names,
+        con_names: con_names,
+        c_obj: c_obj,
+        a_rows: a_rows,
+        b_rhs: b_rhs,
+        senses: senses,
+        maximize: maximize,
+    })
 }

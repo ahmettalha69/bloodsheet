@@ -1,0 +1,795 @@
+namespace core
+
+// --- Finance Functions Module (`caps: []`, Pure Blood) ---
+// RATE, NPER, IPMT, PPMT, CUMIPMT, CUMPRINC, EFFECT, NOMINAL,
+// MIRR, SLN, DB, DDB, YEARFRAC, DAYS360 with full Excel conventions.
+
+priv fn fin_arg_num(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    arg_id: u32,
+    depth: u32,
+) -> f64 fails { CellError } {
+    let v = eval_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32)
+    v.to_number()?
+}
+
+priv fn fin_arg_date(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    arg_id: u32,
+    depth: u32,
+) -> f64 fails { CellError } {
+    let v = eval_node(wb, sheet_idx, eval_coord, ast, arg_id, depth + 1u32)
+    match v {
+        .Error { e } => fail e,
+        .Number { v: n } => date_in(n, wb.date1904)?,
+        .Text { s } => {
+            if parse_date_string(s) is .Some(d) {
+                d
+            } else if parse_f64_strict(s) is .Some(n) {
+                date_in(n, wb.date1904)?
+            } else {
+                fail .Value
+            }
+        }
+        .Empty => date_in(0.0, wb.date1904)?,
+        .Bool { .. } => fail .Value,
+    }
+}
+
+/// High-precision `ln(1 + x)` using a Taylor series for small `|x|`.
+priv fn fin_ln1p(x: f64) -> f64 {
+    if std.f64.abs(x) < 1e-4 {
+        let x2 = x * x
+        let x3 = x2 * x
+        let x4 = x3 * x
+        let x5 = x4 * x
+        x - x2 / 2.0 + x3 / 3.0 - x4 / 4.0 + x5 / 5.0
+    } else {
+        std.f64.ln(1.0 + x)
+    }
+}
+
+/// High-precision `exp(x) - 1` using a Taylor series for small `|x|`.
+priv fn fin_expm1(x: f64) -> f64 {
+    if std.f64.abs(x) < 1e-4 {
+        let x2 = x * x
+        let x3 = x2 * x
+        let x4 = x3 * x
+        let x5 = x4 * x
+        x + x2 / 2.0 + x3 / 6.0 + x4 / 24.0 + x5 / 120.0
+    } else {
+        std.f64.exp(x) - 1.0
+    }
+}
+
+/// Excel `PMT` core: returns `None` for degenerate inputs.
+priv fn fin_pmt_calc(rate: f64, nper: f64, pv: f64, fv: f64, typ: f64) -> Option<f64> {
+    if std.f64.abs(rate) < 1e-12 {
+        if std.f64.abs(nper) < 1e-12 {
+            return .None
+        }
+        let p = -(pv + fv) / nper
+        if std.f64.is_finite(p) { return .Some(p) }
+        return .None
+    }
+    let a = std.f64.pow(1.0 + rate, nper)
+    let den = (a - 1.0) * (1.0 + rate * typ)
+    if !std.f64.is_finite(a) || !std.f64.is_finite(den) || den == 0.0 {
+        return .None
+    }
+    let p = -rate * (pv * a + fv) / den
+    if std.f64.is_finite(p) { .Some(p) } else { .None }
+}
+
+/// Excel `IPMT` core given a validated period and precomputed `pmt`.
+priv fn fin_ipmt_calc(
+    rate: f64,
+    per: f64,
+    nper: f64,
+    pv: f64,
+    typ: f64,
+    pmt: f64,
+) -> Option<f64> {
+    if nper <= 0.0 || per < 1.0 || per > nper {
+        return .None
+    }
+    if std.f64.abs(rate) < 1e-12 {
+        return .Some(0.0)
+    }
+    if typ == 1.0 {
+        if per == 1.0 {
+            return .Some(0.0)
+        }
+        let k = per - 2.0
+        let a = std.f64.pow(1.0 + rate, k)
+        if !std.f64.is_finite(a) { return .None }
+        let fv_prev = -(pv * a + pmt * (1.0 + rate) * (a - 1.0) / rate)
+        let ipmt = rate * (fv_prev - pmt)
+        if std.f64.is_finite(ipmt) { return .Some(ipmt) }
+        return .None
+    }
+    let k = per - 1.0
+    let a = std.f64.pow(1.0 + rate, k)
+    if !std.f64.is_finite(a) { return .None }
+    let fv_prev = -(pv * a + pmt * (a - 1.0) / rate)
+    let ipmt = rate * fv_prev
+    if std.f64.is_finite(ipmt) { .Some(ipmt) } else { .None }
+}
+
+/// Evaluates the RATE residual `F(r)` and its analytic derivative `F'(r)`.
+priv fn fin_rate_fn_df(
+    r: f64,
+    nper: f64,
+    pmt: f64,
+    pv: f64,
+    fv: f64,
+    typ: f64,
+) -> (f64, f64) {
+    if std.f64.abs(r) < 1e-6 {
+        // Series expansions around r = 0 avoid 0/0 cancellation.
+        let c2 = nper * (nper - 1.0) / 2.0
+        let c3 = nper * (nper - 1.0) * (nper - 2.0) / 6.0
+        let c4 = nper * (nper - 1.0) * (nper - 2.0) * (nper - 3.0) / 24.0
+        let r2 = r * r
+        let r3 = r2 * r
+        let h = nper + c2 * r + c3 * r2 + c4 * r3
+        let dh = c2 + 2.0 * c3 * r + 3.0 * c4 * r2
+        let g = (1.0 + r * typ) * h
+        let dg = typ * h + (1.0 + r * typ) * dh
+        let a = std.f64.pow(1.0 + r, nper)
+        let da = nper * std.f64.pow(1.0 + r, nper - 1.0)
+        let func = pv * a + pmt * g + fv
+        let dfunc = pv * da + pmt * dg
+        return (func, dfunc)
+    }
+    let a = std.f64.pow(1.0 + r, nper)
+    let am1 = a - 1.0
+    let h = am1 / r
+    let n_minus_1 = std.f64.pow(1.0 + r, nper - 1.0)
+    let dh = (nper * r * n_minus_1 - am1) / (r * r)
+    let g = (1.0 + r * typ) * h
+    let dg = typ * h + (1.0 + r * typ) * dh
+    let da = nper * n_minus_1
+    let func = pv * a + pmt * g + fv
+    let dfunc = pv * da + pmt * dg
+    (func, dfunc)
+}
+
+priv fn fin_rate(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    args: [u32],
+    depth: u32,
+) -> CellValue {
+    if args.len() < 3u64 || args.len() > 6u64 { return .Error { e: .Value } }
+    let nper = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+    let pmt = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[1u64], depth)? } catch { e => return .Error { e } }
+    let pv = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[2u64], depth)? } catch { e => return .Error { e } }
+    let fv: f64 = if args.len() >= 4u64 {
+        try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[3u64], depth)? } catch { e => return .Error { e } }
+    } else {
+        0.0
+    }
+    let typ: f64 = if args.len() >= 5u64 {
+        try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[4u64], depth)? } catch { e => return .Error { e } }
+    } else {
+        0.0
+    }
+    let guess: f64 = if args.len() >= 6u64 {
+        try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[5u64], depth)? } catch { e => return .Error { e } }
+    } else {
+        0.1
+    }
+    if nper <= 0.0 { return .Error { e: .Num } }
+    if typ != 0.0 && typ != 1.0 { return .Error { e: .Num } }
+    if guess <= -1.0 { return .Error { e: .Num } }
+
+    let scale = std.f64.abs(pv) + std.f64.abs(fv) + std.f64.abs(pmt) * nper
+    let tol = 1e-12 * (if scale > 1.0 { scale } else { 1.0 })
+    let f0 = pv + pmt * nper + fv
+    if std.f64.abs(f0) <= tol { return .Number { v: 0.0 } }
+
+    // 1. Damped Newton-Raphson with analytic derivative.
+    let r = guess
+    let converged = false
+    let it: u32 = 0u32
+    while it < 100u32 {
+        let (f, df) = fin_rate_fn_df(r, nper, pmt, pv, fv, typ)
+        if !std.f64.is_finite(f) || !std.f64.is_finite(df) { break }
+        if std.f64.abs(f) <= tol {
+            converged = true
+            break
+        }
+        if std.f64.abs(df) < 1e-20 { break }
+        let step = f / df
+        let nr = r - step
+        let tries: u32 = 0u32
+        while tries < 30u32 {
+            if std.f64.is_finite(nr) && nr > -1.0 {
+                let (fnr, _) = fin_rate_fn_df(nr, nper, pmt, pv, fv, typ)
+                if std.f64.is_finite(fnr) && std.f64.abs(fnr) < std.f64.abs(f) {
+                    break
+                }
+            }
+            step = step * 0.5
+            nr = r - step
+            tries += 1u32
+        }
+        if !std.f64.is_finite(nr) || nr <= -1.0 { break }
+        let r_scale = if std.f64.abs(nr) > 1.0 { std.f64.abs(nr) } else { 1.0 }
+        if std.f64.abs(nr - r) <= 1e-14 * r_scale {
+            r = nr
+            let (fchk, _) = fin_rate_fn_df(r, nper, pmt, pv, fv, typ)
+            if std.f64.is_finite(fchk) && std.f64.abs(fchk) <= tol {
+                converged = true
+            }
+            break
+        }
+        r = nr
+        it += 1u32
+    }
+    if converged {
+        return .Number { v: r }
+    }
+
+    // 2. Secant fallback.
+    let r0 = guess
+    let r1 = guess + 0.01
+    if r1 <= -1.0 {
+        r1 = (guess - 1.0) * 0.5
+    }
+    if std.f64.abs(r1 - r0) < 1e-12 {
+        return .Error { e: .Num }
+    }
+    let f_0 = fin_rate_fn_df(r0, nper, pmt, pv, fv, typ).0
+    let f_1 = fin_rate_fn_df(r1, nper, pmt, pv, fv, typ).0
+    if !std.f64.is_finite(f_0) || !std.f64.is_finite(f_1) {
+        return .Error { e: .Num }
+    }
+    let si: u32 = 0u32
+    while si < 120u32 {
+        if std.f64.abs(f_1) <= tol {
+            return .Number { v: r1 }
+        }
+        let denom = f_1 - f_0
+        if std.f64.abs(denom) < 1e-30 { break }
+        let r2 = r1 - f_1 * (r1 - r0) / denom
+        let rr = r2
+        if !std.f64.is_finite(rr) || rr <= -1.0 {
+            rr = (r1 - 1.0) * 0.5
+        }
+        let r_scale = if std.f64.abs(rr) > 1.0 { std.f64.abs(rr) } else { 1.0 }
+        if std.f64.abs(rr - r1) <= 1e-15 * r_scale {
+            let fchk = fin_rate_fn_df(rr, nper, pmt, pv, fv, typ).0
+            if std.f64.is_finite(fchk) && std.f64.abs(fchk) <= tol {
+                return .Number { v: rr }
+            }
+            break
+        }
+        r0 = r1
+        f_0 = f_1
+        r1 = rr
+        f_1 = fin_rate_fn_df(r1, nper, pmt, pv, fv, typ).0
+        if !std.f64.is_finite(f_1) { break }
+        si += 1u32
+    }
+    .Error { e: .Num }
+}
+
+priv fn fin_nper(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    args: [u32],
+    depth: u32,
+) -> CellValue {
+    if args.len() < 3u64 || args.len() > 5u64 { return .Error { e: .Value } }
+    let rate = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+    let pmt = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[1u64], depth)? } catch { e => return .Error { e } }
+    let pv = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[2u64], depth)? } catch { e => return .Error { e } }
+    let fv: f64 = if args.len() >= 4u64 {
+        try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[3u64], depth)? } catch { e => return .Error { e } }
+    } else {
+        0.0
+    }
+    let typ: f64 = if args.len() >= 5u64 {
+        try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[4u64], depth)? } catch { e => return .Error { e } }
+    } else {
+        0.0
+    }
+    if typ != 0.0 && typ != 1.0 { return .Error { e: .Num } }
+    if rate <= -1.0 { return .Error { e: .Num } }
+    if std.f64.abs(rate) < 1e-12 {
+        if pmt == 0.0 { return .Error { e: .DivZero } }
+        let res = -(pv + fv) / pmt
+        if !std.f64.is_finite(res) { return .Error { e: .Num } }
+        return .Number { v: res }
+    }
+    let c = pmt * (1.0 + rate * typ)
+    let num = c - fv * rate
+    let den = c + pv * rate
+    if !std.f64.is_finite(num) || !std.f64.is_finite(den) || den == 0.0 {
+        return .Error { e: .Num }
+    }
+    let ratio = num / den
+    if !std.f64.is_finite(ratio) || ratio <= 0.0 {
+        return .Error { e: .Num }
+    }
+    let res = std.f64.ln(ratio) / fin_ln1p(rate)
+    if !std.f64.is_finite(res) { return .Error { e: .Num } }
+    .Number { v: res }
+}
+
+priv fn fin_ipmt_ppmt(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    fn_name: str,
+    args: [u32],
+    depth: u32,
+) -> CellValue {
+    let is_ipmt = fn_name == "IPMT"
+    if args.len() < 4u64 || args.len() > 6u64 { return .Error { e: .Value } }
+    let rate = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+    let per = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[1u64], depth)? } catch { e => return .Error { e } }
+    let nper = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[2u64], depth)? } catch { e => return .Error { e } }
+    let pv = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[3u64], depth)? } catch { e => return .Error { e } }
+    let fv: f64 = if args.len() >= 5u64 {
+        try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[4u64], depth)? } catch { e => return .Error { e } }
+    } else {
+        0.0
+    }
+    let typ: f64 = if args.len() >= 6u64 {
+        try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[5u64], depth)? } catch { e => return .Error { e } }
+    } else {
+        0.0
+    }
+    if typ != 0.0 && typ != 1.0 { return .Error { e: .Num } }
+    if nper <= 0.0 || per < 1.0 || per > nper { return .Error { e: .Num } }
+    if rate <= -1.0 { return .Error { e: .Num } }
+    let .Some(pmt) = fin_pmt_calc(rate, nper, pv, fv, typ) else { return .Error { e: .Num } }
+    let .Some(ipmt) = fin_ipmt_calc(rate, per, nper, pv, typ, pmt) else { return .Error { e: .Num } }
+    if is_ipmt {
+        return .Number { v: ipmt }
+    }
+    let ppmt = pmt - ipmt
+    if !std.f64.is_finite(ppmt) { return .Error { e: .Num } }
+    .Number { v: ppmt }
+}
+
+priv fn fin_cum(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    fn_name: str,
+    args: [u32],
+    depth: u32,
+) -> CellValue {
+    let is_int = fn_name == "CUMIPMT"
+    if args.len() != 6u64 { return .Error { e: .Value } }
+    let rate = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+    let nper = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[1u64], depth)? } catch { e => return .Error { e } }
+    let pv = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[2u64], depth)? } catch { e => return .Error { e } }
+    let start = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[3u64], depth)? } catch { e => return .Error { e } }
+    let end = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[4u64], depth)? } catch { e => return .Error { e } }
+    let typ = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[5u64], depth)? } catch { e => return .Error { e } }
+    if rate <= 0.0 || nper <= 0.0 || pv <= 0.0 { return .Error { e: .Num } }
+    if typ != 0.0 && typ != 1.0 { return .Error { e: .Num } }
+    if start < 1.0 || end < 1.0 || start > end { return .Error { e: .Num } }
+    let si = std.f64.trunc(start).to_i64()
+    let ei = std.f64.trunc(end).to_i64()
+    if si < 1i64 || ei < 1i64 || si > ei { return .Error { e: .Num } }
+    if ei.to_f64() > nper + 1e-9 { return .Error { e: .Num } }
+    let .Some(pmt) = fin_pmt_calc(rate, nper, pv, 0.0, typ) else { return .Error { e: .Num } }
+    let total: f64 = 0.0
+    let i = si
+    while i <= ei {
+        let .Some(ipmt) = fin_ipmt_calc(rate, i.to_f64(), nper, pv, typ, pmt) else { return .Error { e: .Num } }
+        if is_int {
+            total += ipmt
+        } else {
+            total += pmt - ipmt
+        }
+        i += 1i64
+    }
+    if !std.f64.is_finite(total) { return .Error { e: .Num } }
+    .Number { v: total }
+}
+
+priv fn fin_effect_nominal(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    fn_name: str,
+    args: [u32],
+    depth: u32,
+) -> CellValue {
+    let is_effect = fn_name == "EFFECT"
+    if args.len() != 2u64 { return .Error { e: .Value } }
+    let rate = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+    let npery = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[1u64], depth)? } catch { e => return .Error { e } }
+    if rate <= 0.0 || npery <= 0.0 { return .Error { e: .Num } }
+    let n = std.f64.floor(npery)
+    if n < 1.0 || !std.f64.is_finite(n) { return .Error { e: .Num } }
+    if is_effect {
+        let res = fin_expm1(n * fin_ln1p(rate / n))
+        if !std.f64.is_finite(res) { return .Error { e: .Num } }
+        .Number { v: res }
+    } else {
+        let res = n * fin_expm1(fin_ln1p(rate) / n)
+        if !std.f64.is_finite(res) { return .Error { e: .Num } }
+        .Number { v: res }
+    }
+}
+
+priv fn fin_mirr(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    args: [u32],
+    depth: u32,
+) -> CellValue {
+    if args.len() != 3u64 { return .Error { e: .Value } }
+    let cf_args: Vec<u32> = [args[0u64]]
+    let raw = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, cf_args.view_of(), depth)? } catch { e => return .Error { e } }
+    let fr = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[1u64], depth)? } catch { e => return .Error { e } }
+    let rr = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[2u64], depth)? } catch { e => return .Error { e } }
+    if fr <= -1.0 || rr <= -1.0 { return .Error { e: .Num } }
+    let cfs: Vec<f64> = []
+    cfs.reserve(raw.len())
+    let has_pos = false
+    let has_neg = false
+    let ri: u64 = 0u64
+    while ri < raw.len() {
+        match raw[ri] {
+            .Error { e } => return .Error { e },
+            .Number { v: x } => {
+                cfs.push(x)
+                if x > 0.0 { has_pos = true }
+                if x < 0.0 { has_neg = true }
+            }
+            _ => (),
+        }
+        ri += 1u64
+    }
+    if !has_pos || !has_neg { return .Error { e: .DivZero } }
+    let n = cfs.len()
+    if n < 2u64 { return .Error { e: .DivZero } }
+    let fv_pos: f64 = 0.0
+    let pv_neg: f64 = 0.0
+    let t: u64 = 0u64
+    while t < n {
+        let cf = cfs[t]
+        if cf > 0.0 {
+            let p = std.f64.pow(1.0 + rr, (n - 1u64 - t).to_f64())
+            if !std.f64.is_finite(p) { return .Error { e: .Num } }
+            fv_pos += cf * p
+        } else if cf < 0.0 {
+            let p = std.f64.pow(1.0 + fr, t.to_f64())
+            if !std.f64.is_finite(p) || p == 0.0 { return .Error { e: .Num } }
+            pv_neg += cf / p
+        }
+        t += 1u64
+    }
+    if !std.f64.is_finite(fv_pos) || !std.f64.is_finite(pv_neg) {
+        return .Error { e: .Num }
+    }
+    if fv_pos <= 0.0 || pv_neg >= 0.0 {
+        return .Error { e: .DivZero }
+    }
+    let ratio = -fv_pos / pv_neg
+    if !std.f64.is_finite(ratio) || ratio <= 0.0 {
+        return .Error { e: .DivZero }
+    }
+    let res = std.f64.pow(ratio, 1.0 / (n - 1u64).to_f64()) - 1.0
+    if !std.f64.is_finite(res) { return .Error { e: .Num } }
+    .Number { v: res }
+}
+
+priv fn fin_sln(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    args: [u32],
+    depth: u32,
+) -> CellValue {
+    if args.len() != 3u64 { return .Error { e: .Value } }
+    let cost = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+    let salvage = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[1u64], depth)? } catch { e => return .Error { e } }
+    let life = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[2u64], depth)? } catch { e => return .Error { e } }
+    if life == 0.0 { return .Error { e: .DivZero } }
+    let res = (cost - salvage) / life
+    if !std.f64.is_finite(res) { return .Error { e: .Num } }
+    .Number { v: res }
+}
+
+priv fn fin_db(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    args: [u32],
+    depth: u32,
+) -> CellValue {
+    if args.len() < 4u64 || args.len() > 5u64 { return .Error { e: .Value } }
+    let cost = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+    let salvage = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[1u64], depth)? } catch { e => return .Error { e } }
+    let life = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[2u64], depth)? } catch { e => return .Error { e } }
+    let period = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[3u64], depth)? } catch { e => return .Error { e } }
+    let month: f64 = if args.len() == 5u64 {
+        try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[4u64], depth)? } catch { e => return .Error { e } }
+    } else {
+        12.0
+    }
+    if cost <= 0.0 || salvage < 0.0 || life <= 0.0 || period <= 0.0 || month <= 0.0 || month > 12.0 {
+        return .Error { e: .Num }
+    }
+    let life_i = std.f64.trunc(life).to_i64()
+    let period_i = std.f64.trunc(period).to_i64()
+    if life_i < 1i64 || period_i < 1i64 || period_i > life_i + 1i64 {
+        return .Error { e: .Num }
+    }
+    // Excel rejects periods beyond life when month=12 (no partial final year).
+    if period_i > life_i && month >= 12.0 {
+        return .Error { e: .Num }
+    }
+    let raw_rate = 1.0 - std.f64.pow(salvage / cost, 1.0 / life)
+    if !std.f64.is_finite(raw_rate) { return .Error { e: .Num } }
+    // Excel rounds the fixed-decline rate to three decimal places.
+    let rate = std.f64.round(raw_rate * 1000.0) / 1000.0
+    let first = cost * rate * month / 12.0
+    if period_i == 1i64 {
+        return .Number { v: first }
+    }
+    let total = first
+    let dep = first
+    let i: i64 = 2i64
+    while i <= period_i {
+        if i == life_i + 1i64 {
+            dep = (cost - total) * rate * (12.0 - month) / 12.0
+        } else {
+            dep = (cost - total) * rate
+        }
+        total += dep
+        i += 1i64
+    }
+    if !std.f64.is_finite(dep) { return .Error { e: .Num } }
+    .Number { v: dep }
+}
+
+priv fn fin_ddb(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    args: [u32],
+    depth: u32,
+) -> CellValue {
+    if args.len() < 4u64 || args.len() > 5u64 { return .Error { e: .Value } }
+    let cost = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+    let salvage = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[1u64], depth)? } catch { e => return .Error { e } }
+    let life = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[2u64], depth)? } catch { e => return .Error { e } }
+    let period = try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[3u64], depth)? } catch { e => return .Error { e } }
+    let factor: f64 = if args.len() == 5u64 {
+        try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[4u64], depth)? } catch { e => return .Error { e } }
+    } else {
+        2.0
+    }
+    if cost < 0.0 || salvage < 0.0 || salvage > cost || life <= 0.0 || period <= 0.0 || factor <= 0.0 {
+        return .Error { e: .Num }
+    }
+    if period > life + 1e-12 { return .Error { e: .Num } }
+    let period_i = std.f64.trunc(period).to_i64()
+    if period_i < 1i64 { return .Error { e: .Num } }
+    let total: f64 = 0.0
+    let dep: f64 = 0.0
+    let i: i64 = 1i64
+    while i <= period_i {
+        let book = cost - total
+        dep = book * factor / life
+        let max_dep = book - salvage
+        if max_dep < 0.0 { max_dep = 0.0 }
+        if dep > max_dep { dep = max_dep }
+        if dep < 0.0 { dep = 0.0 }
+        total += dep
+        i += 1i64
+    }
+    if !std.f64.is_finite(dep) { return .Error { e: .Num } }
+    .Number { v: dep }
+}
+
+priv fn fin_days360_us(y1: i64, m1: i64, d1_in: i64, y2: i64, m2: i64, d2_in: i64) -> f64 {
+    let d1 = d1_in
+    let d2 = d2_in
+    let feb1 = m1 == 2i64 && d1 == days_in_month(y1, 2i64)
+    let feb2 = m2 == 2i64 && d2 == days_in_month(y2, 2i64)
+    if feb1 && feb2 { d2 = 30i64 }
+    if feb1 { d1 = 30i64 }
+    if d2 == 31i64 && (d1 == 30i64 || d1 == 31i64) { d2 = 30i64 }
+    if d1 == 31i64 { d1 = 30i64 }
+    ((y2 - y1) * 360i64 + (m2 - m1) * 30i64 + (d2 - d1)).to_f64()
+}
+
+priv fn fin_days360(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    args: [u32],
+    depth: u32,
+) -> CellValue {
+    if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
+    let s = try { fin_arg_date(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+    let e = try { fin_arg_date(wb, sheet_idx, eval_coord, ast, args[1u64], depth)? } catch { e => return .Error { e } }
+    let european = false
+    if args.len() == 3u64 {
+        let mv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        european = try { mv.to_bool()? } catch { err => return .Error { e: err } }
+    }
+    let si = std.f64.trunc(s)
+    let ei = std.f64.trunc(e)
+    let (y1, m1, d1) = try { serial_to_ymd(si)? } catch { err => return .Error { e: err } }
+    let (y2, m2, d2) = try { serial_to_ymd(ei)? } catch { err => return .Error { e: err } }
+    if european {
+        let dd1 = if d1 > 30i64 { 30i64 } else { d1 }
+        let dd2 = if d2 > 30i64 { 30i64 } else { d2 }
+        let days = ((y2 - y1) * 360i64 + (m2 - m1) * 30i64 + (dd2 - dd1)).to_f64()
+        return .Number { v: days }
+    }
+    .Number { v: fin_days360_us(y1, m1, d1, y2, m2, d2) }
+}
+
+priv fn fin_yearfrac(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    args: [u32],
+    depth: u32,
+) -> CellValue {
+    if args.len() < 2u64 || args.len() > 3u64 { return .Error { e: .Value } }
+    let s = try { fin_arg_date(wb, sheet_idx, eval_coord, ast, args[0u64], depth)? } catch { e => return .Error { e } }
+    let e = try { fin_arg_date(wb, sheet_idx, eval_coord, ast, args[1u64], depth)? } catch { e => return .Error { e } }
+    let basis_f: f64 = if args.len() == 3u64 {
+        try { fin_arg_num(wb, sheet_idx, eval_coord, ast, args[2u64], depth)? } catch { err => return .Error { e: err } }
+    } else {
+        0.0
+    }
+    if basis_f < 0.0 || basis_f > 4.0 { return .Error { e: .Num } }
+    let basis_i = std.f64.trunc(basis_f).to_i64()
+    let si0 = std.f64.trunc(s)
+    let ei0 = std.f64.trunc(e)
+    let (y1_a, m1_a, d1_a) = try { serial_to_ymd(si0)? } catch { err => return .Error { e: err } }
+    let (y2_a, m2_a, d2_a) = try { serial_to_ymd(ei0)? } catch { err => return .Error { e: err } }
+    let swapped = si0 > ei0
+    let s_i = if swapped { ei0 } else { si0 }
+    let e_i = if swapped { si0 } else { ei0 }
+    let y1 = if swapped { y2_a } else { y1_a }
+    let m1 = if swapped { m2_a } else { m1_a }
+    let d1 = if swapped { d2_a } else { d1_a }
+    let y2 = if swapped { y1_a } else { y2_a }
+    let m2 = if swapped { m1_a } else { m2_a }
+    let d2 = if swapped { d1_a } else { d2_a }
+    let actual = e_i - s_i
+    if actual <= 0.0 {
+        return .Number { v: 0.0 }
+    }
+    if basis_i == 0i64 {
+        // US (NASD) 30/360 with Excel's end-of-February adjustments.
+        let dd1 = d1
+        let dd2 = d2
+        if dd1 >= 30i64 {
+            dd1 = 30i64
+            if dd2 >= 30i64 { dd2 = 30i64 }
+        } else if m1 == 2i64 && dd1 == days_in_month(y1, 2i64) {
+            dd1 = 30i64
+            if m2 == 2i64 && dd2 == days_in_month(y2, 2i64) { dd2 = 30i64 }
+        }
+        let days = ((y2 - y1) * 360i64 + (m2 - m1) * 30i64 + (dd2 - dd1)).to_f64()
+        return .Number { v: days / 360.0 }
+    }
+    if basis_i == 1i64 {
+        // Actual/Actual following Excel's documented algorithm.
+        let appear_le_year = (y1 == y2)
+            || ((y1 + 1i64 == y2) && (m1 > m2 || (m1 == m2 && d1 >= d2)))
+        let denom: f64 = if appear_le_year {
+            if y1 == y2 {
+                if is_leap_year(y1) { 366.0 } else { 365.0 }
+            } else {
+                let has_feb29 = false
+                if is_leap_year(y1) {
+                    let feb29 = try { ymd_to_serial(y1, 2i64, 29i64)? } catch { err => return .Error { e: err } }
+                    if feb29 >= s_i && feb29 <= e_i { has_feb29 = true }
+                }
+                if is_leap_year(y2) {
+                    let feb29 = try { ymd_to_serial(y2, 2i64, 29i64)? } catch { err => return .Error { e: err } }
+                    if feb29 >= s_i && feb29 <= e_i { has_feb29 = true }
+                }
+                if has_feb29 { 366.0 } else { 365.0 }
+            }
+        } else {
+            let sum_days: f64 = 0.0
+            let count_y: i64 = 0i64
+            let yy = y1
+            while yy <= y2 {
+                sum_days += if is_leap_year(yy) { 366.0 } else { 365.0 }
+                count_y += 1i64
+                yy += 1i64
+            }
+            sum_days / count_y.to_f64()
+        }
+        return .Number { v: actual / denom }
+    }
+    if basis_i == 2i64 {
+        return .Number { v: actual / 360.0 }
+    }
+    if basis_i == 3i64 {
+        return .Number { v: actual / 365.0 }
+    }
+    // Basis 4: European 30/360.
+    let dd1 = if d1 > 30i64 { 30i64 } else { d1 }
+    let dd2 = if d2 > 30i64 { 30i64 } else { d2 }
+    let days = ((y2 - y1) * 360i64 + (m2 - m1) * 30i64 + (dd2 - dd1)).to_f64()
+    .Number { v: days / 360.0 }
+}
+
+/// Evaluates the modular finance extension functions. Returns `None` when `fn_name`
+/// is not owned by this module so `eval_call_ext` can continue dispatching.
+pub fn eval_finance_ext(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    fn_name: str,
+    args: [u32],
+    depth: u32,
+) -> Option<CellValue> {
+    if fn_name == "RATE" {
+        return .Some(fin_rate(wb, sheet_idx, eval_coord, ast, args, depth))
+    }
+    if fn_name == "NPER" {
+        return .Some(fin_nper(wb, sheet_idx, eval_coord, ast, args, depth))
+    }
+    if fn_name == "IPMT" || fn_name == "PPMT" {
+        return .Some(fin_ipmt_ppmt(wb, sheet_idx, eval_coord, ast, fn_name, args, depth))
+    }
+    if fn_name == "CUMIPMT" || fn_name == "CUMPRINC" {
+        return .Some(fin_cum(wb, sheet_idx, eval_coord, ast, fn_name, args, depth))
+    }
+    if fn_name == "EFFECT" || fn_name == "NOMINAL" {
+        return .Some(fin_effect_nominal(wb, sheet_idx, eval_coord, ast, fn_name, args, depth))
+    }
+    if fn_name == "MIRR" {
+        return .Some(fin_mirr(wb, sheet_idx, eval_coord, ast, args, depth))
+    }
+    if fn_name == "SLN" {
+        return .Some(fin_sln(wb, sheet_idx, eval_coord, ast, args, depth))
+    }
+    if fn_name == "DB" {
+        return .Some(fin_db(wb, sheet_idx, eval_coord, ast, args, depth))
+    }
+    if fn_name == "DDB" {
+        return .Some(fin_ddb(wb, sheet_idx, eval_coord, ast, args, depth))
+    }
+    if fn_name == "YEARFRAC" {
+        return .Some(fin_yearfrac(wb, sheet_idx, eval_coord, ast, args, depth))
+    }
+    if fn_name == "DAYS360" {
+        return .Some(fin_days360(wb, sheet_idx, eval_coord, ast, args, depth))
+    }
+    .None
+}

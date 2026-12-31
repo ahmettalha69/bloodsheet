@@ -1,0 +1,348 @@
+namespace core
+
+test "general 2-phase simplex min ge equality infeasible unbounded and negative rhs normalization" {
+    // 1. Minimization diet/cost LP: min 4x1 + 5x2, x1 + 2x2 >= 8, 3x1 + x2 >= 9 -> x1=2, x2=3, Z*=23
+    let r0: Vec<f64> = [1.0, 2.0]
+    let r1: Vec<f64> = [3.0, 1.0]
+    let min_prob = LpProblem {
+        title: "Diyet Maliyet Minimizasyonu",
+        var_names: ["x1", "x2"],
+        con_names: ["C1", "C2"],
+        c_obj: [4.0, 5.0],
+        a_rows: [move r0, move r1],
+        b_rhs: [8.0, 9.0],
+        senses: [.Ge, .Ge],
+        maximize: false,
+    }
+    let sol_min = solve_general_lp(min_prob)
+    assert sol_min.optimal
+    assert !sol_min.infeasible && !sol_min.unbounded
+    assert !sol_min.is_max
+    assert std.f64.abs(sol_min.x_vals[0u64] - 2.0) < 1e-6
+    assert std.f64.abs(sol_min.x_vals[1u64] - 3.0) < 1e-6
+    assert std.f64.abs(sol_min.optimal_z - 23.0) < 1e-6
+    assert std.f64.abs(sol_min.used_vals[0u64] - 8.0) < 1e-6
+    assert std.f64.abs(sol_min.used_vals[1u64] - 9.0) < 1e-6
+    assert std.f64.abs(sol_min.slack_vals[0u64]) < 1e-6
+    assert std.f64.abs(sol_min.slack_vals[1u64]) < 1e-6
+    assert std.f64.abs(sol_min.shadow_prices[0u64] - 2.2) < 1e-5
+    assert std.f64.abs(sol_min.shadow_prices[1u64] - 0.6) < 1e-5
+
+    // 2. Equality constraint: max 3x1 + 2x2, x1 + x2 = 4, x1 <= 3, x2 <= 3 -> x1=3, x2=1, Z*=11
+    let e0: Vec<f64> = [1.0, 1.0]
+    let e1: Vec<f64> = [1.0, 0.0]
+    let e2: Vec<f64> = [0.0, 1.0]
+    let eq_prob = LpProblem {
+        title: "Eşitlik Kısıtlı LP",
+        var_names: ["x1", "x2"],
+        con_names: ["Esitlik", "Ust1", "Ust2"],
+        c_obj: [3.0, 2.0],
+        a_rows: [move e0, move e1, move e2],
+        b_rhs: [4.0, 3.0, 3.0],
+        senses: [.Eq, .Le, .Le],
+        maximize: true,
+    }
+    let sol_eq = solve_general_lp(eq_prob)
+    assert sol_eq.optimal && !sol_eq.infeasible && !sol_eq.unbounded
+    assert sol_eq.is_max
+    assert std.f64.abs(sol_eq.x_vals[0u64] - 3.0) < 1e-6
+    assert std.f64.abs(sol_eq.x_vals[1u64] - 1.0) < 1e-6
+    assert std.f64.abs(sol_eq.optimal_z - 11.0) < 1e-6
+    assert std.f64.abs(sol_eq.used_vals[0u64] - 4.0) < 1e-6
+    assert std.f64.abs(sol_eq.slack_vals[1u64]) < 1e-6
+    assert std.f64.abs(sol_eq.slack_vals[2u64] - 2.0) < 1e-6
+    assert std.f64.abs(sol_eq.shadow_prices[0u64] - 2.0) < 1e-5
+    assert std.f64.abs(sol_eq.shadow_prices[1u64] - 1.0) < 1e-5
+    assert std.f64.abs(sol_eq.shadow_prices[2u64]) < 1e-5
+
+    // 3. Infeasible: x1 <= 2 and x1 >= 5
+    let i0: Vec<f64> = [1.0]
+    let i1: Vec<f64> = [1.0]
+    let inf_prob = LpProblem {
+        title: "Uygunsuz LP",
+        var_names: ["x1"],
+        con_names: ["Ust", "Alt"],
+        c_obj: [1.0],
+        a_rows: [move i0, move i1],
+        b_rhs: [2.0, 5.0],
+        senses: [.Le, .Ge],
+        maximize: true,
+    }
+    let sol_inf = solve_general_lp(inf_prob)
+    assert sol_inf.infeasible && !sol_inf.optimal && !sol_inf.unbounded
+
+    // 4. Unbounded: max x1 subject to x1 >= 1
+    let u0: Vec<f64> = [1.0]
+    let unb_prob = LpProblem {
+        title: "Sınırsız LP",
+        var_names: ["x1"],
+        con_names: ["Alt"],
+        c_obj: [1.0],
+        a_rows: [move u0],
+        b_rhs: [1.0],
+        senses: [.Ge],
+        maximize: true,
+    }
+    let sol_unb = solve_general_lp(unb_prob)
+    assert sol_unb.unbounded && !sol_unb.optimal && !sol_unb.infeasible
+
+    // 5. Negative RHS normalization: max x1 + 2x2 s.t. x1 - x2 >= -2, x1 <= 3, x2 <= 3 -> (3,3), Z*=9
+    let nr0: Vec<f64> = [1.0, -1.0]
+    let nr1: Vec<f64> = [1.0, 0.0]
+    let nr2: Vec<f64> = [0.0, 1.0]
+    let nr_prob = LpProblem {
+        title: "Negatif RHS Normalizasyonu",
+        var_names: ["x1", "x2"],
+        con_names: ["Alt", "Ust1", "Ust2"],
+        c_obj: [1.0, 2.0],
+        a_rows: [move nr0, move nr1, move nr2],
+        b_rhs: [-2.0, 3.0, 3.0],
+        senses: [.Ge, .Le, .Le],
+        maximize: true,
+    }
+    let sol_nr = solve_general_lp(nr_prob)
+    assert sol_nr.optimal
+    assert std.f64.abs(sol_nr.x_vals[0u64] - 3.0) < 1e-6
+    assert std.f64.abs(sol_nr.x_vals[1u64] - 3.0) < 1e-6
+    assert std.f64.abs(sol_nr.optimal_z - 9.0) < 1e-6
+    assert std.f64.abs(sol_nr.slack_vals[0u64] - 2.0) < 1e-6
+
+    // 6. Backward-compatible preset aliases and LP sheet statuses (Max/Min, sense, Infeasible/Unbounded)
+    let preset0 = lp_preset_product_mix()
+    assert preset0.maximize
+    let sol_p0 = solve_simplex_lp(preset0)
+    assert sol_p0.optimal && sol_p0.optimal_z > 20000.0
+    let preset1 = lp_preset_shift_plan()
+    let sol_p1 = solve_lp_simplex(preset1)
+    assert sol_p1.optimal && sol_p1.optimal_z > 100000.0
+
+    let wb = Workbook.new()
+    let sh_min = wb.write_lp_sheet(sol_min)
+    assert wb.sheets[sh_min].name == "LP Çözüm"
+    assert wb.get_display(sh_min, CellCoord.new(0u32, 2u32)) == "İşaret / Yön"
+    assert wb.get_display(sh_min, CellCoord.new(1u32, 2u32)) == "MIN"
+    assert wb.get_display(sh_min, CellCoord.new(3u32, 0u32)).contains("MİNİMUM")
+    assert wb.get_display(sh_min, CellCoord.new(5u32, 2u32)) == ">="
+    let sh_inf = wb.create_lp_sheet(sol_inf)
+    assert sh_inf == sh_min
+    assert wb.get_display(sh_inf, CellCoord.new(1u32, 1u32)).contains("UYGUNSUZ")
+    let sh_unb = wb.write_lp_sheet(sol_unb)
+    assert wb.get_display(sh_unb, CellCoord.new(1u32, 1u32)).contains("SINIRSIZ")
+}
+
+test "parse lp from sheet solves custom 3-variable model min direction and default le" {
+    let wb = Workbook.new()
+    wb.sheets[0u64].name = "LP Tablo"
+    let sh0 = 0u64
+    wb.set_cell(sh0, CellCoord.new(0u32, 0u32), "Kısıt / Amaç")
+    wb.set_cell(sh0, CellCoord.new(0u32, 1u32), "x1")
+    wb.set_cell(sh0, CellCoord.new(0u32, 2u32), "x2")
+    wb.set_cell(sh0, CellCoord.new(0u32, 3u32), "x3")
+    wb.set_cell(sh0, CellCoord.new(0u32, 4u32), "İşaret")
+    wb.set_cell(sh0, CellCoord.new(0u32, 5u32), "RHS")
+
+    wb.set_cell(sh0, CellCoord.new(1u32, 0u32), "Amaç (MAX)")
+    wb.set_cell(sh0, CellCoord.new(1u32, 1u32), "5")
+    wb.set_cell(sh0, CellCoord.new(1u32, 2u32), "4")
+    wb.set_cell(sh0, CellCoord.new(1u32, 3u32), "3")
+
+    wb.set_cell(sh0, CellCoord.new(2u32, 0u32), "Kısıt 1")
+    wb.set_cell(sh0, CellCoord.new(2u32, 1u32), "2")
+    wb.set_cell(sh0, CellCoord.new(2u32, 2u32), "3")
+    wb.set_cell(sh0, CellCoord.new(2u32, 3u32), "1")
+    wb.set_cell(sh0, CellCoord.new(2u32, 4u32), "<=")
+    wb.set_cell(sh0, CellCoord.new(2u32, 5u32), "5")
+
+    wb.set_cell(sh0, CellCoord.new(3u32, 0u32), "Kısıt 2")
+    wb.set_cell(sh0, CellCoord.new(3u32, 1u32), "4")
+    wb.set_cell(sh0, CellCoord.new(3u32, 2u32), "1")
+    wb.set_cell(sh0, CellCoord.new(3u32, 3u32), "2")
+    wb.set_cell(sh0, CellCoord.new(3u32, 4u32), "<=")
+    wb.set_cell(sh0, CellCoord.new(3u32, 5u32), "11")
+
+    wb.set_cell(sh0, CellCoord.new(4u32, 0u32), "Kısıt 3")
+    wb.set_cell(sh0, CellCoord.new(4u32, 1u32), "3")
+    wb.set_cell(sh0, CellCoord.new(4u32, 2u32), "4")
+    wb.set_cell(sh0, CellCoord.new(4u32, 3u32), "2")
+    wb.set_cell(sh0, CellCoord.new(4u32, 4u32), "<=")
+    wb.set_cell(sh0, CellCoord.new(4u32, 5u32), "8")
+
+    let parsed = parse_lp_from_sheet(wb, sh0)
+    let prob = parsed ?? LpProblem {}
+    assert prob.var_names.len() == 3u64
+    assert prob.con_names.len() == 3u64
+    assert prob.c_obj.len() == 3u64
+    assert prob.senses.len() == 3u64
+    assert prob.maximize
+    let sol3 = solve_general_lp(prob)
+    assert sol3.optimal
+    assert std.f64.abs(sol3.x_vals[0u64] - 2.0) < 1e-6
+    assert std.f64.abs(sol3.x_vals[1u64]) < 1e-6
+    assert std.f64.abs(sol3.x_vals[2u64] - 1.0) < 1e-6
+    assert std.f64.abs(sol3.optimal_z - 13.0) < 1e-6
+    assert std.f64.abs(sol3.used_vals[1u64] - 10.0) < 1e-6
+    assert std.f64.abs(sol3.slack_vals[1u64] - 1.0) < 1e-6
+    assert std.f64.abs(sol3.shadow_prices[0u64] - 1.0) < 1e-5
+    assert std.f64.abs(sol3.shadow_prices[1u64]) < 1e-5
+    assert std.f64.abs(sol3.shadow_prices[2u64] - 1.0) < 1e-5
+
+    // MIN direction with >= constraints and Turkish "Sağ Taraf" header
+    let sh_min = wb.add_sheet("LP Min")
+    wb.set_cell(sh_min, CellCoord.new(0u32, 0u32), "Kısıt / Amaç")
+    wb.set_cell(sh_min, CellCoord.new(0u32, 1u32), "x1")
+    wb.set_cell(sh_min, CellCoord.new(0u32, 2u32), "x2")
+    wb.set_cell(sh_min, CellCoord.new(0u32, 3u32), "İşaret")
+    wb.set_cell(sh_min, CellCoord.new(0u32, 4u32), "Sağ Taraf")
+    wb.set_cell(sh_min, CellCoord.new(1u32, 0u32), "MIN")
+    wb.set_cell(sh_min, CellCoord.new(1u32, 1u32), "4")
+    wb.set_cell(sh_min, CellCoord.new(1u32, 2u32), "5")
+    wb.set_cell(sh_min, CellCoord.new(2u32, 0u32), "Besin A")
+    wb.set_cell(sh_min, CellCoord.new(2u32, 1u32), "1")
+    wb.set_cell(sh_min, CellCoord.new(2u32, 2u32), "2")
+    wb.set_cell(sh_min, CellCoord.new(2u32, 3u32), ">=")
+    wb.set_cell(sh_min, CellCoord.new(2u32, 4u32), "8")
+    wb.set_cell(sh_min, CellCoord.new(3u32, 0u32), "Besin B")
+    wb.set_cell(sh_min, CellCoord.new(3u32, 1u32), "3")
+    wb.set_cell(sh_min, CellCoord.new(3u32, 2u32), "1")
+    wb.set_cell(sh_min, CellCoord.new(3u32, 3u32), ">=")
+    wb.set_cell(sh_min, CellCoord.new(3u32, 4u32), "9")
+
+    let min_parsed = parse_lp_from_sheet(wb, sh_min)
+    let prob_min = min_parsed ?? LpProblem {}
+    assert !prob_min.maximize
+    assert prob_min.senses.len() == 2u64
+    let sol_min2 = solve_general_lp(prob_min)
+    assert sol_min2.optimal
+    assert std.f64.abs(sol_min2.x_vals[0u64] - 2.0) < 1e-6
+    assert std.f64.abs(sol_min2.x_vals[1u64] - 3.0) < 1e-6
+    assert std.f64.abs(sol_min2.optimal_z - 23.0) < 1e-6
+
+    // No sign column => defaults to <=, header "Kapasite" recognized as RHS
+    let sh_def = wb.add_sheet("LP Varsayilan")
+    wb.set_cell(sh_def, CellCoord.new(0u32, 0u32), "Amaç")
+    wb.set_cell(sh_def, CellCoord.new(0u32, 1u32), "x1")
+    wb.set_cell(sh_def, CellCoord.new(0u32, 2u32), "x2")
+    wb.set_cell(sh_def, CellCoord.new(0u32, 3u32), "Kapasite")
+    wb.set_cell(sh_def, CellCoord.new(1u32, 0u32), "MAX")
+    wb.set_cell(sh_def, CellCoord.new(1u32, 1u32), "40")
+    wb.set_cell(sh_def, CellCoord.new(1u32, 2u32), "30")
+    wb.set_cell(sh_def, CellCoord.new(2u32, 0u32), "C1")
+    wb.set_cell(sh_def, CellCoord.new(2u32, 1u32), "1")
+    wb.set_cell(sh_def, CellCoord.new(2u32, 2u32), "1")
+    wb.set_cell(sh_def, CellCoord.new(2u32, 3u32), "12")
+    wb.set_cell(sh_def, CellCoord.new(3u32, 0u32), "C2")
+    wb.set_cell(sh_def, CellCoord.new(3u32, 1u32), "2")
+    wb.set_cell(sh_def, CellCoord.new(3u32, 2u32), "1")
+    wb.set_cell(sh_def, CellCoord.new(3u32, 3u32), "16")
+
+    let def_parsed = parse_lp_from_sheet(wb, sh_def)
+    let prob_def = def_parsed ?? LpProblem {}
+    assert prob_def.maximize
+    assert prob_def.senses[0u64] is .Le
+    let sol_def = solve_general_lp(prob_def)
+    assert sol_def.optimal
+    assert std.f64.abs(sol_def.x_vals[0u64] - 4.0) < 1e-6
+    assert std.f64.abs(sol_def.x_vals[1u64] - 8.0) < 1e-6
+    assert std.f64.abs(sol_def.optimal_z - 400.0) < 1e-6
+
+    // Invalid sheet index or non-LP sheet returns None cleanly
+    assert parse_lp_from_sheet(wb, 99u64) is .None
+    let sh_bad = wb.add_sheet("Bos")
+    wb.set_cell(sh_bad, CellCoord.new(0u32, 0u32), "Sadece not")
+    assert parse_lp_from_sheet(wb, sh_bad) is .None
+}
+
+test "spc pp ppk run events and xbar-r subgroup capability verification" {
+    let wb = Workbook.new()
+
+    // 1. Pp/Ppk + overall_sigma + Cp/Cpk: [10, 12, 14, 16, 18], LSL=0, USL=20
+    // mean=14, overall s=sqrt(10), Pp=20/(6*sqrt(10)), Ppk=2/sqrt(10)
+    let s1 = wb.add_sheet("SPC Pro")
+    wb.set_cell(s1, CellCoord.new(0u32, 0u32), "Ornek")
+    wb.set_cell(s1, CellCoord.new(0u32, 1u32), "Olcum")
+    let vals: [f64; 5] = [10.0, 12.0, 14.0, 16.0, 18.0]
+    let i: u64 = 0u64
+    while i < 5u64 {
+        wb.set_cell(s1, CellCoord.new((i + 1u64).to_u32(), 0u32), "P${i + 1u64}")
+        wb.set_cell(s1, CellCoord.new((i + 1u64).to_u32(), 1u32), format_number(vals[i]))
+        i += 1u64
+    }
+    let spc1 = wb.run_spc(s1, 1u32, .Some(0.0), .Some(20.0))
+    assert spc1.subgroup_size == 1u32
+    assert spc1.n == 5u32
+    assert spc1.has_spec
+    assert std.f64.abs(spc1.mean - 14.0) < 1e-9
+    let exp_s = std.f64.sqrt(10.0)
+    assert std.f64.abs(spc1.overall_sigma - exp_s) < 1e-9
+    assert std.f64.abs(spc1.pp - (20.0 / (6.0 * exp_s))) < 1e-9
+    assert std.f64.abs(spc1.ppk - (6.0 / (3.0 * exp_s))) < 1e-9
+    let exp_sigma_hat = std.f64.sqrt(std.f64.PI)
+    assert std.f64.abs(spc1.sigma_hat - exp_sigma_hat) < 1e-6
+    assert std.f64.abs(spc1.cp - (20.0 / (6.0 * exp_sigma_hat))) < 1e-5
+    assert std.f64.abs(spc1.cpk - (6.0 / (3.0 * exp_sigma_hat))) < 1e-5
+
+    // 2. Nelson run events: 12 consecutive below mean + 7 consecutive above => 2 events, 7 flagged points
+    let s2 = wb.add_sheet("SPC Nelson")
+    wb.set_cell(s2, CellCoord.new(0u32, 0u32), "Ornek")
+    wb.set_cell(s2, CellCoord.new(0u32, 1u32), "Olcum")
+    let ni: u64 = 0u64
+    while ni < 19u64 {
+        wb.set_cell(s2, CellCoord.new((ni + 1u64).to_u32(), 0u32), "P${ni + 1u64}")
+        if ni < 12u64 {
+            wb.set_cell(s2, CellCoord.new((ni + 1u64).to_u32(), 1u32), "9")
+        } else {
+            wb.set_cell(s2, CellCoord.new((ni + 1u64).to_u32(), 1u32), "11")
+        }
+        ni += 1u64
+    }
+    let spc2 = wb.run_spc(s2, 1u32, .None, .None)
+    assert spc2.n == 19u32
+    assert spc2.run_events == 2u64
+    assert spc2.run_violations == 7u32
+    assert spc2.points[18u64].run_viol
+
+    // 3. Xbar-R (n=4): 3 subgroups of 4 -> means [10, 11, 11], ranges [0, 4, 4], Rbar=8/3
+    let s3 = wb.add_sheet("SPC XbarR")
+    wb.set_cell(s3, CellCoord.new(0u32, 0u32), "Ornek")
+    wb.set_cell(s3, CellCoord.new(0u32, 1u32), "Olcum")
+    let xvals: [f64; 12] = [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 14.0, 10.0, 10.0, 10.0, 14.0]
+    let xi: u64 = 0u64
+    while xi < 12u64 {
+        wb.set_cell(s3, CellCoord.new((xi + 1u64).to_u32(), 0u32), "P${xi + 1u64}")
+        wb.set_cell(s3, CellCoord.new((xi + 1u64).to_u32(), 1u32), format_number(xvals[xi]))
+        xi += 1u64
+    }
+    let spc3 = wb.run_spc_subgrouped(s3, 1u32, .Some(5.0), .Some(15.0), 4u32)
+    assert spc3.subgroup_size == 4u32
+    assert spc3.n == 12u32
+    assert spc3.points.len() == 3u64
+    assert spc3.points[0u64].value == 10.0 || std.f64.abs(spc3.points[0u64].value - 10.0) < 1e-9
+    assert std.f64.abs(spc3.points[1u64].value - 11.0) < 1e-9
+    assert std.f64.abs(spc3.points[2u64].value - 11.0) < 1e-9
+    let xbarbar = (10.0 + 11.0 + 11.0) / 3.0
+    let rbar = (0.0 + 4.0 + 4.0) / 3.0
+    let exp_sigma_w = rbar / 2.059
+    assert std.f64.abs(spc3.mean - xbarbar) < 1e-9
+    assert std.f64.abs(spc3.mr_bar - rbar) < 1e-9
+    assert std.f64.abs(spc3.sigma_hat - exp_sigma_w) < 1e-9
+    assert std.f64.abs(spc3.ucl - (xbarbar + 0.729 * rbar)) < 1e-9
+    assert std.f64.abs(spc3.lcl - (xbarbar - 0.729 * rbar)) < 1e-9
+    assert std.f64.abs(spc3.cp - (10.0 / (6.0 * exp_sigma_w))) < 1e-9
+    let cpu = (15.0 - xbarbar) / (3.0 * exp_sigma_w)
+    let cpl = (xbarbar - 5.0) / (3.0 * exp_sigma_w)
+    assert std.f64.abs(spc3.cpk - (if cpu < cpl { cpu } else { cpl })) < 1e-9
+    assert spc3.oob_count == 0u32
+    // Overall variance = (80/3)/11 = 80/33
+    assert std.f64.abs(spc3.overall_sigma * spc3.overall_sigma - (80.0 / 33.0)) < 1e-6
+    assert spc3.pp > 0.0 && spc3.ppk > 0.0
+
+    // Default run_spc keeps I-MR (n=1) behavior unchanged
+    let spc3_i = wb.run_spc(s3, 1u32, .None, .None)
+    assert spc3_i.subgroup_size == 1u32
+    assert spc3_i.n == 12u32
+    assert spc3_i.points.len() == 12u64
+
+    let sh_spc = wb.create_spc_sheet(spc3)
+    assert wb.sheets[sh_spc].name == "SPC Kontrol"
+    assert wb.get_display(sh_spc, CellCoord.new(0u32, 0u32)) == "Alt-Grup"
+}

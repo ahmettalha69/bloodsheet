@@ -1,7 +1,18 @@
 namespace core
 
 pub const SPARKLINE_PREFIX: str = "__SPARK__:"
-pub const MAX_SPILL_CELLS: u64 = 2000u64
+pub const MAX_SPILL_CELLS: u64 = 50000u64
+
+priv fn is_literal_zero_arg(ast: FormulaAst, node_id: u32) -> bool {
+    let idx = node_id.to_u64()
+    if idx >= ast.nodes.len() {
+        return false
+    }
+    match ast.nodes[idx] {
+        .Number { v } => v == 0.0,
+        _ => false,
+    }
+}
 
 /// Returns true if `fn_name` is a scalar function safe to broadcast element-by-element across array arguments.
 pub fn is_broadcastable_scalar_fn(fn_name: str) -> bool {
@@ -38,7 +49,8 @@ priv fn is_matrix_expr_node_d(ast: FormulaAst, node_id: u32, depth: u32) -> bool
         .Binary { lhs, rhs, .. } => is_matrix_expr_node_d(ast, lhs, depth + 1u32) || is_matrix_expr_node_d(ast, rhs, depth + 1u32),
         .Call { name, args } => {
             let fn_name = normalize_fn_name(name)
-            if fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SEQUENCE"
+            if fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SORTBY"
+                || fn_name == "SEQUENCE" || fn_name == "RANDARRAY"
                 || fn_name == "TRANSPOSE" || fn_name == "MINVERSE" || fn_name == "MMULT"
                 || fn_name == "VSTACK" || fn_name == "HSTACK" || fn_name == "TOCOL" || fn_name == "TOROW"
                 || fn_name == "TAKE" || fn_name == "DROP" || fn_name == "CHOOSECOLS" || fn_name == "CHOOSEROWS"
@@ -48,6 +60,10 @@ priv fn is_matrix_expr_node_d(ast: FormulaAst, node_id: u32, depth: u32) -> bool
             }
             if fn_name == "SPLIT" && args.len() == 2u64 {
                 return true
+            }
+            if fn_name == "INDEX" && args.len() >= 2u64 && args.len() <= 3u64 {
+                if is_literal_zero_arg(ast, args[1u64]) { return true }
+                if args.len() == 3u64 && is_literal_zero_arg(ast, args[2u64]) { return true }
             }
             if fn_name == "LET" {
                 if args.len() >= 3u64 {
@@ -325,6 +341,254 @@ priv fn eval_sort_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, as
         sorted.push(move cloned_row)
     }
     sorted
+}
+
+priv fn eval_sortby_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() < 2u64 { fail .Value }
+    let mat = eval_matrix_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)?
+    let n_rows = mat.len()
+    if n_rows == 0u64 { fail .Value }
+
+    // Parse one or more (by_array, [sort_order]) pairs after the source array.
+    let by_vals: Vec<Vec<CellValue>> = []
+    let descs: Vec<bool> = []
+    let ai: u64 = 1u64
+    while ai < args.len() {
+        let by_m = eval_matrix_node(wb, sheet_idx, eval_coord, ast, args[ai], depth + 1u32)?
+        let br = by_m.len()
+        let bc = if br > 0u64 { by_m[0u64].len() } else { 0u64 }
+        if br == 0u64 || bc == 0u64 || (br > 1u64 && bc > 1u64) { fail .Value }
+        let flat: Vec<CellValue> = []
+        flat.reserve(br * bc)
+        let r: u64 = 0u64
+        while r < br {
+            let c: u64 = 0u64
+            while c < bc {
+                flat.push(by_m[r][c].clone_val())
+                c += 1u64
+            }
+            r += 1u64
+        }
+        if flat.len() != n_rows { fail .Value }
+        by_vals.push(move flat)
+        ai += 1u64
+        let desc = false
+        if ai < args.len() {
+            if !is_matrix_expr_node(ast, args[ai]) {
+                let ov = eval_node(wb, sheet_idx, eval_coord, ast, args[ai], depth + 1u32)
+                match ov {
+                    .Error { e } => fail e,
+                    .Bool { b } => desc = !b,
+                    .Number { v } => {
+                        let oi = std.f64.trunc(v).to_i64()
+                        if oi == 1i64 {
+                            desc = false
+                        } else if oi == -1i64 {
+                            desc = true
+                        } else {
+                            fail .Value
+                        }
+                    }
+                    _ => fail .Value,
+                }
+                ai += 1u64
+            }
+        }
+        descs.push(desc)
+    }
+    if by_vals.len() == 0u64 { fail .Value }
+
+    // Stable insertion sort over row indices using compare_sort_values (blanks always last).
+    let order: Vec<u64> = []
+    order.reserve(n_rows)
+    let init_i: u64 = 0u64
+    while init_i < n_rows {
+        order.push(init_i)
+        init_i += 1u64
+    }
+    let a: u64 = 1u64
+    while a < n_rows {
+        let key_idx = order[a]
+        let j = a
+        while j > 0u64 {
+            let prev_idx = order[j - 1u64]
+            let cmp: i32 = 0i32
+            let k: u64 = 0u64
+            while k < by_vals.len() {
+                if cmp == 0i32 {
+                    cmp = compare_sort_values(by_vals[k][prev_idx], by_vals[k][key_idx], descs[k])
+                }
+                k += 1u64
+            }
+            if cmp > 0i32 {
+                order[j] = prev_idx
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+        order[j] = key_idx
+        a += 1u64
+    }
+
+    let out: Vec<Vec<CellValue>> = []
+    out.reserve(n_rows)
+    for idx in order {
+        let row_v: Vec<CellValue> = []
+        row_v.reserve(mat[idx].len())
+        for cell in mat[idx] {
+            row_v.push(cell.clone_val())
+        }
+        out.push(move row_v)
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn spill_splitmix64(x: u64) -> u64 {
+    let z = x + 0x9e37_79b9_7f4a_7c15u64
+    z = (z ^ (z >> 30u64)) * 0xbf58_476d_1ce4_e5b9u64
+    z = (z ^ (z >> 27u64)) * 0x94d0_49bb_1331_11ebu64
+    z ^ (z >> 31u64)
+}
+
+@overflow(wrap)
+priv fn spill_rand_seed(sheet_idx: u64, eval_coord: CellCoord) -> u64 {
+    let s = spill_splitmix64(sheet_idx ^ 0x243f_6a88_85a3_08d3u64)
+    s = spill_splitmix64(s ^ ((eval_coord.row.to_u64() + 1u64) * 0xbf58_476d_1ce4_e5b9u64))
+    s = spill_splitmix64(s ^ ((eval_coord.col.to_u64() + 1u64) * 0x94d0_49bb_1331_11ebu64))
+    s
+}
+
+@overflow(wrap)
+priv fn spill_rand_unit(seed: u64, idx: u64) -> f64 {
+    let x = seed + (idx + 1u64) * 0x9e37_79b9_7f4a_7c15u64
+    let z = spill_splitmix64(x)
+    (z >> 11u64).to_f64() * (1.0 / 9007199254740992.0)
+}
+
+priv fn eval_randarray_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() > 5u64 { fail .Value }
+    let rows_f: f64 = if args.len() >= 1u64 {
+        eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32).to_number()?
+    } else {
+        1.0
+    }
+    let cols_f: f64 = if args.len() >= 2u64 {
+        eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32).to_number()?
+    } else {
+        1.0
+    }
+    let min_f: f64 = if args.len() >= 3u64 {
+        eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32).to_number()?
+    } else {
+        0.0
+    }
+    let max_f: f64 = if args.len() >= 4u64 {
+        eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32).to_number()?
+    } else {
+        1.0
+    }
+    let whole: bool = if args.len() >= 5u64 {
+        eval_node(wb, sheet_idx, eval_coord, ast, args[4u64], depth + 1u32).to_bool()?
+    } else {
+        false
+    }
+    if !std.f64.is_finite(rows_f) || !std.f64.is_finite(cols_f) || !std.f64.is_finite(min_f) || !std.f64.is_finite(max_f) {
+        fail .Num
+    }
+    let rows_i = std.f64.trunc(rows_f).to_i64()
+    let cols_i = std.f64.trunc(cols_f).to_i64()
+    if rows_i < 1i64 || cols_i < 1i64 { fail .Value }
+    let nr = rows_i.to_u64()
+    let nc = cols_i.to_u64()
+    if nr * nc > MAX_SPILL_CELLS { fail .Num }
+    if min_f > max_f { fail .Value }
+    let ilo = std.f64.ceil(min_f)
+    let ihi = std.f64.floor(max_f)
+    if whole && ihi < ilo { fail .Num }
+    let seed = spill_rand_seed(sheet_idx, eval_coord)
+    let mat: Vec<Vec<CellValue>> = []
+    mat.reserve(nr)
+    let r: u64 = 0u64
+    while r < nr {
+        let row_v: Vec<CellValue> = []
+        row_v.reserve(nc)
+        let c: u64 = 0u64
+        while c < nc {
+            let idx = r * nc + c
+            let u = spill_rand_unit(seed, idx)
+            let val: f64 = if whole {
+                let span = ihi - ilo + 1.0
+                let pick = std.f64.floor(u * span)
+                let cand = ilo + pick
+                if cand > ihi { ihi } else { cand }
+            } else {
+                min_f + u * (max_f - min_f)
+            }
+            row_v.push(.Number { v: val })
+            c += 1u64
+        }
+        mat.push(move row_v)
+        r += 1u64
+    }
+    mat
+}
+
+priv fn eval_index_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> Vec<Vec<CellValue>> fails { CellError } {
+    if args.len() < 2u64 || args.len() > 3u64 { fail .Value }
+    let mat = eval_matrix_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)?
+    let nr = mat.len().to_i64()
+    if nr == 0i64 { fail .Value }
+    let nc = mat[0u64].len().to_i64()
+    if nc == 0i64 { fail .Value }
+    let rv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+    let r_i = std.f64.trunc(rv.to_number()?).to_i64()
+    let c_i: i64 = if args.len() == 3u64 {
+        let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        std.f64.trunc(cv.to_number()?).to_i64()
+    } else {
+        if nr == 1i64 && nc > 1i64 {
+            let tmp = r_i
+            r_i = 1i64
+            tmp
+        } else {
+            1i64
+        }
+    }
+    if r_i < 0i64 || c_i < 0i64 || r_i > nr || c_i > nc { fail .Ref }
+    if r_i == 0i64 && c_i == 0i64 {
+        let out: Vec<Vec<CellValue>> = []
+        out.reserve(mat.len())
+        for row in mat {
+            let cloned: Vec<CellValue> = []
+            cloned.reserve(row.len())
+            for cell in row { cloned.push(cell.clone_val()) }
+            out.push(move cloned)
+        }
+        return out
+    }
+    if r_i == 0i64 {
+        let col_i = (c_i - 1i64).to_u64()
+        let out: Vec<Vec<CellValue>> = []
+        out.reserve(mat.len())
+        let r: u64 = 0u64
+        while r < mat.len() {
+            out.push([mat[r][col_i].clone_val()])
+            r += 1u64
+        }
+        return out
+    }
+    if c_i == 0i64 {
+        let row_i = (r_i - 1i64).to_u64()
+        let one: Vec<CellValue> = []
+        one.reserve(mat[row_i].len())
+        for cell in mat[row_i] { one.push(cell.clone_val()) }
+        let out: Vec<Vec<CellValue>> = [move one]
+        return out
+    }
+    let out: Vec<Vec<CellValue>> = [[mat[(r_i - 1i64).to_u64()][(c_i - 1i64).to_u64()].clone_val()]]
+    out
 }
 
 priv fn eval_filter_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast: FormulaAst, args: [u32], depth: u32) -> Vec<Vec<CellValue>> fails { CellError } {
@@ -686,6 +950,15 @@ pub fn eval_dynamic_array_call(wb: Workbook, sheet_idx: u64, eval_coord: CellCoo
     if fn_name == "SORT" {
         return eval_sort_matrix(wb, sheet_idx, eval_coord, ast, args, depth)?
     }
+    if fn_name == "SORTBY" {
+        return eval_sortby_matrix(wb, sheet_idx, eval_coord, ast, args, depth)?
+    }
+    if fn_name == "RANDARRAY" {
+        return eval_randarray_matrix(wb, sheet_idx, eval_coord, ast, args, depth)?
+    }
+    if fn_name == "INDEX" {
+        return eval_index_matrix(wb, sheet_idx, eval_coord, ast, args, depth)?
+    }
     if fn_name == "FILTER" {
         return eval_filter_matrix(wb, sheet_idx, eval_coord, ast, args, depth)?
     }
@@ -954,11 +1227,15 @@ pub fn eval_matrix_node(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, ast
                 let (cur, body_id) = expanded
                 return eval_matrix_node(wb, sheet_idx, eval_coord, cur, body_id, depth + 1u32)?
             }
-            if fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SEQUENCE"
+            if fn_name == "FILTER" || fn_name == "UNIQUE" || fn_name == "SORT" || fn_name == "SORTBY"
+                || fn_name == "SEQUENCE" || fn_name == "RANDARRAY"
                 || fn_name == "TRANSPOSE" || fn_name == "MINVERSE" || fn_name == "MMULT"
                 || fn_name == "VSTACK" || fn_name == "HSTACK" || fn_name == "TOCOL" || fn_name == "TOROW"
                 || fn_name == "TAKE" || fn_name == "DROP" || fn_name == "CHOOSECOLS" || fn_name == "CHOOSEROWS"
                 || (fn_name == "SPLIT" && args.len() == 2u64)
+                || (fn_name == "INDEX" && args.len() >= 2u64 && args.len() <= 3u64
+                    && (is_literal_zero_arg(ast, args[1u64])
+                        || (args.len() == 3u64 && is_literal_zero_arg(ast, args[2u64]))))
             {
                 return eval_dynamic_array_call(wb, sheet_idx, eval_coord, ast, fn_name, args.view_of(), depth + 1u32)?
             }

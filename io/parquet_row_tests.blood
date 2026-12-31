@@ -1,0 +1,359 @@
+namespace io
+
+priv const PRT_STOP: u8 = 0u8
+priv const PRT_I32: u8 = 5u8
+priv const PRT_I64: u8 = 6u8
+priv const PRT_BINARY: u8 = 8u8
+priv const PRT_LIST: u8 = 9u8
+priv const PRT_STRUCT: u8 = 12u8
+
+priv fn prt_push_uvarint(mut b: std.bytes.Bytes, v_in: u64) {
+    let v: u64 = v_in
+    loop {
+        let byte: u8 = (v & 0x7fu64).to_u8()
+        v >>= 7u64
+        if v == 0u64 {
+            b.push_byte(byte)
+            return
+        }
+        b.push_byte(byte | 0x80u8)
+    }
+}
+
+@overflow(wrap)
+priv fn prt_zigzag_i64(n: i64) -> u64 {
+    ((n << 1) ^ (n >> 63)).to_u64()
+}
+
+priv fn prt_field_hdr(mut b: std.bytes.Bytes, fid: i16, mut last_id: i16, wt: u8) {
+    let delta: i32 = fid.to_i32() - last_id.to_i32()
+    if delta > 0i32 && delta <= 15i32 {
+        b.push_byte(((delta.to_u8() << 4u8) | (wt & 0x0fu8)))
+    } else {
+        b.push_byte(wt & 0x0fu8)
+        prt_push_uvarint(mut b, prt_zigzag_i64(fid.to_i64()))
+    }
+    last_id = fid
+}
+
+priv fn prt_list_hdr(mut b: std.bytes.Bytes, elem_wt: u8, count: u64) {
+    if count < 15u64 {
+        b.push_byte(((count.to_u8() << 4u8) | (elem_wt & 0x0fu8)))
+    } else {
+        b.push_byte(0xf0u8 | (elem_wt & 0x0fu8))
+        prt_push_uvarint(mut b, count)
+    }
+}
+
+priv fn prt_tstr(mut b: std.bytes.Bytes, s: str) {
+    prt_push_uvarint(mut b, s.len())
+    b.push_str(s)
+}
+
+priv fn prt_page(mut f: std.bytes.Bytes, num_vals: i64, body: [u8]) {
+    let body_len: i64 = body.len().to_i64()
+    let plid: i16 = 0i16
+    prt_field_hdr(mut f, 1i16, mut plid, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(0i64)) // DATA_PAGE
+    prt_field_hdr(mut f, 2i16, mut plid, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(body_len))
+    prt_field_hdr(mut f, 3i16, mut plid, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(body_len))
+    prt_field_hdr(mut f, 5i16, mut plid, PRT_STRUCT)
+    let v1l: i16 = 0i16
+    prt_field_hdr(mut f, 1i16, mut v1l, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(num_vals))
+    prt_field_hdr(mut f, 2i16, mut v1l, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(0i64)) // PLAIN
+    prt_field_hdr(mut f, 3i16, mut v1l, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(3i64)) // RLE def levels
+    prt_field_hdr(mut f, 4i16, mut v1l, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(3i64)) // RLE rep levels
+    f.push_byte(PRT_STOP)
+    f.push_byte(PRT_STOP)
+    f.push_bytes(body)
+}
+
+priv fn prt_chunk_meta(
+    mut f: std.bytes.Bytes,
+    col_name: str,
+    pt_code: i32,
+    num_rows: i64,
+    data_off: i64,
+    total_comp: i64,
+) {
+    let cml: i16 = 0i16
+    prt_field_hdr(mut f, 1i16, mut cml, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(pt_code.to_i64()))
+    prt_field_hdr(mut f, 2i16, mut cml, PRT_LIST)
+    prt_list_hdr(mut f, PRT_I32, 1u64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(0i64)) // PLAIN
+    prt_field_hdr(mut f, 3i16, mut cml, PRT_LIST)
+    prt_list_hdr(mut f, PRT_BINARY, 1u64)
+    prt_tstr(mut f, col_name)
+    prt_field_hdr(mut f, 4i16, mut cml, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(0i64)) // UNCOMPRESSED
+    prt_field_hdr(mut f, 5i16, mut cml, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(num_rows))
+    prt_field_hdr(mut f, 6i16, mut cml, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(total_comp))
+    prt_field_hdr(mut f, 7i16, mut cml, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(total_comp))
+    prt_field_hdr(mut f, 9i16, mut cml, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(data_off))
+    f.push_byte(PRT_STOP) // ColumnMetaData
+}
+
+priv fn build_row_parquet() -> std.bytes.Bytes {
+    let f = std.bytes.Bytes.new()
+    f.push_str("PAR1")
+    let nrows: i64 = 3i64
+
+    // Column 1: Id INT64 [101, 202, 303]
+    let body1 = std.bytes.Bytes.new()
+    body1.push_u64_le(101u64)
+    body1.push_u64_le(202u64)
+    body1.push_u64_le(303u64)
+    let off1: i64 = f.len().to_i64()
+    prt_page(mut f, nrows, body1.view_of())
+    let len1: i64 = f.len().to_i64() - off1
+
+    // Column 2: Tutar DOUBLE [12.5, -0.25, 3.75]
+    let body2 = std.bytes.Bytes.new()
+    body2.push_u64_le(std.f64.to_bits(12.5))
+    body2.push_u64_le(std.f64.to_bits(-0.25))
+    body2.push_u64_le(std.f64.to_bits(3.75))
+    let off2: i64 = f.len().to_i64()
+    prt_page(mut f, nrows, body2.view_of())
+    let len2: i64 = f.len().to_i64() - off2
+
+    // Column 3: Sehir BYTE_ARRAY ["İstanbul", "Ankara", "Merhaba Dünya"]
+    let body3 = std.bytes.Bytes.new()
+    let s1 = "İstanbul"
+    let s2 = "Ankara"
+    let s3 = "Merhaba Dünya"
+    body3.push_u32_le(s1.len().to_u32())
+    body3.push_str(s1)
+    body3.push_u32_le(s2.len().to_u32())
+    body3.push_str(s2)
+    body3.push_u32_le(s3.len().to_u32())
+    body3.push_str(s3)
+    let off3: i64 = f.len().to_i64()
+    prt_page(mut f, nrows, body3.view_of())
+    let len3: i64 = f.len().to_i64() - off3
+
+    let footer_start: u64 = f.len()
+    let flid: i16 = 0i16
+    prt_field_hdr(mut f, 1i16, mut flid, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(1i64)) // version
+    prt_field_hdr(mut f, 2i16, mut flid, PRT_LIST)
+    prt_list_hdr(mut f, PRT_STRUCT, 4u64)
+    // root schema element
+    let sl0: i16 = 0i16
+    prt_field_hdr(mut f, 4i16, mut sl0, PRT_BINARY)
+    prt_tstr(mut f, "root")
+    prt_field_hdr(mut f, 5i16, mut sl0, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(3i64))
+    f.push_byte(PRT_STOP)
+    // leaf Id INT64
+    let sl1: i16 = 0i16
+    prt_field_hdr(mut f, 1i16, mut sl1, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(2i64))
+    prt_field_hdr(mut f, 3i16, mut sl1, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(0i64)) // REQUIRED
+    prt_field_hdr(mut f, 4i16, mut sl1, PRT_BINARY)
+    prt_tstr(mut f, "Id")
+    f.push_byte(PRT_STOP)
+    // leaf Tutar DOUBLE
+    let sl2: i16 = 0i16
+    prt_field_hdr(mut f, 1i16, mut sl2, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(5i64))
+    prt_field_hdr(mut f, 3i16, mut sl2, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(0i64))
+    prt_field_hdr(mut f, 4i16, mut sl2, PRT_BINARY)
+    prt_tstr(mut f, "Tutar")
+    f.push_byte(PRT_STOP)
+    // leaf Sehir BYTE_ARRAY
+    let sl3: i16 = 0i16
+    prt_field_hdr(mut f, 1i16, mut sl3, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(6i64))
+    prt_field_hdr(mut f, 3i16, mut sl3, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(0i64))
+    prt_field_hdr(mut f, 4i16, mut sl3, PRT_BINARY)
+    prt_tstr(mut f, "Sehir")
+    f.push_byte(PRT_STOP)
+
+    prt_field_hdr(mut f, 3i16, mut flid, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(nrows))
+    prt_field_hdr(mut f, 4i16, mut flid, PRT_LIST)
+    prt_list_hdr(mut f, PRT_STRUCT, 1u64)
+    let rgl: i16 = 0i16
+    prt_field_hdr(mut f, 1i16, mut rgl, PRT_LIST)
+    prt_list_hdr(mut f, PRT_STRUCT, 3u64)
+    // chunk 1
+    let ccl1: i16 = 0i16
+    prt_field_hdr(mut f, 2i16, mut ccl1, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(off1))
+    prt_field_hdr(mut f, 3i16, mut ccl1, PRT_STRUCT)
+    prt_chunk_meta(mut f, "Id", 2i32, nrows, off1, len1)
+    f.push_byte(PRT_STOP)
+    // chunk 2
+    let ccl2: i16 = 0i16
+    prt_field_hdr(mut f, 2i16, mut ccl2, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(off2))
+    prt_field_hdr(mut f, 3i16, mut ccl2, PRT_STRUCT)
+    prt_chunk_meta(mut f, "Tutar", 5i32, nrows, off2, len2)
+    f.push_byte(PRT_STOP)
+    // chunk 3
+    let ccl3: i16 = 0i16
+    prt_field_hdr(mut f, 2i16, mut ccl3, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(off3))
+    prt_field_hdr(mut f, 3i16, mut ccl3, PRT_STRUCT)
+    prt_chunk_meta(mut f, "Sehir", 6i32, nrows, off3, len3)
+    f.push_byte(PRT_STOP)
+
+    prt_field_hdr(mut f, 2i16, mut rgl, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(len1 + len2 + len3))
+    prt_field_hdr(mut f, 3i16, mut rgl, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(nrows))
+    f.push_byte(PRT_STOP) // RowGroup
+    prt_field_hdr(mut f, 6i16, mut flid, PRT_BINARY)
+    prt_tstr(mut f, "bloodsheet-test")
+    f.push_byte(PRT_STOP) // FileMetaData
+    let footer_len: u32 = (f.len() - footer_start).to_u32()
+    f.push_u32_le(footer_len)
+    f.push_str("PAR1")
+    f
+}
+
+priv fn build_optional_parquet() -> std.bytes.Bytes {
+    let f = std.bytes.Bytes.new()
+    f.push_str("PAR1")
+    let nrows: i64 = 4i64
+    // Optional INT32 column with definition levels [1, 1, 0, 1]
+    let body = std.bytes.Bytes.new()
+    // RLE definition levels: run of 2 ones + bit-packed 8-bit group with bits [0, 1]
+    body.push_u32_le(4u32)
+    body.push_byte(0x04u8) // RLE run length 2
+    body.push_byte(0x01u8) // value 1
+    body.push_byte(0x03u8) // bit-packed group (1 group)
+    body.push_byte(0x02u8) // bits: 0 (null), 1 (valid)
+    // Three non-null PLAIN INT32 values
+    body.push_u32_le(10u32)
+    body.push_u32_le(20u32)
+    body.push_u32_le(30u32)
+    let off: i64 = f.len().to_i64()
+    prt_page(mut f, nrows, body.view_of())
+    let chunk_len: i64 = f.len().to_i64() - off
+
+    let footer_start: u64 = f.len()
+    let flid: i16 = 0i16
+    prt_field_hdr(mut f, 1i16, mut flid, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(1i64))
+    prt_field_hdr(mut f, 2i16, mut flid, PRT_LIST)
+    prt_list_hdr(mut f, PRT_STRUCT, 2u64)
+    let sl0: i16 = 0i16
+    prt_field_hdr(mut f, 4i16, mut sl0, PRT_BINARY)
+    prt_tstr(mut f, "root")
+    prt_field_hdr(mut f, 5i16, mut sl0, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(1i64))
+    f.push_byte(PRT_STOP)
+    let sl1: i16 = 0i16
+    prt_field_hdr(mut f, 1i16, mut sl1, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(1i64)) // INT32
+    prt_field_hdr(mut f, 3i16, mut sl1, PRT_I32)
+    prt_push_uvarint(mut f, prt_zigzag_i64(1i64)) // OPTIONAL
+    prt_field_hdr(mut f, 4i16, mut sl1, PRT_BINARY)
+    prt_tstr(mut f, "Puan")
+    f.push_byte(PRT_STOP)
+    prt_field_hdr(mut f, 3i16, mut flid, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(nrows))
+    prt_field_hdr(mut f, 4i16, mut flid, PRT_LIST)
+    prt_list_hdr(mut f, PRT_STRUCT, 1u64)
+    let rgl: i16 = 0i16
+    prt_field_hdr(mut f, 1i16, mut rgl, PRT_LIST)
+    prt_list_hdr(mut f, PRT_STRUCT, 1u64)
+    let ccl: i16 = 0i16
+    prt_field_hdr(mut f, 2i16, mut ccl, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(off))
+    prt_field_hdr(mut f, 3i16, mut ccl, PRT_STRUCT)
+    prt_chunk_meta(mut f, "Puan", 1i32, nrows, off, chunk_len)
+    f.push_byte(PRT_STOP)
+    prt_field_hdr(mut f, 2i16, mut rgl, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(chunk_len))
+    prt_field_hdr(mut f, 3i16, mut rgl, PRT_I64)
+    prt_push_uvarint(mut f, prt_zigzag_i64(nrows))
+    f.push_byte(PRT_STOP)
+    f.push_byte(PRT_STOP)
+    let footer_len: u32 = (f.len() - footer_start).to_u32()
+    f.push_u32_le(footer_len)
+    f.push_str("PAR1")
+    f
+}
+
+test "parquet row-level optional column rle definition levels" {
+    let bytes = build_optional_parquet()
+    let wb = core.Workbook.new()
+    let stats = import_parquet_bytes(mut wb, bytes.view_of())?
+    assert stats.sheets == 3u32
+    let ds = 2u64
+    assert wb.get_display(ds, core.CellCoord.new(0u32, 0u32)) == "Puan"
+    assert wb.get_display(ds, core.CellCoord.new(1u32, 0u32)) == "10"
+    assert wb.get_display(ds, core.CellCoord.new(2u32, 0u32)) == "20"
+    assert wb.get_display(ds, core.CellCoord.new(3u32, 0u32)) == ""
+    assert wb.get_display(ds, core.CellCoord.new(4u32, 0u32)) == "30"
+}
+
+test "parquet row-level uncompressed plain int64 double byte_array" {
+    let bytes = build_row_parquet()
+    assert is_parquet_magic(bytes.view_of())
+    let wb = core.Workbook.new()
+    let stats = import_parquet_bytes(mut wb, bytes.view_of())?
+    assert stats.sheets == 3u32
+    assert wb.sheets.len() == 3u64
+    assert wb.sheets[0u64].name == "Parquet Analiz"
+    assert wb.sheets[1u64].name == "Satır Grupları"
+    assert wb.sheets[2u64].name == "Parquet Veri"
+
+    // Sheet 1 (Parquet Analiz) preserved
+    assert wb.get_display(0u64, core.CellCoord.new(0u32, 0u32)) == "Sütun"
+    assert wb.get_display(0u64, core.CellCoord.new(1u32, 0u32)) == "Id"
+    assert wb.get_display(0u64, core.CellCoord.new(1u32, 1u32)) == "INT64"
+    assert wb.get_display(0u64, core.CellCoord.new(2u32, 0u32)) == "Tutar"
+    assert wb.get_display(0u64, core.CellCoord.new(2u32, 1u32)) == "DOUBLE"
+    assert wb.get_display(0u64, core.CellCoord.new(3u32, 0u32)) == "Sehir"
+    assert wb.get_display(0u64, core.CellCoord.new(3u32, 1u32)) == "BYTE_ARRAY"
+    assert wb.get_display(0u64, core.CellCoord.new(1u32, 3u32)) == "3"
+    assert wb.get_display(0u64, core.CellCoord.new(1u32, 7u32)) == "606"
+
+    // Sheet 2 (Satır Grupları) preserved
+    assert wb.get_display(1u64, core.CellCoord.new(2u32, 1u32)) == "3"
+    assert wb.get_display(1u64, core.CellCoord.new(3u32, 1u32)) == "3"
+    assert wb.get_display(1u64, core.CellCoord.new(5u32, 1u32)) == "bloodsheet-test"
+    assert wb.get_display(1u64, core.CellCoord.new(8u32, 1u32)) == "3"
+
+    // Sheet 3 (Parquet Veri) headers and exact row values
+    let ds = 2u64
+    assert wb.get_display(ds, core.CellCoord.new(0u32, 0u32)) == "Id"
+    assert wb.get_display(ds, core.CellCoord.new(0u32, 1u32)) == "Tutar"
+    assert wb.get_display(ds, core.CellCoord.new(0u32, 2u32)) == "Sehir"
+    assert wb.get_display(ds, core.CellCoord.new(1u32, 0u32)) == "101"
+    assert wb.get_display(ds, core.CellCoord.new(1u32, 1u32)) == "12.5"
+    assert wb.get_display(ds, core.CellCoord.new(1u32, 2u32)) == "İstanbul"
+    assert wb.get_display(ds, core.CellCoord.new(2u32, 0u32)) == "202"
+    assert wb.get_display(ds, core.CellCoord.new(2u32, 1u32)) == "-0.25"
+    assert wb.get_display(ds, core.CellCoord.new(2u32, 2u32)) == "Ankara"
+    assert wb.get_display(ds, core.CellCoord.new(3u32, 0u32)) == "303"
+    assert wb.get_display(ds, core.CellCoord.new(3u32, 1u32)) == "3.75"
+    assert wb.get_display(ds, core.CellCoord.new(3u32, 2u32)) == "Merhaba Dünya"
+    if wb.get_value(ds, core.CellCoord.new(1u32, 0u32)) is .Number { v: n } {
+        assert n == 101.0
+    } else {
+        assert false
+    }
+    if wb.get_value(ds, core.CellCoord.new(1u32, 1u32)) is .Number { v: d } {
+        assert std.f64.abs(d - 12.5) < 1e-12
+    } else {
+        assert false
+    }
+}

@@ -1,0 +1,198 @@
+namespace core
+
+priv fn sql2_sample_wb() -> Workbook {
+    let wb = Workbook.new()
+    wb.rename_sheet(0u64, "Satis")
+    let rows: Vec<(CellCoord, str)> = [
+        (CellCoord.new(0u32, 0u32), "Bolge"),
+        (CellCoord.new(0u32, 1u32), "Kategori"),
+        (CellCoord.new(0u32, 2u32), "Tutar"),
+        (CellCoord.new(0u32, 3u32), "Puan"),
+        (CellCoord.new(1u32, 0u32), "Ankara"),
+        (CellCoord.new(1u32, 1u32), "A"),
+        (CellCoord.new(1u32, 2u32), "600"),
+        (CellCoord.new(1u32, 3u32), "30"),
+        (CellCoord.new(2u32, 0u32), "İstanbul"),
+        (CellCoord.new(2u32, 1u32), "B"),
+        (CellCoord.new(2u32, 2u32), "450"),
+        (CellCoord.new(3u32, 0u32), "Ankara"),
+        (CellCoord.new(3u32, 1u32), "B"),
+        (CellCoord.new(3u32, 2u32), "250"),
+        (CellCoord.new(3u32, 3u32), "10"),
+        (CellCoord.new(4u32, 0u32), "İzmir"),
+        (CellCoord.new(4u32, 1u32), "A"),
+        (CellCoord.new(4u32, 2u32), "150"),
+        (CellCoord.new(4u32, 3u32), "20"),
+        (CellCoord.new(5u32, 0u32), "Ankara"),
+        (CellCoord.new(5u32, 1u32), "A"),
+        (CellCoord.new(5u32, 2u32), "650"),
+    ]
+    wb.set_cells_batch(0u64, rows.view_of())
+    wb
+}
+
+test "sql2 case when row expression with multiple branches and operators" {
+    let wb = sql2_sample_wb()
+    let r = wb.run_sql("SELECT Bolge, CASE WHEN Tutar >= 500 THEN 'Yuksek' WHEN Tutar >= 200 THEN 'Orta' ELSE 'Dusuk' END AS Sinif FROM Satis ORDER BY Tutar DESC")?
+    assert r.rows == 5u32
+    assert r.cols == 2u32
+    assert wb.get_display(r.sheet_idx, CellCoord.new(0u32, 1u32)) == "Sinif"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(1u32, 0u32)) == "Ankara"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(1u32, 1u32)) == "Yuksek"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(2u32, 1u32)) == "Yuksek"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(3u32, 1u32)) == "Orta"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(4u32, 1u32)) == "Orta"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(5u32, 1u32)) == "Dusuk"
+
+    // CASE conditions reuse full WHERE evaluator: AND/OR, LIKE, IN, IS NULL, <>
+    let r2 = wb.run_sql("SELECT Bolge, CASE WHEN Bolge IN ('Ankara', 'İzmir') AND Kategori = 'A' AND Bolge LIKE 'A%' THEN 'Hedef' WHEN Puan IS NULL THEN 'PuanYok' ELSE 'Diger' END AS Etiket FROM Satis ORDER BY Tutar DESC")?
+    assert r2.rows == 5u32
+    assert wb.get_display(r2.sheet_idx, CellCoord.new(1u32, 1u32)) == "Hedef"
+    assert wb.get_display(r2.sheet_idx, CellCoord.new(2u32, 1u32)) == "Hedef"
+    assert wb.get_display(r2.sheet_idx, CellCoord.new(3u32, 1u32)) == "PuanYok"
+    assert wb.get_display(r2.sheet_idx, CellCoord.new(4u32, 1u32)) == "Diger"
+    assert wb.get_display(r2.sheet_idx, CellCoord.new(5u32, 1u32)) == "Diger"
+}
+
+test "sql2 conditional aggregation sum and count over case when" {
+    let wb = sql2_sample_wb()
+    let r = wb.run_sql("SELECT Bolge, SUM(CASE WHEN Kategori = 'A' THEN Tutar ELSE 0 END) AS A_Tutar, COUNT(CASE WHEN Tutar >= 300 THEN 1 END) AS BuyukAdet FROM Satis GROUP BY Bolge ORDER BY Bolge ASC")?
+    assert r.rows == 3u32
+    assert wb.get_display(r.sheet_idx, CellCoord.new(0u32, 1u32)) == "A_Tutar"
+    // Ankara: A rows 600 + 650 = 1250, 2 rows >= 300
+    assert wb.get_display(r.sheet_idx, CellCoord.new(1u32, 0u32)) == "Ankara"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(1u32, 1u32)) == "1250"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(1u32, 2u32)) == "2"
+    // İstanbul: B 450 -> 0 A tutarı, 1 büyük
+    assert wb.get_display(r.sheet_idx, CellCoord.new(2u32, 0u32)) == "İstanbul"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(2u32, 1u32)) == "0"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(2u32, 2u32)) == "1"
+    // İzmir: A 150 -> 150, 0 büyük
+    assert wb.get_display(r.sheet_idx, CellCoord.new(3u32, 0u32)) == "İzmir"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(3u32, 1u32)) == "150"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(3u32, 2u32)) == "0"
+}
+
+test "sql2 multi column order by and nulls first last" {
+    let wb = sql2_sample_wb()
+    // Bolge ASC, Tutar DESC -> Ankara 650,600,250; İstanbul 450; İzmir 150
+    let r = wb.run_sql("SELECT Bolge, Tutar FROM Satis ORDER BY Bolge ASC, Tutar DESC")?
+    assert r.rows == 5u32
+    assert wb.get_display(r.sheet_idx, CellCoord.new(1u32, 0u32)) == "Ankara"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(1u32, 1u32)) == "650"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(2u32, 0u32)) == "Ankara"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(2u32, 1u32)) == "600"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(3u32, 0u32)) == "Ankara"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(3u32, 1u32)) == "250"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(4u32, 0u32)) == "İstanbul"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(5u32, 0u32)) == "İzmir"
+
+    // Default NULLS LAST: blanks go to the end in both ASC and DESC
+    let r_desc = wb.run_sql("SELECT Bolge, Puan FROM Satis ORDER BY Puan DESC")?
+    assert wb.get_display(r_desc.sheet_idx, CellCoord.new(1u32, 1u32)) == "30"
+    assert wb.get_display(r_desc.sheet_idx, CellCoord.new(2u32, 1u32)) == "20"
+    assert wb.get_display(r_desc.sheet_idx, CellCoord.new(3u32, 1u32)) == "10"
+    assert wb.get_display(r_desc.sheet_idx, CellCoord.new(4u32, 1u32)) == ""
+    assert wb.get_display(r_desc.sheet_idx, CellCoord.new(5u32, 1u32)) == ""
+
+    // NULLS FIRST explicitly
+    let r_nf = wb.run_sql("SELECT Bolge, Puan FROM Satis ORDER BY Puan ASC NULLS FIRST, Bolge ASC")?
+    assert wb.get_display(r_nf.sheet_idx, CellCoord.new(1u32, 1u32)) == ""
+    assert wb.get_display(r_nf.sheet_idx, CellCoord.new(2u32, 1u32)) == ""
+    assert wb.get_display(r_nf.sheet_idx, CellCoord.new(3u32, 1u32)) == "10"
+    assert wb.get_display(r_nf.sheet_idx, CellCoord.new(4u32, 1u32)) == "20"
+    assert wb.get_display(r_nf.sheet_idx, CellCoord.new(5u32, 1u32)) == "30"
+
+    // NULLS LAST explicit after DESC
+    let r_nl = wb.run_sql("SELECT Bolge, Puan FROM Satis ORDER BY Puan DESC NULLS LAST")?
+    assert wb.get_display(r_nl.sheet_idx, CellCoord.new(1u32, 1u32)) == "30"
+    assert wb.get_display(r_nl.sheet_idx, CellCoord.new(4u32, 1u32)) == ""
+    assert wb.get_display(r_nl.sheet_idx, CellCoord.new(5u32, 1u32)) == ""
+}
+
+test "sql2 one and two stage cte with join and no workbook pollution" {
+    let wb = sql2_sample_wb()
+    let before_sheets = wb.sheets.len()
+    let r = wb.run_sql("WITH Yuksek AS (SELECT Bolge, Kategori, Tutar FROM Satis WHERE Tutar >= 450) SELECT Bolge, SUM(Tutar) AS Toplam FROM Yuksek GROUP BY Bolge ORDER BY Toplam DESC")?
+    assert r.rows == 2u32
+    assert wb.get_display(r.sheet_idx, CellCoord.new(1u32, 0u32)) == "Ankara"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(1u32, 1u32)) == "1250"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(2u32, 0u32)) == "İstanbul"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(2u32, 1u32)) == "450"
+    // Only SQL Sonuç sheet was added; CTEs stayed in memory
+    assert wb.sheets.len() == before_sheets + 1u64
+
+    // Two-stage CTE + JOIN with a base sheet
+    let r2 = wb.run_sql("WITH A AS (SELECT Bolge, Kategori, Tutar FROM Satis WHERE Tutar >= 450), B AS (SELECT Bolge, Tutar FROM A WHERE Bolge <> 'İzmir') SELECT b.Bolge, s.Kategori FROM B b INNER JOIN Satis s ON b.Bolge = s.Bolge ORDER BY b.Bolge ASC, b.Tutar DESC")?
+    assert r2.rows == 7u32
+    assert wb.get_display(r2.sheet_idx, CellCoord.new(0u32, 0u32)) == "Bolge"
+    assert wb.get_display(r2.sheet_idx, CellCoord.new(0u32, 1u32)) == "Kategori"
+    assert wb.get_display(r2.sheet_idx, CellCoord.new(1u32, 0u32)) == "Ankara"
+    assert wb.get_display(r2.sheet_idx, CellCoord.new(7u32, 0u32)) == "İstanbul"
+}
+
+test "sql2 cte join with base sheet and clean output headers" {
+    let wb = Workbook.new()
+    wb.rename_sheet(0u64, "M")
+    let m_cells: Vec<(CellCoord, str)> = [
+        (CellCoord.new(0u32, 0u32), "Id"),
+        (CellCoord.new(0u32, 1u32), "Bolge"),
+        (CellCoord.new(1u32, 0u32), "1"),
+        (CellCoord.new(1u32, 1u32), "Ege"),
+        (CellCoord.new(2u32, 0u32), "2"),
+        (CellCoord.new(2u32, 1u32), "Ic"),
+    ]
+    wb.set_cells_batch(0u64, m_cells.view_of())
+    let u = wb.add_sheet("U")
+    let u_cells: Vec<(CellCoord, str)> = [
+        (CellCoord.new(0u32, 0u32), "Id"),
+        (CellCoord.new(0u32, 1u32), "Kategori"),
+        (CellCoord.new(1u32, 0u32), "1"),
+        (CellCoord.new(1u32, 1u32), "A"),
+        (CellCoord.new(2u32, 0u32), "2"),
+        (CellCoord.new(2u32, 1u32), "B"),
+    ]
+    wb.set_cells_batch(u, u_cells.view_of())
+
+    // Clean headers for unique table.column expressions
+    let r = wb.run_sql("SELECT m.Bolge, u.Kategori FROM M m INNER JOIN U u ON m.Id = u.Id ORDER BY m.Bolge ASC")?
+    assert r.cols == 2u32
+    assert wb.get_display(r.sheet_idx, CellCoord.new(0u32, 0u32)) == "Bolge"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(0u32, 1u32)) == "Kategori"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(1u32, 0u32)) == "Ege"
+    assert wb.get_display(r.sheet_idx, CellCoord.new(1u32, 1u32)) == "A"
+
+    // Colliding column names from two tables remain qualified
+    let rc = wb.run_sql("SELECT m.Id, u.Id FROM M m INNER JOIN U u ON m.Id = u.Id ORDER BY m.Id ASC")?
+    assert rc.cols == 2u32
+    assert wb.get_display(rc.sheet_idx, CellCoord.new(0u32, 0u32)) == "m.Id"
+    assert wb.get_display(rc.sheet_idx, CellCoord.new(0u32, 1u32)) == "u.Id"
+
+    // CTE idempotent lookup by name (latest definition wins)
+    let r2 = wb.run_sql("WITH Filtre AS (SELECT Id, Bolge FROM M WHERE Id = 1), Son AS (SELECT Id FROM Filtre) SELECT s.Id, u.Kategori FROM Son s INNER JOIN U u ON s.Id = u.Id")?
+    assert r2.rows == 1u32
+    assert wb.get_display(r2.sheet_idx, CellCoord.new(1u32, 0u32)) == "1"
+    assert wb.get_display(r2.sheet_idx, CellCoord.new(1u32, 1u32)) == "A"
+}
+
+test "sql2 window and subquery errors are clear Turkish messages" {
+    let wb = sql2_sample_wb()
+    let win = try wb.run_sql("SELECT Bolge, ROW_NUMBER() OVER (ORDER BY Tutar DESC) AS Sira FROM Satis")
+    assert win is .Err(.WindowNotSupported)
+    match win {
+        .Err(e) => assert e.message().contains("Pencere fonksiyonları (OVER) henüz desteklenmiyor"),
+        .Ok(_) => assert false,
+    }
+    let sub1 = try wb.run_sql("SELECT * FROM (SELECT * FROM Satis)")
+    assert sub1 is .Err(.SubqueryNotSupported)
+    match sub1 {
+        .Err(e) => assert e.message().contains("Alt sorgular"),
+        .Ok(_) => assert false,
+    }
+    let sub2 = try wb.run_sql("SELECT Bolge FROM Satis WHERE Bolge IN (SELECT Bolge FROM Satis)")
+    assert sub2 is .Err(.SubqueryNotSupported)
+    match sub2 {
+        .Err(e) => assert e.message().contains("Alt sorgular"),
+        .Ok(_) => assert false,
+    }
+}
