@@ -169,12 +169,7 @@ pub fn step_surface(
                 s.model.wb.set_row_height(s.model.wb.active_sheet, row, next_h)
                 s.surface.win.invalidate()
             }
-            .DragChart { start_x, start_y, orig_x, orig_y } => {
-                s.model.chart_x = orig_x + (px - start_x)
-                s.model.chart_y = orig_y + (py - start_y)
-                s.surface.win.invalidate()
-            }
-            .None => (),
+            .DragPanel { .. } | .None => (),
         }
     } else if kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR {
         match s.model.drag {
@@ -199,7 +194,7 @@ pub fn step_surface(
                 }
                 s.surface.win.invalidate()
             }
-            .ResizeCol { .. } | .ResizeRow { .. } | .PickFormulaRef { .. } | .DragChart { .. } => {
+            .ResizeCol { .. } | .ResizeRow { .. } | .PickFormulaRef { .. } | .DragPanel { .. } => {
                 s.model.drag = .None
                 s.surface.win.invalidate()
             }

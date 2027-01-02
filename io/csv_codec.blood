@@ -1,8 +1,5 @@
 namespace io
 
-pub const MAX_IMPORT_ROWS: u32 = 200_000u32
-pub const MAX_IMPORT_COLS: u32 = 1_024u32
-
 @derive(Copy, Eq, Show)
 pub struct CsvExportOptions {
     pub delimiter: u8 = ','
@@ -21,16 +18,6 @@ pub struct CsvImportStats {
     pub rows: u32
     pub cols: u32
     pub delimiter: u8
-}
-
-@derive(Copy, Eq, Show)
-pub enum IoCodecError {
-    InvalidCsv,
-    InvalidUtf8,
-    WrongPassword,
-    InvalidFormat,
-    CryptoError,
-    InvalidParameter,
 }
 
 /// Detects the most likely delimiter (`,`, `;`, or `\t`) from the first non-empty lines outside quotes.
@@ -101,6 +88,27 @@ pub fn import_csv_bytes(mut wb: core.Workbook, sheet_idx: u64, data: [u8]) -> Cs
     let rec = csv.OwnedRecord.new()
 
     wb.sheets[sheet_idx].cells.clear()
+    wb.sheets[sheet_idx].cell_styles.clear()
+    wb.sheets[sheet_idx].col_widths.clear()
+    wb.sheets[sheet_idx].row_heights.clear()
+    wb.sheets[sheet_idx].merges.clear()
+    wb.sheets[sheet_idx].cond_rules.clear()
+    wb.sheets[sheet_idx].filters.clear()
+    wb.sheets[sheet_idx].hidden_rows.clear()
+    wb.sheets[sheet_idx].manual_hidden_rows.clear()
+    wb.sheets[sheet_idx].hidden_cols.clear()
+    wb.sheets[sheet_idx].row_groups.clear()
+    wb.sheets[sheet_idx].validations.clear()
+    wb.sheets[sheet_idx].spill_cells.clear()
+    wb.sheets[sheet_idx].spill_owners.clear()
+    wb.sheets[sheet_idx].spill_bounds.clear()
+    wb.sheets[sheet_idx].spill_anchors.clear()
+    wb.sheets[sheet_idx].dynamic_ref_cells.clear()
+    wb.sheets[sheet_idx].large_range_cells.clear()
+    wb.sheets[sheet_idx].notes.clear()
+    wb.sheets[sheet_idx].protected = false
+    wb.sheets[sheet_idx].freeze_rows = 0u32
+    wb.sheets[sheet_idx].freeze_cols = 0u32
     wb.sheets[sheet_idx].max_row = 0u32
     wb.sheets[sheet_idx].max_col = 0u32
     wb.undo_stack.clear()

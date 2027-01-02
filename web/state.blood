@@ -38,8 +38,6 @@ pub const CTX_MENU_W: f32 = 238.0
 pub const CTX_MENU_H: f32 = 682.0
 pub const SHEET_MENU_W: f32 = 196.0
 pub const SHEET_MENU_H: f32 = 124.0
-pub const EXPORT_MENU_W: f32 = 248.0
-pub const NAME_BAR_H: f32 = 36.0
 pub const CHART_CARD_W: f32 = 456.0
 pub const CHART_CARD_H: f32 = 486.0
 
@@ -81,12 +79,11 @@ pub enum DragMode {
     ResizeCol { col: u32, start_x: f32, start_w: f32 },
     ResizeRow { row: u32, start_y: f32, start_h: f32 },
     PickFormulaRef { anchor: core.CellCoord, insert_at: u64, insert_end: u64 },
-    DragChart { start_x: f32, start_y: f32, orig_x: f32, orig_y: f32 },
+    DragPanel { orig_x: f32, orig_y: f32 },
 }
 
 pub enum Msg {
     SelectCell { row: u32, col: u32 },
-    ExtendCell { row: u32, col: u32 },
     GridPointerDown { x: f32, y: f32, shift: bool },
     GridPointerMove { x: f32, y: f32 },
     GridPointerUp,
@@ -134,7 +131,6 @@ pub enum Msg {
     FilterChange { change: ui.FieldChange },
     ApplyFilterExpr,
     ApplyQuickFilter { val: str },
-    ClearColFilter,
     ClearAllFilters,
     OpenValidationBar,
     CloseValidationBar,
@@ -170,12 +166,9 @@ pub enum Msg {
     InsertCol,
     DeleteCol,
     AutoFitCol,
-    AutoFitRow,
     HideRow,
     UnhideRows,
     HideCol,
-    UnhideCols,
-    ToggleFreeze,
     ToggleBold,
     ToggleItalic,
     ToggleUnderline,
@@ -184,14 +177,11 @@ pub enum Msg {
     SetAlign { align: core.TextAlignMode },
     SetNumFmt { fmt: core.NumFormat },
     AdjustDecimals { delta: i32 },
-    CycleFillColor,
-    CycleTextColor,
     OpenColorPicker { target: ColorPickerTarget },
     CloseColorPicker,
     ApplyColor { rgb: u32 },
     HexColorChange { change: ui.FieldChange },
     ApplyHexColor,
-    ToggleBorder,
     ToggleBorderMenu,
     ApplyBorderPreset { mask: u8, outer_only: bool },
     SetRibbonTab { tab: RibbonTab },
@@ -208,7 +198,6 @@ pub enum Msg {
     ToggleShowFormulas,
     SetZoomPct { pct: u32 },
     ToggleMerge,
-    CycleCondFormat,
     ClearStyles,
     OpenFind,
     CloseFind,
@@ -462,11 +451,7 @@ pub struct AppModel {
     pub renaming_sheet: Option<u64> = .None
     pub rename_field: ui.TextField = ui.TextField {}
     pub pending_focus_formula: bool = false
-    pub pending_focus_find: bool = false
     pub has_cached_tsv: bool = false
-    pub fill_preset_idx: u64 = 0u64
-    pub fg_preset_idx: u64 = 0u64
-    pub cond_preset_idx: u64 = 0u64
     pub formula_field: ui.TextField = ui.TextField {}
     pub formula_dirty: bool = false
     pub field_drag_active: bool = false

@@ -1,0 +1,689 @@
+namespace core
+
+/// Resolves a `.Range`, `.Cell`, or `.Named` AST node into `(sheet_idx, normalized CellRange)`.
+pub fn resolve_range_arg(wb: Workbook, sheet_idx: u64, ast: FormulaAst, arg_id: u32) -> Option<(u64, CellRange)> {
+    let idx = arg_id.to_u64()
+    if idx >= ast.nodes.len() {
+        return .None
+    }
+    match ast.nodes[idx] {
+        .Range { target } => {
+            let .Some(sh) = resolve_sheet_idx(wb, sheet_idx, target.sheet) else { return .None }
+            .Some((sh, target.range.normalized()))
+        }
+        .Cell { target } => {
+            let .Some(sh) = resolve_sheet_idx(wb, sheet_idx, target.sheet) else { return .None }
+            .Some((sh, CellRange { start: target.coord, end: target.coord }))
+        }
+        .Named { name } => {
+            if wb.resolve_name(name) is .Some(nt) {
+                .Some((nt.sheet_idx, nt.range.normalized()))
+            } else {
+                .None
+            }
+        }
+        .Call { .. } => resolve_dynamic_ref_call(wb, sheet_idx, CellCoord.new(0u32, 0u32), ast, arg_id, 2u32),
+        _ => .None,
+    }
+}
+
+fn eval_range_coords(wb: Workbook, sh_idx: u64, range: CellRange) -> Vec<CellValue> fails { CellError } {
+    let raw_norm = range.normalized()
+    let norm = if raw_norm.cell_count() > MAX_RANGE_CELLS {
+        let .Some(clamped) = wb.clamp_to_used(sh_idx, raw_norm) else {
+            let empty_v: Vec<CellValue> = []
+            return empty_v
+        }
+        clamped
+    } else {
+        raw_norm
+    }
+    if norm.cell_count() > MAX_RANGE_CELLS {
+        fail .Ref
+    }
+    let out: Vec<CellValue> = []
+    let r = norm.start.row
+    while r <= norm.end.row {
+        let c = norm.start.col
+        while c <= norm.end.col {
+            out.push(wb.get_value(sh_idx, CellCoord { row: r, col: c }))
+            c += 1u32
+        }
+        r += 1u32
+    }
+    out
+}
+
+/// Iterative linear-time Excel wildcard matcher (`*` = any chars, `?` = single char, `~*`/`~?` escape).
+/// Operates on Unicode codepoint vectors (case-folded).
+priv fn wildcard_match_chars(pat: [u32], txt: [u32]) -> bool {
+    let pi: u64 = 0u64
+    let ti: u64 = 0u64
+    let star_pi: Option<u64> = .None
+    let star_ti: u64 = 0u64
+    let pn = pat.len()
+    let tn = txt.len()
+
+    while ti < tn {
+        if pi < pn && pat[pi] == 126u32 && pi + 1u64 < pn {
+            // '~' escape for literal next char
+            if txt[ti] == pat[pi + 1u64] {
+                pi += 2u64
+                ti += 1u64
+                continue
+            }
+        } else if pi < pn && pat[pi] == 42u32 {
+            // '*'
+            star_pi = .Some(pi)
+            star_ti = ti
+            pi += 1u64
+            continue
+        } else if pi < pn && (pat[pi] == 63u32 || pat[pi] == txt[ti]) {
+            // '?' or exact char match
+            pi += 1u64
+            ti += 1u64
+            continue
+        }
+        if star_pi is .Some(sp) {
+            pi = sp + 1u64
+            star_ti += 1u64
+            ti = star_ti
+        } else {
+            return false
+        }
+    }
+    while pi < pn && pat[pi] == 42u32 {
+        pi += 1u64
+    }
+    pi == pn
+}
+
+fn str_to_chars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for ch: u32 in s.chars() {
+        out.push(ch)
+    }
+    out
+}
+
+fn has_wildcard(s: str) -> bool {
+    s.contains("*") || s.contains("?") || s.contains("~")
+}
+
+/// Evaluates an Excel criteria value against a candidate cell value (`SUMIF`, `COUNTIFS`, etc.).
+pub fn matches_criteria(val: CellValue, crit: CellValue) -> bool {
+    match crit {
+        .Error { e: ce } => match val {
+            .Error { e: ve } => ve == ce,
+            _ => false,
+        },
+        .Number { v: cn } => match val {
+            .Number { v: vn } => std.f64.abs(vn - cn) < 1e-12,
+            _ => false,
+        },
+        .Bool { b: cb } => match val {
+            .Bool { b: vb } => vb == cb,
+            _ => false,
+        },
+        .Empty => val is .Empty,
+        .Text { s } => {
+            if s.starts_with(">=") {
+                let rhs = parse_literal(s[2u64..s.len()].clone())
+                return compare_criteria_ord(val, rhs, 2i32)
+            }
+            if s.starts_with("<=") {
+                let rhs = parse_literal(s[2u64..s.len()].clone())
+                return compare_criteria_ord(val, rhs, -2i32)
+            }
+            if s.starts_with("<>") {
+                let rest = s[2u64..s.len()].clone()
+                if rest.is_empty() {
+                    return !(val is .Empty)
+                }
+                return !matches_criteria_eq(val, rest)
+            }
+            if s.starts_with(">") {
+                let rhs = parse_literal(s[1u64..s.len()].clone())
+                return compare_criteria_ord(val, rhs, 1i32)
+            }
+            if s.starts_with("<") {
+                let rhs = parse_literal(s[1u64..s.len()].clone())
+                return compare_criteria_ord(val, rhs, -1i32)
+            }
+            if s.starts_with("=") {
+                let rest = s[1u64..s.len()].clone()
+                if rest.is_empty() {
+                    return val is .Empty
+                }
+                return matches_criteria_eq(val, rest)
+            }
+            matches_criteria_eq(val, s)
+        }
+    }
+}
+
+priv fn compare_criteria_ord(val: CellValue, rhs: CellValue, mode: i32) -> bool {
+    // mode: 1 (>), 2 (>=), -1 (<), -2 (<=)
+    match (val, rhs) {
+        (.Number { v: a }, .Number { v: b }) => match mode {
+            1i32 => a > b,
+            2i32 => a >= b - 1e-12,
+            -1i32 => a < b,
+            _ => a <= b + 1e-12,
+        },
+        (.Text { s: a }, .Text { s: b }) => {
+            let la = fold_lower_tr(a)
+            let lb = fold_lower_tr(b)
+            match mode {
+                1i32 => la > lb,
+                2i32 => la >= lb,
+                -1i32 => la < lb,
+                _ => la <= lb,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn matches_criteria_eq(val: CellValue, raw_pat: str) -> bool {
+    if parse_f64_strict(raw_pat) is .Some(cn) {
+        if val is .Number { v: vn } {
+            return std.f64.abs(vn - cn) < 1e-12
+        }
+    }
+    if val is .Text { s } {
+        let ls = fold_lower_tr(s)
+        let lp = fold_lower_tr(raw_pat)
+        if has_wildcard(lp) {
+            let pc = str_to_chars(lp)
+            let tc = str_to_chars(ls)
+            return wildcard_match_chars(pc.view_of(), tc.view_of())
+        }
+        return ls == lp
+    }
+    if val is .Empty {
+        return raw_pat.is_empty()
+    }
+    let lit = parse_literal(raw_pat)
+    values_equal(val, lit)
+}
+
+@derive(Copy)
+priv struct CondRangeRef {
+    sheet: u64
+    range: CellRange
+}
+
+priv fn eval_cond_agg_sparse(
+    wb: Workbook,
+    mode: str,
+    target: CondRangeRef,
+    crit_refs: Vec<CondRangeRef>,
+    crits: Vec<CellValue>,
+) -> CellValue {
+    let tnorm = target.range.normalized()
+    let total = tnorm.cell_count()
+    let ct_i: u64 = 0u64
+    while ct_i < crit_refs.len() {
+        if crit_refs[ct_i].range.normalized().cell_count() != total {
+            return .Error { e: .Value }
+        }
+        ct_i += 1u64
+    }
+
+    let offsets = std.SecureMap.with_key<u64, bool>(make_sip_key(0xc0d1_4477u64))
+    let all_refs: Vec<CondRangeRef> = []
+    all_refs.push(target)
+    let ar_i: u64 = 0u64
+    while ar_i < crit_refs.len() {
+        all_refs.push(crit_refs[ar_i])
+        ar_i += 1u64
+    }
+    for aref in all_refs {
+        if aref.sheet >= wb.sheets.len() {
+            continue
+        }
+        let rnorm = aref.range.normalized()
+        let ckeys = wb.sheets[aref.sheet].cells.keys_view()
+        for pk in ckeys {
+            let co = CellCoord.unpack(pk)
+            if rnorm.contains(co) {
+                let dr = (co.row - rnorm.start.row).to_u64()
+                let dc = (co.col - rnorm.start.col).to_u64()
+                offsets.insert((dr << 32u64) | dc, true)
+            }
+        }
+        let skeys = wb.sheets[aref.sheet].spill_cells.keys_view()
+        for pk in skeys {
+            if wb.sheets[aref.sheet].cells.contains(pk) {
+                continue
+            }
+            let co = CellCoord.unpack(pk)
+            if rnorm.contains(co) {
+                let dr = (co.row - rnorm.start.row).to_u64()
+                let dc = (co.col - rnorm.start.col).to_u64()
+                offsets.insert((dr << 32u64) | dc, true)
+            }
+        }
+    }
+
+    let sum: f64 = 0.0
+    let count: u64 = 0u64
+    let num_count: u64 = 0u64
+    let min_v: f64 = 0.0
+    let max_v: f64 = 0.0
+
+    let t_max_dr = (tnorm.end.row - tnorm.start.row).to_u64()
+    let t_max_dc = (tnorm.end.col - tnorm.start.col).to_u64()
+    let okeys = offsets.keys()
+    for ok in okeys {
+        let dr = (ok >> 32u64).to_u32()
+        let dc = (ok & 0xffff_ffffu64).to_u32()
+        let okc = true
+        let ci: u64 = 0u64
+        while ci < crit_refs.len() {
+            let cref = crit_refs[ci]
+            let crnorm = cref.range.normalized()
+            let max_dr = (crnorm.end.row - crnorm.start.row).to_u64()
+            let max_dc = (crnorm.end.col - crnorm.start.col).to_u64()
+            let cit: CellValue = if dr.to_u64() <= max_dr && dc.to_u64() <= max_dc {
+                wb.get_value(cref.sheet, CellCoord.new(crnorm.start.row + dr, crnorm.start.col + dc))
+            } else {
+                .Empty
+            }
+            if !matches_criteria(cit, crits[ci]) {
+                okc = false
+                break
+            }
+            ci += 1u64
+        }
+        if okc {
+            count += 1u64
+            let tv: CellValue = if dr.to_u64() <= t_max_dr && dc.to_u64() <= t_max_dc {
+                wb.get_value(target.sheet, CellCoord.new(tnorm.start.row + dr, tnorm.start.col + dc))
+            } else {
+                .Empty
+            }
+            match tv {
+                .Number { v: x } => {
+                    sum += x
+                    if num_count == 0u64 {
+                        min_v = x
+                        max_v = x
+                    } else {
+                        if x < min_v { min_v = x }
+                        if x > max_v { max_v = x }
+                    }
+                    num_count += 1u64
+                }
+                _ => (),
+            }
+        }
+    }
+
+    if mode == "COUNT" {
+        let populated = offsets.len()
+        if populated < total {
+            let all_empty_match = true
+            let ei: u64 = 0u64
+            while ei < crits.len() {
+                if !matches_criteria(.Empty, crits[ei]) {
+                    all_empty_match = false
+                }
+                ei += 1u64
+            }
+            if all_empty_match {
+                count += total - populated
+            }
+        }
+        return .Number { v: count.to_f64() }
+    }
+    if mode == "SUM" { return .Number { v: sum } }
+    if mode == "AVG" {
+        if num_count == 0u64 { return .Error { e: .DivZero } }
+        return .Number { v: sum / num_count.to_f64() }
+    }
+    if mode == "MAX" {
+        return .Number { v: if num_count == 0u64 { 0.0 } else { max_v } }
+    }
+    .Number { v: if num_count == 0u64 { 0.0 } else { min_v } }
+}
+
+priv fn eval_cond_agg(
+    mode: str,
+    target_vals: [CellValue],
+    crit_ranges: Vec<Vec<CellValue>>,
+    crits: Vec<CellValue>,
+) -> CellValue {
+    let n = target_vals.len()
+    for cr in crit_ranges {
+        if cr.len() != n {
+            return .Error { e: .Value }
+        }
+    }
+    let sum: f64 = 0.0
+    let count: u64 = 0u64
+    let num_count: u64 = 0u64
+    let min_v: f64 = 0.0
+    let max_v: f64 = 0.0
+
+    let i: u64 = 0u64
+    while i < n {
+        let ok = true
+        let ci: u64 = 0u64
+        while ci < crit_ranges.len() {
+            if !matches_criteria(crit_ranges[ci][i], crits[ci]) {
+                ok = false
+                break
+            }
+            ci += 1u64
+        }
+        if ok {
+            count += 1u64
+            match target_vals[i] {
+                .Number { v: x } => {
+                    sum += x
+                    if num_count == 0u64 {
+                        min_v = x
+                        max_v = x
+                    } else {
+                        if x < min_v { min_v = x }
+                        if x > max_v { max_v = x }
+                    }
+                    num_count += 1u64
+                }
+                _ => (),
+            }
+        }
+        i += 1u64
+    }
+
+    if mode == "COUNT" { return .Number { v: count.to_f64() } }
+    if mode == "SUM" { return .Number { v: sum } }
+    if mode == "AVG" {
+        if num_count == 0u64 { return .Error { e: .DivZero } }
+        return .Number { v: sum / num_count.to_f64() }
+    }
+    if mode == "MAX" {
+        return .Number { v: if num_count == 0u64 { 0.0 } else { max_v } }
+    }
+    .Number { v: if num_count == 0u64 { 0.0 } else { min_v } }
+}
+
+/// Evaluates `SUBTOTAL`, conditional aggregates (`SUMIF/S`, `COUNTIF/S`, `AVERAGEIF/S`, `MAXIFS/MINIFS`), and `COUNTBLANK`.
+fn eval_agg_ext(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    fn_name: str,
+    args: [u32],
+    depth: u32,
+) -> Option<CellValue> {
+    // 0. SUBTOTAL (skips hidden AutoFilter rows!)
+    if fn_name == "SUBTOTAL" {
+        if args.len() < 2u64 { return .Some(.Error { e: .Value }) }
+        let fv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let raw_code = try { std.f64.trunc(fv.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+        let code = if raw_code > 100i64 { raw_code - 100i64 } else { raw_code }
+        if code < 1i64 || code > 11i64 { return .Some(.Error { e: .Value }) }
+        let sum: f64 = 0.0
+        let count: u64 = 0u64
+        let non_empty: u64 = 0u64
+        let min_v: f64 = 0.0
+        let max_v: f64 = 0.0
+        let ai: u64 = 1u64
+        while ai < args.len() {
+            if resolve_range_arg(wb, sheet_idx, ast, args[ai]) is .Some((r_sh, rng)) {
+                let raw_norm = rng.normalized()
+                if r_sh == sheet_idx && raw_norm.contains(eval_coord) {
+                    return .Some(.Error { e: .Cycle })
+                }
+                let norm_opt: Option<CellRange> = if raw_norm.cell_count() > MAX_RANGE_CELLS {
+                    wb.clamp_to_used(r_sh, raw_norm)
+                } else {
+                    .Some(raw_norm)
+                }
+                if norm_opt is .Some(norm) {
+                    if norm.cell_count() > MAX_RANGE_CELLS { return .Some(.Error { e: .Ref }) }
+                    let r = norm.start.row
+                    while r <= norm.end.row {
+                        if !wb.is_row_hidden(r_sh, r) {
+                            let c = norm.start.col
+                            while c <= norm.end.col {
+                                let v = wb.get_value(r_sh, CellCoord.new(r, c))
+                                match v {
+                                    .Error { e } => return .Some(.Error { e }),
+                                    .Empty => (),
+                                    .Number { v: x } => {
+                                        non_empty += 1u64
+                                        sum += x
+                                        if count == 0u64 {
+                                            min_v = x
+                                            max_v = x
+                                        } else {
+                                            if x < min_v { min_v = x }
+                                            if x > max_v { max_v = x }
+                                        }
+                                        count += 1u64
+                                    }
+                                    _ => { non_empty += 1u64 }
+                                }
+                                c += 1u32
+                            }
+                        }
+                        r += 1u32
+                    }
+                }
+            } else {
+                let v = eval_node(wb, sheet_idx, eval_coord, ast, args[ai], depth + 1u32)
+                match v {
+                    .Error { e } => return .Some(.Error { e }),
+                    .Empty => (),
+                    .Number { v: x } => {
+                        non_empty += 1u64
+                        sum += x
+                        if count == 0u64 { min_v = x; max_v = x } else {
+                            if x < min_v { min_v = x }
+                            if x > max_v { max_v = x }
+                        }
+                        count += 1u64
+                    }
+                    _ => { non_empty += 1u64 }
+                }
+            }
+            ai += 1u64
+        }
+        return .Some(match code {
+            1i64 => if count == 0u64 { .Error { e: .DivZero } } else { .Number { v: sum / count.to_f64() } },
+            2i64 => .Number { v: count.to_f64() },
+            3i64 => .Number { v: non_empty.to_f64() },
+            4i64 => .Number { v: if count == 0u64 { 0.0 } else { max_v } },
+            5i64 => .Number { v: if count == 0u64 { 0.0 } else { min_v } },
+            9i64 => .Number { v: sum },
+            _ => .Error { e: .Value },
+        })
+    }
+
+    // 1. Conditional Aggregates
+    if fn_name == "SUMIF" || fn_name == "AVERAGEIF" {
+        if args.len() < 2u64 || args.len() > 3u64 { return .Some(.Error { e: .Value }) }
+        let .Some((cr_sh, cr_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Some(.Error { e: .Value }) }
+        let crit_v = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let t_sh: u64 = cr_sh
+        let t_rng: CellRange = cr_rng.normalized()
+        if args.len() == 3u64 {
+            let .Some((sr_sh, sr_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[2u64]) else { return .Some(.Error { e: .Value }) }
+            t_sh = sr_sh
+            t_rng = sr_rng.normalized()
+        }
+        let mode = if fn_name == "SUMIF" { "SUM" } else { "AVG" }
+        if cr_rng.normalized().cell_count() > MAX_RANGE_CELLS || t_rng.cell_count() > MAX_RANGE_CELLS {
+            let crit_refs: Vec<CondRangeRef> = [CondRangeRef { sheet: cr_sh, range: cr_rng.normalized() }]
+            let crits: Vec<CellValue> = [crit_v.clone_val()]
+            return .Some(eval_cond_agg_sparse(wb, mode, CondRangeRef { sheet: t_sh, range: t_rng }, crit_refs, crits))
+        }
+        let cr_vals = try { eval_range_coords(wb, cr_sh, cr_rng)? } catch { e => return .Some(.Error { e }) }
+        let sum_vals = if args.len() == 3u64 {
+            try { eval_range_coords(wb, t_sh, t_rng)? } catch { e => return .Some(.Error { e }) }
+        } else {
+            let cp: Vec<CellValue> = []
+            for v in cr_vals { cp.push(v.clone_val()) }
+            move cp
+        }
+        let crit_ranges: Vec<Vec<CellValue>> = [move cr_vals]
+        let crits: Vec<CellValue> = [move crit_v]
+        return .Some(eval_cond_agg(mode, sum_vals.view_of(), crit_ranges, crits))
+    }
+
+    if fn_name == "COUNTIF" {
+        if args.len() != 2u64 { return .Some(.Error { e: .Value }) }
+        let .Some((cr_sh, cr_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Some(.Error { e: .Value }) }
+        let crit_v = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if cr_rng.normalized().cell_count() > MAX_RANGE_CELLS {
+            let crit_refs: Vec<CondRangeRef> = [CondRangeRef { sheet: cr_sh, range: cr_rng.normalized() }]
+            let crits: Vec<CellValue> = [move crit_v]
+            return .Some(eval_cond_agg_sparse(wb, "COUNT", CondRangeRef { sheet: cr_sh, range: cr_rng.normalized() }, crit_refs, crits))
+        }
+        let cr_vals = try { eval_range_coords(wb, cr_sh, cr_rng)? } catch { e => return .Some(.Error { e }) }
+        let dummy: Vec<CellValue> = []
+        for _v in cr_vals { dummy.push(.Empty) }
+        let crit_ranges: Vec<Vec<CellValue>> = [move cr_vals]
+        let crits: Vec<CellValue> = [move crit_v]
+        return .Some(eval_cond_agg("COUNT", dummy.view_of(), crit_ranges, crits))
+    }
+
+    if fn_name == "COUNTIFS" {
+        if args.len() < 2u64 || (args.len() % 2u64) != 0u64 { return .Some(.Error { e: .Value }) }
+        let crit_refs: Vec<CondRangeRef> = []
+        let crits: Vec<CellValue> = []
+        let any_large = false
+        let i: u64 = 0u64
+        while i < args.len() {
+            let .Some((cr_sh, cr_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[i]) else { return .Some(.Error { e: .Value }) }
+            let norm = cr_rng.normalized()
+            if norm.cell_count() > MAX_RANGE_CELLS {
+                any_large = true
+            }
+            let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[i + 1u64], depth + 1u32)
+            crit_refs.push(CondRangeRef { sheet: cr_sh, range: norm })
+            crits.push(move cv)
+            i += 2u64
+        }
+        if any_large {
+            return .Some(eval_cond_agg_sparse(wb, "COUNT", crit_refs[0u64], crit_refs, crits))
+        }
+        let crit_ranges: Vec<Vec<CellValue>> = []
+        let ri: u64 = 0u64
+        while ri < crit_refs.len() {
+            let cr = crit_refs[ri]
+            let cr_vals = try { eval_range_coords(wb, cr.sheet, cr.range)? } catch { e => return .Some(.Error { e }) }
+            crit_ranges.push(move cr_vals)
+            ri += 1u64
+        }
+        let dummy: Vec<CellValue> = []
+        let k: u64 = 0u64
+        while k < crit_ranges[0u64].len() {
+            dummy.push(.Empty)
+            k += 1u64
+        }
+        return .Some(eval_cond_agg("COUNT", dummy.view_of(), crit_ranges, crits))
+    }
+
+    if fn_name == "SUMIFS" || fn_name == "AVERAGEIFS" || fn_name == "MAXIFS" || fn_name == "MINIFS" {
+        if args.len() < 3u64 || ((args.len() - 1u64) % 2u64) != 0u64 { return .Some(.Error { e: .Value }) }
+        let .Some((t_sh, t_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Some(.Error { e: .Value }) }
+        let tnorm = t_rng.normalized()
+        let any_large = tnorm.cell_count() > MAX_RANGE_CELLS
+        let crit_refs: Vec<CondRangeRef> = []
+        let crits: Vec<CellValue> = []
+        let i: u64 = 1u64
+        while i < args.len() {
+            let .Some((cr_sh, cr_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[i]) else { return .Some(.Error { e: .Value }) }
+            let norm = cr_rng.normalized()
+            if norm.cell_count() > MAX_RANGE_CELLS {
+                any_large = true
+            }
+            let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[i + 1u64], depth + 1u32)
+            crit_refs.push(CondRangeRef { sheet: cr_sh, range: norm })
+            crits.push(move cv)
+            i += 2u64
+        }
+        let mode = if fn_name == "SUMIFS" { "SUM" } else if fn_name == "AVERAGEIFS" { "AVG" } else if fn_name == "MAXIFS" { "MAX" } else { "MIN" }
+        if any_large {
+            return .Some(eval_cond_agg_sparse(wb, mode, CondRangeRef { sheet: t_sh, range: tnorm }, crit_refs, crits))
+        }
+        let target_vals = try { eval_range_coords(wb, t_sh, tnorm)? } catch { e => return .Some(.Error { e }) }
+        let crit_ranges: Vec<Vec<CellValue>> = []
+        let ri: u64 = 0u64
+        while ri < crit_refs.len() {
+            let cr = crit_refs[ri]
+            let cr_vals = try { eval_range_coords(wb, cr.sheet, cr.range)? } catch { e => return .Some(.Error { e }) }
+            crit_ranges.push(move cr_vals)
+            ri += 1u64
+        }
+        return .Some(eval_cond_agg(mode, target_vals.view_of(), crit_ranges, crits))
+    }
+
+    // 1b. COUNTBLANK (analytical on large/full-axis ranges)
+    if fn_name == "COUNTBLANK" {
+        if args.len() != 1u64 { return .Some(.Error { e: .Value }) }
+        let .Some((r_sh, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Some(.Error { e: .Value }) }
+        if r_sh >= wb.sheets.len() { return .Some(.Error { e: .Ref }) }
+        let norm = rng.normalized()
+        if r_sh == sheet_idx && norm.contains(eval_coord) {
+            return .Some(.Error { e: .Cycle })
+        }
+        let total = norm.cell_count()
+        let non_blank: u64 = 0u64
+        if total > 4096u64 {
+            let ckeys = wb.sheets[r_sh].cells.keys_view()
+            for pk in ckeys {
+                let co = CellCoord.unpack(pk)
+                if norm.contains(co) {
+                    let v = wb.get_value(r_sh, co)
+                    let is_blk = match v {
+                        .Empty => true,
+                        .Text { s } => s.is_empty(),
+                        _ => false,
+                    }
+                    if !is_blk { non_blank += 1u64 }
+                }
+            }
+            let skeys = wb.sheets[r_sh].spill_cells.keys_view()
+            for pk in skeys {
+                if wb.sheets[r_sh].cells.contains(pk) { continue }
+                let co = CellCoord.unpack(pk)
+                if norm.contains(co) {
+                    let v = wb.get_value(r_sh, co)
+                    let is_blk = match v {
+                        .Empty => true,
+                        .Text { s } => s.is_empty(),
+                        _ => false,
+                    }
+                    if !is_blk { non_blank += 1u64 }
+                }
+            }
+        } else {
+            let r = norm.start.row
+            while r <= norm.end.row {
+                let c = norm.start.col
+                while c <= norm.end.col {
+                    let v = wb.get_value(r_sh, CellCoord.new(r, c))
+                    let is_blk = match v {
+                        .Empty => true,
+                        .Text { s } => s.is_empty(),
+                        _ => false,
+                    }
+                    if !is_blk { non_blank += 1u64 }
+                    c += 1u32
+                }
+                r += 1u32
+            }
+        }
+        let blanks = if total >= non_blank { total - non_blank } else { 0u64 }
+        return .Some(.Number { v: blanks.to_f64() })
+    }
+
+    .None
+}

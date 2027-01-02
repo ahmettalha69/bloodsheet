@@ -1,0 +1,878 @@
+namespace web
+
+priv fn is_find_match(s: AppModel, coord: core.CellCoord) -> bool {
+    if !s.find_open || s.find_matches.len() == 0u64 {
+        return false
+    }
+    let sh = s.wb.active_sheet
+    for m in s.find_matches {
+        if m.0 == sh && m.1 == coord {
+            return true
+        }
+    }
+    false
+}
+
+priv fn collect_formula_ref_highlights(s: AppModel) -> Vec<(core.CellRange, u32)> {
+    let out: Vec<(core.CellRange, u32)> = []
+    let raw = s.formula_field.value.trim()
+    if !raw.starts_with("=") {
+        return out
+    }
+    let colors: [u32; 4] = [0x3b82f6u32, 0x10b981u32, 0xf59e0bu32, 0xa855f7u32]
+    let deps = core.extract_formula_refs_lenient(raw)
+    let sh = s.wb.active_sheet
+    let ci: u64 = 0u64
+    for d in deps {
+        let maybe_rng: Option<core.CellRange> = match d {
+            .Cell { target } => {
+                if core.resolve_sheet_idx(s.wb, sh, target.sheet) == .Some(sh) {
+                    .Some(core.CellRange { start: target.coord, end: target.coord })
+                } else {
+                    .None
+                }
+            }
+            .Range { target } => {
+                if core.resolve_sheet_idx(s.wb, sh, target.sheet) == .Some(sh) {
+                    .Some(target.range.normalized())
+                } else {
+                    .None
+                }
+            }
+            .Named { name } => {
+                if s.wb.resolve_name(name) is .Some(nt) {
+                    if nt.sheet_idx == sh { .Some(nt.range.normalized()) } else { .None }
+                } else {
+                    .None
+                }
+            }
+        }
+        if maybe_rng is .Some(r) {
+            out.push((r, colors[ci % 4u64]))
+            ci += 1u64
+        }
+    }
+    out
+}
+
+priv fn ref_highlight_color(highlights: [(core.CellRange, u32)], coord: core.CellCoord) -> Option<u32> {
+    for h in highlights {
+        if h.0.contains(coord) {
+            return .Some(h.1)
+        }
+    }
+    .None
+}
+
+fn draw_grid_and_footer(
+    s: AppModel,
+    pal: Palette,
+    sel_range: core.CellRange,
+    vw: f32,
+    vh: f32,
+    vis_rows: u32,
+    mut v: ui.View<Msg>,
+) {
+    let sh_idx = s.wb.active_sheet
+    let freeze_r = if sh_idx < s.wb.sheets.len() { s.wb.sheets[sh_idx].freeze_rows } else { 0u32 }
+    let freeze_c = if sh_idx < s.wb.sheets.len() { s.wb.sheets[sh_idx].freeze_cols } else { 0u32 }
+    let ref_highlights = collect_formula_ref_highlights(s)
+    let autofill_preview: Option<core.CellRange> = match s.drag {
+        .Autofill { src: _, dst } => .Some(dst.normalized()),
+        _ => .None,
+    }
+
+    let footer_st = v.style(ui.Style {
+        bg: .Some(pal.toolbar_bg),
+        pad: ui.Insets.xy(10.0, 4.0),
+        border_w: 1.0,
+        border: .Some(pal.border),
+    })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(pal.btn_bg),
+        hover_bg: .Some(pal.btn_hover),
+        pressed_bg: .Some(pal.btn_pressed),
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        pad: ui.Insets.xy(10.0, 5.0),
+        radius: 6.0,
+    })
+    let accent_btn_st = v.style(ui.Style {
+        bg: .Some(pal.accent),
+        hover_bg: .Some(pal.accent.with_alpha(0.88)),
+        pressed_bg: .Some(pal.accent.with_alpha(0.75)),
+        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+        pad: ui.Insets.xy(10.0, 5.0),
+        radius: 6.0,
+    })
+    let find_field_st = v.style(ui.Style {
+        bg: .Some(pal.cell_bg),
+        border_w: 1.0,
+        border: .Some(pal.border),
+        radius: 5.0,
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR),
+    })
+
+    let hdr_box_st = v.style(ui.Style {
+        bg: .Some(pal.header_bg),
+        border_w: 0.5,
+        border: .Some(pal.border),
+        pad: ui.Insets.all(0.0),
+        clip_children: true,
+    })
+    let hdr_box_active_st = v.style(ui.Style {
+        bg: .Some(pal.header_active_bg),
+        border_w: 1.0,
+        border: .Some(pal.accent),
+        pad: ui.Insets.all(0.0),
+        clip_children: true,
+    })
+    let hdr_lbl_st = v.style(ui.Style {
+        color: .Some(pal.muted),
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+        text_align: .Some(.Center),
+    })
+    let hdr_lbl_active_st = v.style(ui.Style {
+        color: .Some(pal.text),
+        font: ui.Font.sized(11.5, ui.FACE_BOLD),
+        text_align: .Some(.Center),
+    })
+    let hdr_res_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.accent.with_alpha(0.55)),
+        pressed_bg: .Some(pal.accent),
+    })
+    let hdr_st = v.style(ui.Style {
+        bg: .Some(pal.header_bg),
+        border_w: 0.5,
+        border: .Some(pal.border),
+        pad: ui.Insets.xy(6.0, 4.0),
+        color: .Some(pal.muted),
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+        text_align: .Some(.Center),
+        clip_children: true,
+    })
+    let cell_plain_st = v.style(ui.Style {
+        bg: .Some(pal.cell_bg),
+        border_w: 0.5,
+        border: .Some(pal.grid_line),
+        pad: ui.Insets.xy(6.0, 4.0),
+        clip_children: true,
+    })
+    let cell_alt_st = v.style(ui.Style {
+        bg: .Some(pal.cell_alt_bg),
+        border_w: 0.5,
+        border: .Some(pal.grid_line),
+        pad: ui.Insets.xy(6.0, 4.0),
+        clip_children: true,
+    })
+    let cell_sel_st = v.style(ui.Style {
+        bg: .Some(pal.cell_sel_bg),
+        border_w: 0.5,
+        border: .Some(pal.accent.with_alpha(0.45)),
+        pad: ui.Insets.xy(6.0, 4.0),
+        clip_children: true,
+    })
+    let cell_active_st = v.style(ui.Style {
+        bg: .Some(pal.cell_active_bg),
+        border_w: 2.0,
+        border: .Some(pal.accent),
+        pad: ui.Insets.xy(5.0, 3.0),
+        clip_children: true,
+    })
+    let cell_match_st = v.style(ui.Style {
+        bg: .Some(pal.cell_match_bg),
+        border_w: 1.0,
+        border: .Some(ui.Color.from_rgb(0xf59e0bu32, 1.0)),
+        pad: ui.Insets.xy(5.0, 3.0),
+        clip_children: true,
+    })
+    let cell_fill_st = v.style(ui.Style {
+        bg: .Some(pal.cell_fill_bg),
+        border_w: 1.5,
+        border: .Some(pal.accent),
+        pad: ui.Insets.xy(5.0, 3.0),
+        clip_children: true,
+    })
+    let freeze_sep_st = v.style(ui.Style { bg: .Some(pal.freeze_line) })
+    let txt_left_st = v.style(ui.Style {
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR),
+        skip_text_measure: true,
+    })
+    let txt_num_st = v.style(ui.Style {
+        color: .Some(pal.num_text),
+        font: ui.Font.sized(12.5, ui.FACE_TABULAR_MONO),
+        text_align: .Some(.Right),
+        skip_text_measure: true,
+    })
+    let txt_err_st = v.style(ui.Style {
+        color: .Some(pal.err_text),
+        font: ui.Font.sized(12.0, ui.FACE_BOLD),
+        skip_text_measure: true,
+    })
+    let muted_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let stat_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO) })
+    let tab_idle_st = v.style(ui.Style {
+        bg: .Some(pal.btn_bg),
+        hover_bg: .Some(pal.btn_hover),
+        color: .Some(pal.muted),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        pad: ui.Insets.xy(10.0, 4.0),
+        radius: 5.0,
+    })
+    let tab_active_st = v.style(ui.Style {
+        bg: .Some(pal.accent),
+        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+        pad: ui.Insets.xy(10.0, 4.0),
+        radius: 5.0,
+    })
+
+    let vis_cols_list = visible_col_list(s, vw - s.eff_row_header_w() - VSCROLL_W)
+    let vis_rows_list = visible_row_list(s, vis_rows)
+
+    // 3. Virtualized Grid Viewport (supports freeze panes, zoom, gridlines/headers toggle, formula view, trace, diff, sparklines & notes)
+    let z = s.zoom_scale()
+    let trace_precs: Vec<core.CellCoord> = if s.trace_active { s.wb.trace_precedents(sh_idx, s.active) } else { [] }
+    let trace_deps: Vec<core.CellCoord> = if s.trace_active { s.wb.trace_dependents(sh_idx, s.active) } else { [] }
+    let diff_opt: Option<core.DiffSummary> = if s.diff_active {
+        if s.snapshot is .Some(snap) {
+            if snap.sheet_idx == sh_idx { .Some(s.wb.diff_against_snapshot(snap)) } else { .None }
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+    let note_dot_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xf59e0bu32, 1.0)), radius: 1.5 })
+    let cell_clean_st = v.style(ui.Style { bg: .Some(pal.cell_bg), pad: ui.Insets.xy(6.0, 4.0), clip_children: true })
+    let cell_clean_alt_st = v.style(ui.Style { bg: .Some(pal.cell_alt_bg), pad: ui.Insets.xy(6.0, 4.0), clip_children: true })
+    let (used_rows, used_cols) = s.wb.sheet_bounds(sh_idx)
+    let sb_bar_st = v.style(ui.Style {
+        bg: .Some(pal.formula_bg),
+        border_w: 1.0,
+        border: .Some(pal.border),
+    })
+    let sb_track_st = v.style(ui.Style {
+        bg: .Some(pal.header_bg),
+        radius: 5.0,
+    })
+    let sb_thumb_st = v.style(ui.Style {
+        bg: .Some(pal.muted.with_alpha(if s.dark_theme { 0.55 } else { 0.45 })),
+        hover_bg: .Some(pal.muted.with_alpha(0.75)),
+        pressed_bg: .Some(pal.accent),
+        radius: 5.0,
+    })
+    let sb_arrow_st = v.style(ui.Style {
+        bg: .Some(pal.formula_bg),
+        hover_bg: .Some(pal.btn_hover),
+        pressed_bg: .Some(pal.btn_pressed),
+        color: .Some(pal.muted),
+        font: ui.Font.sized(9.5, ui.FACE_SEMIBOLD),
+        text_align: .Some(.Center),
+        pad: ui.Insets.all(0.0),
+    })
+    let sb_lbl_st = v.style(ui.Style {
+        color: .Some(pal.muted),
+        font: ui.Font.sized(10.0, ui.FACE_TABULAR_MONO),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(4.0, 0.0),
+    })
+    v.row("grid-area", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("grid", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        // Column headers (click letter to select full column, '#' to select all)
+        if s.show_headers {
+            v.row("col-headers", ui.Box { w: .Fill, h: .Fixed(HEADER_H) }) { mut v =>
+                v.col("corner", ui.Box { w: .Fixed(ROW_HEADER_W), h: .Fixed(HEADER_H), style: hdr_st }) { mut v =>
+                    v.on_click(.SelectAll)
+                    v.text("ct", "#", hdr_st)
+                }
+                let vc_ix: u64 = 0u64
+                while vc_ix < vis_cols_list.len() {
+                    let col = vis_cols_list[vc_ix]
+                    let col_w = s.wb.get_col_width(sh_idx, col) * z
+                    let has_flt = s.wb.has_col_filter(sh_idx, col)
+                    let is_col_active = has_flt || (col >= sel_range.start.col && col <= sel_range.end.col)
+                    let hbox_st = if is_col_active { hdr_box_active_st } else { hdr_box_st }
+                    let hlbl_st = if is_col_active { hdr_lbl_active_st } else { hdr_lbl_st }
+                    let col_txt = if has_flt { "${core.col_to_letters(col)} ▾" } else { core.col_to_letters(col) }
+                    v.row_ix(vc_ix, ui.Box { w: .Fixed(col_w), h: .Fixed(HEADER_H), align: .Center, style: hbox_st }) { mut v =>
+                        v.col("ch-btn", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.on_click(.SelectCol { col })
+                            v.text_box("ch", col_txt, .Fill, .Hug, hlbl_st)
+                        }
+                        v.rect("ch-res", ui.Box { w: .Fixed(7.0), h: .Fill, style: hdr_res_st })
+                        v.on_drag(|ev| match ev.kind {
+                            .Start => .Some(.ResizeColDrag { col, dx: 0.0, phase: 0u8 }),
+                            .Move => .Some(.ResizeColDrag { col, dx: ev.dx, phase: 1u8 }),
+                            .End | .Cancel => .Some(.ResizeColDrag { col, dx: ev.dx, phase: 2u8 }),
+                        })
+                    }
+                    if freeze_c > 0u32 && vc_ix + 1u64 == freeze_c.to_u64() {
+                        v.rect("fcol-hdr", ui.Box { w: .Fixed(2.0), h: .Fixed(HEADER_H), style: freeze_sep_st })
+                    }
+                    vc_ix += 1u64
+                }
+            }
+        }
+
+        // Visible rows (supports zoom, variable row heights, horizontal & vertical merges, sparklines, notes, and Data Bars)
+        let vr_ix: u64 = 0u64
+        while vr_ix < vis_rows_list.len() {
+            let row = vis_rows_list[vr_ix]
+            let row_h = s.wb.get_row_height(sh_idx, row) * z
+            let is_row_active = row >= sel_range.start.row && row <= sel_range.end.row
+            let rbox_st = if is_row_active { hdr_box_active_st } else { hdr_box_st }
+            let rlbl_st = if is_row_active { hdr_lbl_active_st } else { hdr_lbl_st }
+            v.row_ix(vr_ix, ui.Box { w: .Fill, h: .Fixed(row_h) }) { mut v =>
+                if s.show_headers {
+                    v.col("rh", ui.Box { w: .Fixed(ROW_HEADER_W), h: .Fixed(row_h), style: rbox_st }) { mut v =>
+                        v.col("rh-btn", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.on_click(.SelectRow { row })
+                            v.text("rn", "${row + 1u32}", rlbl_st)
+                        }
+                        v.rect("rh-res", ui.Box { w: .Fill, h: .Fixed(5.0), style: hdr_res_st })
+                        v.on_drag(|ev| match ev.kind {
+                            .Start => .Some(.ResizeRowDrag { row, dy: 0.0, phase: 0u8 }),
+                            .Move => .Some(.ResizeRowDrag { row, dy: ev.dy, phase: 1u8 }),
+                            .End | .Cancel => .Some(.ResizeRowDrag { row, dy: ev.dy, phase: 2u8 }),
+                        })
+                    }
+                }
+                let vc_ix: u64 = 0u64
+                while vc_ix < vis_cols_list.len() {
+                    let col = vis_cols_list[vc_ix]
+                    let coord = core.CellCoord.new(row, col)
+                    // Handle horizontal & vertical merged cells
+                    let skip_cell = false
+                    let span_w = s.wb.get_col_width(sh_idx, col) * z
+                    let span_h = row_h
+                    if s.wb.merge_covering(sh_idx, coord) is .Some(m) {
+                        if coord != m.start {
+                            skip_cell = true
+                        } else {
+                            if m.end.col > m.start.col {
+                                let extra_c = m.start.col + 1u32
+                                while extra_c <= m.end.col {
+                                    span_w += s.wb.get_col_width(sh_idx, extra_c) * z
+                                    extra_c += 1u32
+                                }
+                            }
+                            if m.end.row > m.start.row {
+                                let extra_r = m.start.row + 1u32
+                                while extra_r <= m.end.row {
+                                    span_h += s.wb.get_row_height(sh_idx, extra_r) * z
+                                    extra_r += 1u32
+                                }
+                            }
+                        }
+                    }
+                    if !skip_cell {
+                        let is_active = coord == s.active
+                        let in_sel = sel_range.contains(coord)
+                        let in_fill = if autofill_preview is .Some(fr) { fr.contains(coord) && !in_sel } else { false }
+                        let is_match = is_find_match(s, coord)
+                        let ref_rgb: Option<u32> = if !is_active { ref_highlight_color(ref_highlights.view_of(), coord) } else { .None }
+                        let is_prec = if s.trace_active && !is_active {
+                            for tp in trace_precs { if tp == coord { break true } } else { false }
+                        } else { false }
+                        let is_dep = if s.trace_active && !is_active && !is_prec {
+                            for td in trace_deps { if td == coord { break true } } else { false }
+                        } else { false }
+                        let diff_kind_opt: Option<core.DiffKind> = if diff_opt is .Some(ds) {
+                            ds.kinds.get_cloned(coord.pack())
+                        } else { .None }
+                        let cstyle = s.wb.get_cell_style(sh_idx, coord)
+                        let cf = s.wb.eval_cond_format(sh_idx, coord)
+                        let has_custom_bg = core.has_rgb(cf.bg_rgb) || core.has_rgb(cstyle.bg_rgb)
+                        let has_custom_brd = cstyle.border_mask != 0u8
+                        let raw_bg_u32: Option<u32> = if core.has_rgb(cf.bg_rgb) {
+                            .Some(core.unpack_rgb(cf.bg_rgb))
+                        } else if core.has_rgb(cstyle.bg_rgb) {
+                            .Some(core.unpack_rgb(cstyle.bg_rgb))
+                        } else {
+                            .None
+                        }
+                        // Theme-aware adaptation for sample dark defaults in Light Theme + automatic contrast
+                        let eff_bg_u32: Option<u32> = match raw_bg_u32 {
+                            .Some(u) => if !s.dark_theme && u == 0x1f2937u32 {
+                                .Some(0xe2e8f0u32)
+                            } else if !s.dark_theme && u == 0x064e3bu32 {
+                                .Some(0xdcfce7u32)
+                            } else if !s.dark_theme && u == 0x28131cu32 {
+                                .Some(0xfff1f2u32)
+                            } else if !s.dark_theme && u == 0x132038u32 {
+                                .Some(0xeff6ffu32)
+                            } else if !s.dark_theme && u == 0x0d261fu32 {
+                                .Some(0xecfdf5u32)
+                            } else if !s.dark_theme && u == 0x2b1d0eu32 {
+                                .Some(0xfffbebu32)
+                            } else if !s.dark_theme && u == 0x1b2330u32 {
+                                .Some(0xf1f5f9u32)
+                            } else {
+                                .Some(u)
+                            }
+                            .None => .None,
+                        }
+                        let eff_bg_is_dark = match eff_bg_u32 {
+                            .Some(u) => rgb_luma(u) < 125_000u32,
+                            .None => false,
+                        }
+                        let has_partial_brd = cstyle.border_mask != 0u8 && cstyle.border_mask != core.BORDER_ALL
+                        let uses_overlay_stack = cf.bar_pct > 0u8 || s.wb.has_note(sh_idx, coord) || has_partial_brd || cstyle.underline
+                        let cell_pad = if uses_overlay_stack { ui.Insets.all(0.0) } else { ui.Insets.xy(6.0, 4.0) }
+
+                        let cst = if is_active {
+                            if uses_overlay_stack {
+                                v.style(ui.Style { bg: .Some(pal.cell_active_bg), border_w: 2.0, border: .Some(pal.accent), pad: ui.Insets.all(0.0), clip_children: true })
+                            } else {
+                                cell_active_st
+                            }
+                        } else if is_prec {
+                            let pbg = match eff_bg_u32 {
+                                .Some(u) => ui.Color.from_rgb(u, 1.0),
+                                .None => ui.Color.from_rgb(0x3b82f6u32, 0.20),
+                            }
+                            v.style(ui.Style {
+                                bg: .Some(pbg),
+                                border_w: 2.0,
+                                border: .Some(ui.Color.from_rgb(0x3b82f6u32, 1.0)),
+                                pad: cell_pad,
+                                clip_children: true,
+                            })
+                        } else if is_dep {
+                            let dbg = match eff_bg_u32 {
+                                .Some(u) => ui.Color.from_rgb(u, 1.0),
+                                .None => ui.Color.from_rgb(0x10b981u32, 0.20),
+                            }
+                            v.style(ui.Style {
+                                bg: .Some(dbg),
+                                border_w: 2.0,
+                                border: .Some(ui.Color.from_rgb(0x10b981u32, 1.0)),
+                                pad: cell_pad,
+                                clip_children: true,
+                            })
+                        } else if diff_kind_opt is .Some(dk) {
+                            let dcol = match dk {
+                                .Added => 0x10b981u32,
+                                .Changed => 0xf59e0bu32,
+                                .Removed => 0xf43f5eu32,
+                            }
+                            v.style(ui.Style {
+                                bg: .Some(ui.Color.from_rgb(dcol, 0.22)),
+                                border_w: 1.5,
+                                border: .Some(ui.Color.from_rgb(dcol, 0.9)),
+                                pad: cell_pad,
+                                clip_children: true,
+                            })
+                        } else if ref_rgb is .Some(hrgb) {
+                            let hc = ui.Color.from_rgb(hrgb, 1.0)
+                            let hbg = ui.Color.from_rgb(hrgb, if s.dark_theme { 0.16 } else { 0.12 })
+                            v.style(ui.Style {
+                                bg: .Some(hbg),
+                                border_w: if s.formula_dirty { 2.0 } else { 1.5 },
+                                border: .Some(hc),
+                                pad: cell_pad,
+                                clip_children: true,
+                            })
+                        } else if in_fill {
+                            cell_fill_st
+                        } else if is_match {
+                            cell_match_st
+                        } else if in_sel {
+                            if uses_overlay_stack {
+                                v.style(ui.Style { bg: .Some(pal.cell_sel_bg), border_w: 0.5, border: .Some(pal.accent.with_alpha(0.45)), pad: ui.Insets.all(0.0), clip_children: true })
+                            } else {
+                                cell_sel_st
+                            }
+                        } else if has_custom_bg || has_custom_brd {
+                            let bg_col = if eff_bg_u32 is .Some(eu) {
+                                ui.Color.from_rgb(eu, 1.0)
+                            } else if (row & 1u32) == 1u32 {
+                                pal.cell_alt_bg
+                            } else {
+                                pal.cell_bg
+                            }
+                            let brd_col = if has_custom_brd && cstyle.border_mask == core.BORDER_ALL { pal.freeze_line } else { pal.grid_line }
+                            let brd_w: f32 = if has_custom_brd && cstyle.border_mask == core.BORDER_ALL { 1.25 } else if s.show_gridlines { 0.5 } else { 0.0 }
+                            v.style(ui.Style {
+                                bg: .Some(bg_col),
+                                border_w: brd_w,
+                                border: .Some(brd_col),
+                                pad: cell_pad,
+                                clip_children: true,
+                            })
+                        } else if uses_overlay_stack {
+                            v.style(ui.Style {
+                                bg: .Some(if (row & 1u32) == 1u32 { pal.cell_alt_bg } else { pal.cell_bg }),
+                                border_w: if s.show_gridlines { 0.5 } else { 0.0 },
+                                border: .Some(pal.grid_line),
+                                pad: ui.Insets.all(0.0),
+                                clip_children: true,
+                            })
+                        } else if (row & 1u32) == 1u32 {
+                            if s.show_gridlines { cell_alt_st } else { cell_clean_alt_st }
+                        } else {
+                            if s.show_gridlines { cell_plain_st } else { cell_clean_st }
+                        }
+
+                        let val = s.wb.get_value(sh_idx, coord)
+                        let disp_base = if s.show_formulas {
+                            let raw_s = s.wb.get_raw(sh_idx, coord)
+                            if raw_s.trim().starts_with("=") { raw_s } else { core.format_value_with_fmt_ex(val, cstyle.num_fmt, s.wb.date1904) }
+                        } else {
+                            core.format_value_with_fmt_ex(val, cstyle.num_fmt, s.wb.date1904)
+                        }
+                        let disp_raw = if cf.icon_kind == 1u8 {
+                            "▲ ${disp_base}"
+                        } else if cf.icon_kind == 2u8 {
+                            "● ${disp_base}"
+                        } else if cf.icon_kind == 3u8 {
+                            "▼ ${disp_base}"
+                        } else {
+                            disp_base
+                        }
+                        let disp = if val is .Number { .. } && !s.show_formulas {
+                            compact_sci_display(disp_raw, span_w)
+                        } else {
+                            disp_raw
+                        }
+                        let custom_sz = cstyle.font_size > 0u8 || s.zoom_pct != 100u32
+                        let actual_bg_is_dark = if is_active || in_sel {
+                            s.dark_theme
+                        } else if eff_bg_u32 is .Some(_) {
+                            eff_bg_is_dark
+                        } else {
+                            s.dark_theme
+                        }
+                        let needs_auto_contrast = (!s.dark_theme && (eff_bg_is_dark || raw_bg_u32 is .Some(0x064e3bu32))) || is_active || in_sel
+                        let needs_custom_txt = cstyle.bold || cstyle.italic || custom_sz || !(cstyle.align is .Auto) || core.has_rgb(cstyle.fg_rgb) || core.has_rgb(cf.fg_rgb) || needs_auto_contrast
+                        let tst = if needs_custom_txt {
+                            let custom_fg_u: Option<u32> = if !s.dark_theme && !(is_active || in_sel) && raw_bg_u32 is .Some(0x064e3bu32) {
+                                .Some(0x166534u32)
+                            } else if core.has_rgb(cf.fg_rgb) {
+                                .Some(core.unpack_rgb(cf.fg_rgb))
+                            } else if core.has_rgb(cstyle.fg_rgb) {
+                                .Some(core.unpack_rgb(cstyle.fg_rgb))
+                            } else {
+                                .None
+                            }
+                            let ink = match custom_fg_u {
+                                .Some(fu) => {
+                                    let fl = rgb_luma(fu)
+                                    if !actual_bg_is_dark && fl > 180_000u32 {
+                                        pal.text
+                                    } else if actual_bg_is_dark && fl < 60_000u32 {
+                                        pal.text
+                                    } else {
+                                        ui.Color.from_rgb(fu, 1.0)
+                                    }
+                                }
+                                .None => if actual_bg_is_dark && !s.dark_theme {
+                                    ui.Color.from_rgb(0xf8fafcu32, 1.0)
+                                } else {
+                                    match val {
+                                        .Number { .. } => pal.num_text,
+                                        .Error { .. } => pal.err_text,
+                                        _ => pal.text,
+                                    }
+                                },
+                            }
+                            let face = if cstyle.bold {
+                                ui.FACE_BOLD
+                            } else if cstyle.italic {
+                                ui.FACE_LIGHT
+                            } else if val is .Number { .. } {
+                                ui.FACE_TABULAR_MONO
+                            } else {
+                                ui.FACE_REGULAR
+                            }
+                            let t_align: Option<ui.TextAlign> = match cstyle.align {
+                                .Left => .Some(.Left),
+                                .Center => .Some(.Center),
+                                .Right => .Some(.Right),
+                                .Auto => if val is .Number { .. } { .Some(.Right) } else { .None },
+                            }
+                            let base_pt: f32 = if cstyle.font_size > 0u8 { cstyle.font_size.to_f32() } else { 12.5 }
+                            v.style(ui.Style {
+                                color: .Some(ink),
+                                font: ui.Font.sized(base_pt * z, face),
+                                text_align: t_align,
+                                skip_text_measure: true,
+                            })
+                        } else {
+                            match val {
+                                .Number { .. } => txt_num_st,
+                                .Error { .. } => txt_err_st,
+                                _ => txt_left_st,
+                            }
+                        }
+
+                        let sp_pts = s.wb.sparkline_series(sh_idx, coord)
+                        let has_note = s.wb.has_note(sh_idx, coord)
+                        if sp_pts.len() >= 2u64 {
+                            let sw = if span_w > 12.0 { span_w - 10.0 } else { 12.0 }
+                            let sh_box = if span_h > 8.0 { span_h - 6.0 } else { 8.0 }
+                            v.col_ix(vc_ix, ui.Box { w: .Fixed(span_w), h: .Fixed(span_h), style: cst }) { mut v =>
+                                v.canvas("sp", ui.Size { w: sw, h: sh_box }, |mut c, _t| {
+                                    paint_sparkline_canvas(mut c, sp_pts.view_of(), sw, sh_box)
+                                })
+                            }
+                        } else if uses_overlay_stack {
+                            let bar_w = if cf.bar_pct > 0u8 { (span_w - 4.0) * (cf.bar_pct.to_f32() / 100.0) } else { 0.0 }
+                            let bar_rgb_u = core.unpack_rgb(cf.bar_rgb)
+                            let bar_fill_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(bar_rgb_u, if s.dark_theme { 0.26 } else { 0.18 })), radius: 2.0 })
+                            let bar_edge_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(bar_rgb_u, 0.90)) })
+                            let edge_st = v.style(ui.Style { bg: .Some(pal.freeze_line) })
+                            let ul_st = v.style(ui.Style { bg: .Some(pal.text.with_alpha(0.75)) })
+                            v.stack("c_${vc_ix}", ui.Box { w: .Fixed(span_w), h: .Fixed(span_h), style: cst }) { mut v =>
+                                if bar_w > 2.0 {
+                                    v.row("bar-wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(2.0) }) { mut v =>
+                                        v.rect("be", ui.Box { w: .Fixed(2.5), h: .Fill, style: bar_edge_st })
+                                        v.rect("bs", ui.Box { w: .Fixed(if bar_w > 2.5 { bar_w - 2.5 } else { 1.0 }), h: .Fill, style: bar_fill_st })
+                                        v.space()
+                                    }
+                                }
+                                if has_partial_brd {
+                                    if (cstyle.border_mask & core.BORDER_TOP) != 0u8 {
+                                        v.col("bt-e", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                                            v.rect("t", ui.Box { w: .Fill, h: .Fixed(1.5), style: edge_st })
+                                            v.space()
+                                        }
+                                    }
+                                    if (cstyle.border_mask & core.BORDER_BOTTOM) != 0u8 {
+                                        v.col("bb-e", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                                            v.space()
+                                            v.rect("b", ui.Box { w: .Fill, h: .Fixed(1.5), style: edge_st })
+                                        }
+                                    }
+                                    if (cstyle.border_mask & core.BORDER_LEFT) != 0u8 {
+                                        v.row("bl-e", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                                            v.rect("l", ui.Box { w: .Fixed(1.5), h: .Fill, style: edge_st })
+                                            v.space()
+                                        }
+                                    }
+                                    if (cstyle.border_mask & core.BORDER_RIGHT) != 0u8 {
+                                        v.row("br-e", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                                            v.space()
+                                            v.rect("r", ui.Box { w: .Fixed(1.5), h: .Fill, style: edge_st })
+                                        }
+                                    }
+                                }
+                                if has_note {
+                                    v.row("note-ind", ui.Box { w: .Fill, h: .Fixed(6.0) }) { mut v =>
+                                        v.space()
+                                        v.rect("nd", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: note_dot_st })
+                                    }
+                                }
+                                if !disp.is_empty() {
+                                    v.col("txt-in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+                                        v.text_box("v", disp, .Fill, .Fill, tst)
+                                        if cstyle.underline {
+                                            v.rect("ul", ui.Box { w: .Fill, h: .Fixed(1.0), style: ul_st })
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            v.col_ix(vc_ix, ui.Box { w: .Fixed(span_w), h: .Fixed(span_h), style: cst }) { mut v =>
+                                if !disp.is_empty() {
+                                    v.text_box("v", disp, .Fill, .Fill, tst)
+                                }
+                            }
+                        }
+                    }
+                    if freeze_c > 0u32 && vc_ix + 1u64 == freeze_c.to_u64() {
+                        v.rect("fcol-sep", ui.Box { w: .Fixed(2.0), h: .Fixed(row_h), style: freeze_sep_st })
+                    }
+                    vc_ix += 1u64
+                }
+            }
+            if freeze_r > 0u32 && vr_ix + 1u64 == freeze_r.to_u64() {
+                v.rect("frow-sep", ui.Box { w: .Fill, h: .Fixed(2.0), style: freeze_sep_st })
+            }
+            vr_ix += 1u64
+        }
+        }
+        let grid_rh_w = s.eff_row_header_w()
+        let grid_top_lim = s.grid_top_y()
+        let grid_has_modal = s.has_any_modal_popover()
+        let grid_in_edit = s.in_cell_edit
+        let grid_drag_sel = s.drag is .SelectRange
+        v.on_input(|move ev| match ev.kind {
+            .Down { button: .Left, clicks } => {
+                let vx = ev.rect.x + ev.x
+                let vy = ev.rect.y + ev.y
+                if !grid_has_modal && vx >= grid_rh_w && vy >= grid_top_lim {
+                    if clicks >= 2u32 {
+                        .Send(.FocusFormula)
+                    } else {
+                        .Send(.GridPointerDown { x: vx, y: vy, shift: ev.mods.shift })
+                    }
+                } else {
+                    .Pass
+                }
+            }
+            .Move => {
+                if grid_drag_sel {
+                    .Send(.GridPointerMove { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })
+                } else {
+                    .Pass
+                }
+            }
+            .Up { .. } | .Cancel => {
+                if grid_drag_sel { .Send(.GridPointerUp) } else { .Pass }
+            }
+            .Text { text } => {
+                if !grid_in_edit && !grid_has_modal && !text.is_empty() {
+                    .Send(.StartTypingInCell { text: text.clone() })
+                } else {
+                    .Pass
+                }
+            }
+            .Wheel { dx, dy, .. } => {
+                let dr_raw: i32 = if dy > 0.1 { 3i32 } else if dy < -0.1 { -3i32 } else { 0i32 }
+                let dc_raw: i32 = if dx > 0.1 { 2i32 } else if dx < -0.1 { -2i32 } else { 0i32 }
+                let dr: i32 = if ev.mods.shift && dc_raw == 0i32 { 0i32 } else { dr_raw }
+                let dc: i32 = if ev.mods.shift && dc_raw == 0i32 { dr_raw } else { dc_raw }
+                if dr != 0i32 || dc != 0i32 { .Send(.ScrollBy { dr, dc }) } else { .Pass }
+            }
+            _ => .Pass,
+        })
+
+        // Right Vertical Scrollbar (draggable + clickable arrows)
+        let vis_r: u32 = if vis_rows_list.len() > 0u64 { vis_rows_list.len().to_u32() } else { 18u32 }
+        let min_span_r: u32 = s.scroll_row + vis_r + 10u32
+        let data_span_r: u32 = used_rows + 20u32
+        let base_r: u32 = if data_span_r > min_span_r { data_span_r } else { min_span_r }
+        let total_r: u32 = if base_r < 60u32 { 60u32 } else if base_r > core.MAX_ROWS { core.MAX_ROWS } else { base_r }
+        let max_sc_r: u32 = if total_r > vis_r { total_r - vis_r } else { 1u32 }
+        let grid_area_h: f32 = vh - s.grid_top_y() + s.eff_header_h() - FOOTER_H - HSCROLL_H
+        let v_track_h: f32 = if grid_area_h > 64.0 { grid_area_h - 40.0 } else { 32.0 }
+        let v_thumb_raw: f32 = v_track_h * ui.clamp01(vis_r.to_f32() / total_r.to_f32())
+        let v_thumb_h: f32 = if v_thumb_raw < 28.0 { 28.0 } else if v_thumb_raw > v_track_h { v_track_h } else { v_thumb_raw }
+        let v_avail: f32 = if v_track_h > v_thumb_h { v_track_h - v_thumb_h } else { 0.0 }
+        let v_lead: f32 = v_avail * ui.clamp01(s.scroll_row.to_f32() / max_sc_r.to_f32())
+        v.col("vscroll", ui.Box { w: .Fixed(VSCROLL_W), h: .Fill, style: sb_bar_st }) { mut v =>
+            v.button_box("vs-up", "▲", .Fill, .Fixed(18.0), sb_arrow_st, .ScrollBy { dr: -5i32, dc: 0i32 })
+            v.col("vs-track", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(2.0, 2.0), style: sb_track_st }) { mut v =>
+                v.on_drag(|ev| match ev.kind {
+                    .Start | .Move => .Some(.SetScrollRow {
+                        row: std.f64.round(ev.ratio_y().to_f64() * max_sc_r.to_f64()).to_u32(),
+                    }),
+                    _ => .None,
+                })
+                if v_lead > 0.5 {
+                    v.spacer("vs-lead", .Fixed(1.0), .Fixed(v_lead))
+                }
+                v.rect("vs-thumb", ui.Box { w: .Fill, h: .Fixed(v_thumb_h), style: sb_thumb_st })
+                v.space()
+            }
+            v.button_box("vs-dn", "▼", .Fill, .Fixed(18.0), sb_arrow_st, .ScrollBy { dr: 5i32, dc: 0i32 })
+        }
+    }
+
+    // 3b. Horizontal Scrollbar (draggable track + left/right arrows + visible column span)
+    let vis_c: u32 = if vis_cols_list.len() > 0u64 { vis_cols_list.len().to_u32() } else { 8u32 }
+    let min_span_c: u32 = s.scroll_col + vis_c + 4u32
+    let data_span_c: u32 = used_cols + 8u32
+    let base_c: u32 = if data_span_c > min_span_c { data_span_c } else { min_span_c }
+    let total_c: u32 = if base_c < 26u32 { 26u32 } else if base_c > core.MAX_COLS { core.MAX_COLS } else { base_c }
+    let max_sc_c: u32 = if total_c > vis_c { total_c - vis_c } else { 1u32 }
+    let h_track_w: f32 = if vw > 140.0 { vw - 122.0 } else { 40.0 }
+    let h_thumb_raw: f32 = h_track_w * ui.clamp01(vis_c.to_f32() / total_c.to_f32())
+    let h_thumb_w: f32 = if h_thumb_raw < 36.0 { 36.0 } else if h_thumb_raw > h_track_w { h_track_w } else { h_thumb_raw }
+    let h_avail: f32 = if h_track_w > h_thumb_w { h_track_w - h_thumb_w } else { 0.0 }
+    let h_lead: f32 = h_avail * ui.clamp01(s.scroll_col.to_f32() / max_sc_c.to_f32())
+    let first_c_lbl = if vis_cols_list.len() > 0u64 { core.col_to_letters(vis_cols_list[0u64]) } else { "A" }
+    let grid_vis_w = vw - s.eff_row_header_w() - VSCROLL_W
+    let acc_vis_w: f32 = 0.0
+    let last_vis_col: u32 = if vis_cols_list.len() > 0u64 { vis_cols_list[0u64] } else { 0u32 }
+    for vc_item in vis_cols_list {
+        if acc_vis_w < grid_vis_w - 4.0 {
+            last_vis_col = vc_item
+        }
+        acc_vis_w += s.wb.get_col_width(sh_idx, vc_item) * z
+    }
+    let last_c_lbl = core.col_to_letters(last_vis_col)
+    v.row("hscroll", ui.Box { w: .Fill, h: .Fixed(HSCROLL_H), align: .Center, style: sb_bar_st }) { mut v =>
+        v.button_box("hs-lt", "◀", .Fixed(22.0), .Fill, sb_arrow_st, .ScrollBy { dr: 0i32, dc: -1i32 })
+        v.row("hs-track", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(2.0, 2.0), style: sb_track_st }) { mut v =>
+            v.on_drag(|ev| match ev.kind {
+                .Start | .Move => .Some(.SetScrollCol {
+                    col: std.f64.round(ev.ratio_x().to_f64() * max_sc_c.to_f64()).to_u32(),
+                }),
+                _ => .None,
+            })
+            if h_lead > 0.5 {
+                v.spacer("hs-lead", .Fixed(h_lead), .Fixed(1.0))
+            }
+            v.rect("hs-thumb", ui.Box { w: .Fixed(h_thumb_w), h: .Fill, style: sb_thumb_st })
+            v.space()
+        }
+        v.button_box("hs-rt", "▶", .Fixed(22.0), .Fill, sb_arrow_st, .ScrollBy { dr: 0i32, dc: 1i32 })
+        v.text_box("hs-span", "${first_c_lbl}–${last_c_lbl}", .Fixed(72.0), .Hug, sb_lbl_st)
+    }
+
+    // 4. Bottom Sheet Tabs + Sheet Actions + Live Summary Stats
+    v.row("footer", ui.Box { w: .Fill, h: .Fixed(FOOTER_H), gap: 6.0, align: .Center, style: footer_st }) { mut v =>
+        if s.renaming_sheet is .Some(_) {
+            v.text("ren-lbl", "Sayfa Adı:", muted_st)
+            v.text_field(
+                "rename-input",
+                "Yeni sayfa adı",
+                s.rename_field,
+                ui.FieldSpec { w: .Fixed(150.0), h: .Fixed(24.0), style: find_field_st },
+                |move ch| .RenameChange { change: move ch },
+            )
+            tool_btn(mut v, "ren-ok", "Kaydet", accent_btn_st, .CommitRenameSheet)
+            tool_btn(mut v, "ren-no", "İptal", btn_st, .CancelRenameSheet)
+        } else {
+            let sh_i: u64 = 0u64
+            while sh_i < s.wb.sheet_count() {
+                let is_cur = sh_i == sh_idx
+                let nm = s.wb.sheets[sh_i].name.clone()
+                let trgb = s.wb.sheets[sh_i].tab_rgb
+                v.col_ix(sh_i, ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                    if core.has_rgb(trgb) {
+                        let tab_bar_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(core.unpack_rgb(trgb), 1.0)), radius: 1.0 })
+                        v.rect("tb-c", ui.Box { w: .Fill, h: .Fixed(2.5), style: tab_bar_st })
+                    }
+                    tool_btn(mut v, "sh-tab", nm, if is_cur { tab_active_st } else { tab_idle_st }, .SelectSheet { idx: sh_i })
+                }
+                sh_i += 1u64
+            }
+            tool_btn(mut v, "add-sheet", "+", btn_st, .AddSheet)
+            tool_btn(mut v, "sheet-opts", "···", btn_st, .OpenSheetMenu { idx: sh_idx })
+        }
+        v.spacer("sp-nav", .Fixed(6.0), .Fixed(1.0))
+        let act_note = s.wb.get_note(sh_idx, s.active)
+        let show_status_prio = s.sql_bar_open
+            || s.status_msg.starts_with("SQL:")
+            || s.status_msg.starts_with("Sayfa korumalı")
+            || s.status_msg.starts_with("Doğrulama:")
+            || s.status_msg.contains("⚠")
+            || s.status_msg.contains("Şifreli")
+            || s.status_msg.contains("hata")
+            || s.status_msg.contains("Hata")
+        let foot_status = if !act_note.is_empty() && !show_status_prio { "Not: ${act_note}" } else { s.status_msg.clone() }
+        v.text("status", foot_status, muted_st)
+        v.space()
+        let stats = s.wb.selection_stats(sh_idx, sel_range)
+        let stat_right_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO), text_align: .Some(.Right) })
+        if stats.numeric_count > 1u64 {
+            let sum_s = core.format_value_with_fmt(.Number { v: stats.sum }, .Number { decimals: 2u8, thousands: true })
+            let avg_s = core.format_value_with_fmt(.Number { v: std.f64.round(stats.avg * 100.0) / 100.0 }, .Number { decimals: 2u8, thousands: true })
+            v.text_box("stats", "Adet: ${stats.count} · Toplam: ${sum_s} · Ort: ${avg_s}", .Fixed(360.0), .Hug, stat_right_st)
+        } else {
+            v.text_box("stats", "Seçim: ${core.format_range(sel_range)} · Satır ${s.scroll_row + 1u32}", .Fixed(180.0), .Hug, stat_right_st)
+        }
+        v.row("zoom-wrap", ui.Box { w: .Fixed(54.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: btn_st }) { mut v =>
+            v.on_click(.CycleZoom)
+            v.text("zt", "%${s.zoom_pct}", stat_st)
+        }
+    }
+}

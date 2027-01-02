@@ -202,11 +202,6 @@ pub fn format_excel_date_tr_ex(serial: f64, date1904: bool) -> str {
     }
 }
 
-/// Converts an Excel serial date (1900 system) to `DD.MM.YYYY`.
-pub fn format_excel_date_tr(serial: f64) -> str {
-    format_excel_date_tr_ex(serial, false)
-}
-
 priv fn format_scientific(raw: f64, decimals_u8: u8) -> str {
     if !std.f64.is_finite(raw) {
         return "#NUM!"

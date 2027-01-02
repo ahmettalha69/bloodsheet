@@ -1,0 +1,837 @@
+namespace web
+
+priv fn whatif_trim_undo_to_base(mut s: AppModel) {
+    while s.wb.undo_stack.len() > s.whatif_undo_base {
+        match try s.wb.undo_stack.pop() {
+            .Ok(_) => (),
+            .Err(_) => break,
+        }
+    }
+}
+
+fn whatif_revert_preview(mut s: AppModel) {
+    let i: u64 = 0u64
+    while i < s.whatif_drivers.len() {
+        if s.whatif_drivers[i].delta_pct != 0i32 {
+            s.wb.set_cell(s.whatif_drivers[i].sheet_idx, s.whatif_drivers[i].coord, s.whatif_drivers[i].orig_raw.clone())
+            s.whatif_drivers[i].delta_pct = 0i32
+        }
+        i += 1u64
+    }
+    whatif_trim_undo_to_base(mut s)
+}
+
+priv fn whatif_reapply_deltas(mut s: AppModel, deltas: [i32]) {
+    let i: u64 = 0u64
+    while i < s.whatif_drivers.len() && i < deltas.len() {
+        let dp = deltas[i]
+        if dp != 0i32 {
+            s.whatif_drivers[i].delta_pct = dp
+            let drv = s.whatif_drivers[i]
+            let nv = drv.base_val * (1.0 + dp.to_f64() / 100.0)
+            s.wb.set_cell(drv.sheet_idx, drv.coord, core.format_number(nv))
+        }
+        i += 1u64
+    }
+    whatif_trim_undo_to_base(mut s)
+}
+
+priv fn whatif_init_for_active(mut s: AppModel) {
+    let sh = s.wb.active_sheet
+    let tgt = s.wb.pick_default_whatif_target(sh, s.active) ?? s.active
+    s.whatif_sheet = sh
+    s.whatif_target = tgt
+    s.whatif_target_label = s.wb.describe_cell_label(sh, tgt, sh)
+    s.whatif_base_out = match s.wb.get_value(sh, tgt) {
+        .Number { v } => v,
+        _ => 0.0,
+    }
+    s.whatif_undo_base = s.wb.undo_stack.len()
+    s.whatif_tornado = s.wb.run_tornado(sh, tgt, s.whatif_shock.to_f64(), 6u64)
+    s.whatif_drivers.clear()
+    // Populate live sliders in Tornado impact order (most influential drivers first)
+    for b in s.whatif_tornado.bars {
+        if s.whatif_drivers.len() >= 5u64 { break }
+        s.whatif_drivers.push(core.WhatIfDriver {
+            sheet_idx: b.sheet_idx,
+            coord: b.coord,
+            label: b.label.clone(),
+            orig_raw: s.wb.get_raw(b.sheet_idx, b.coord),
+            base_val: b.base_input,
+            delta_pct: 0i32,
+        })
+    }
+    if s.whatif_drivers.len() == 0u64 {
+        s.whatif_drivers = s.wb.find_leaf_drivers(sh, tgt, 5u64)
+    }
+    s.whatif_mc = core.MonteCarloReport {}
+    s.whatif_scenarios.clear()
+    s.whatif_mat_row_idx = 0u64
+    s.whatif_mat_col_idx = if s.whatif_drivers.len() > 1u64 { 1u64 } else { 0u64 }
+    s.whatif_matrix = core.SensitivityMatrix {}
+    s.status_msg = "Ya Öyle Olsaydı hazır · Hedef: ${core.format_a1(tgt)} (${s.whatif_drivers.len()} etken bulundu)"
+}
+
+priv fn whatif_refresh_matrix(mut s: AppModel) {
+    let n = s.whatif_drivers.len()
+    if n == 0u64 {
+        s.whatif_matrix = core.SensitivityMatrix {}
+        return
+    }
+    let ri = s.whatif_mat_row_idx % n
+    let ci = s.whatif_mat_col_idx % n
+    s.whatif_matrix = s.wb.run_sensitivity_2d(s.whatif_sheet, s.whatif_target, s.whatif_drivers[ri], s.whatif_drivers[ci])
+}
+
+priv fn col_has_positive_number(wb: core.Workbook, sh: u64, col: u32, max_r: u32) -> bool {
+    let lim = if max_r > 25u32 { 25u32 } else { max_r }
+    let r: u32 = 1u32
+    while r < lim {
+        if wb.get_value(sh, core.CellCoord.new(r, col)) is .Number { v } {
+            if v > 0.0 { return true }
+        }
+        r += 1u32
+    }
+    false
+}
+
+priv fn col_is_text_category(wb: core.Workbook, sh: u64, col: u32, max_r: u32) -> bool {
+    let lim = if max_r > 12u32 { 12u32 } else { max_r }
+    let r: u32 = 1u32
+    while r < lim {
+        if wb.get_value(sh, core.CellCoord.new(r, col)) is .Text { s } {
+            if !s.trim().is_empty() { return true }
+        }
+        r += 1u32
+    }
+    false
+}
+
+fn ie_refresh(mut s: AppModel) {
+    let sh = s.wb.active_sheet
+    let (mr, mc) = s.wb.sheet_bounds(sh)
+    if mc > 0u32 {
+        if s.ie_label_col >= mc || !col_is_text_category(s.wb, sh, s.ie_label_col, mr) {
+            let c: u32 = 0u32
+            while c < mc {
+                if col_is_text_category(s.wb, sh, c, mr) {
+                    s.ie_label_col = c
+                    break
+                }
+                c += 1u32
+            }
+            if s.ie_label_col >= mc { s.ie_label_col = 0u32 }
+        }
+        if s.ie_val_col >= mc || !col_has_positive_number(s.wb, sh, s.ie_val_col, mr) {
+            let picked: u32 = if mc > 0u32 { mc - 1u32 } else { 0u32 }
+            let c: u32 = 0u32
+            while c < mc {
+                if c != s.ie_label_col && col_has_positive_number(s.wb, sh, c, mr) {
+                    picked = c
+                    break
+                }
+                c += 1u32
+            }
+            s.ie_val_col = picked
+        }
+    }
+    s.ie_pareto = s.wb.run_pareto(sh, s.ie_label_col, s.ie_val_col)
+    let lsl_opt = core.parse_f64_strict(s.ie_lsl_field.value.trim())
+    let usl_opt = core.parse_f64_strict(s.ie_usl_field.value.trim())
+    s.ie_spc = s.wb.run_spc_subgrouped(sh, s.ie_val_col, lsl_opt, usl_opt, s.ie_spc_subgroup)
+    if s.ie_lp_source == 0u8 && !s.ie_lp.optimal {
+        let prob = core.make_ie_lp_preset(s.ie_lp_preset)
+        prob.maximize = s.ie_lp_max
+        s.ie_lp = core.solve_general_lp(prob)
+    }
+}
+
+priv fn ie_lp_result_msg(optimal: bool, is_max: bool, z: f64, iters: u32, infeasible: bool, unbounded: bool) -> str {
+    if optimal {
+        let dir = if is_max { "MAX" } else { "MIN" }
+        "Simplex LP (${dir}) çözüldü: Z* = ${core.format_number(std.f64.round(z * 100.0) / 100.0)} (${iters} iterasyon)"
+    } else if infeasible {
+        "LP çözülemedi: UYGUNSUZ (Infeasible — Faz 1 yapay toplamı > 1e-7)"
+    } else if unbounded {
+        "LP çözülemedi: SINIRSIZ (Unbounded)"
+    } else {
+        "LP çözülemedi: geçersiz model veya boş kısıt"
+    }
+}
+
+priv fn math_run_ode_preset(mut s: AppModel, preset: u8) {
+    if preset == 0u8 {
+        s.math_ode_expr_field.set("0.6*y*(1 - y/100)")
+        s.math_ode_y0_field.set("5")
+        s.math_ode_t1_field.set("10")
+        s.math_ode = core.run_ode_rk4("Lojistik Büyüme (K=100)", "0.6*y*(1 - y/100)", 0.0, 10.0, 5.0, 80u32)
+    } else if preset == 1u8 {
+        s.math_ode_expr_field.set("-0.25*(y - 22)")
+        s.math_ode_y0_field.set("95")
+        s.math_ode_t1_field.set("12")
+        s.math_ode = core.run_ode_rk4("Newton Soğuma (T_ort=22°C)", "-0.25*(y - 22)", 0.0, 12.0, 95.0, 80u32)
+    } else {
+        s.math_ode_expr_field.set("0.35*y")
+        s.math_ode_y0_field.set("10")
+        s.math_ode_t1_field.set("5")
+        s.math_ode = core.run_ode_rk4("Bileşik Üstel Büyüme", "0.35*y", 0.0, 5.0, 10.0, 80u32)
+    }
+}
+
+priv fn math_refresh(mut s: AppModel) {
+    let sh = s.wb.active_sheet
+    let sel = s.selection_range()
+    if sel.end.row > sel.start.row && sel.end.col > sel.start.col {
+        let analyzed = s.wb.analyze_matrix_selection(sh, sel)
+        if analyzed.rows >= 2u64 && analyzed.cols >= 2u64 {
+            s.math_matrix = move analyzed
+        }
+    }
+    let (_mr, mc) = s.wb.sheet_bounds(sh)
+    if mc > 0u32 {
+        // Auto-select two numeric columns if current X/Y are out of bounds or non-numeric
+        let num_cols: Vec<u32> = []
+        let c: u32 = 0u32
+        while c < mc {
+            if s.wb.get_value(sh, core.CellCoord.new(1u32, c)) is .Number { .. } {
+                num_cols.push(c)
+            }
+            c += 1u32
+        }
+        if num_cols.len() >= 2u64 {
+            if s.math_reg_x >= mc || !(s.wb.get_value(sh, core.CellCoord.new(1u32, s.math_reg_x)) is .Number { .. }) {
+                s.math_reg_x = num_cols[0u64]
+            }
+            if s.math_reg_y >= mc || s.math_reg_y == s.math_reg_x || !(s.wb.get_value(sh, core.CellCoord.new(1u32, s.math_reg_y)) is .Number { .. }) {
+                s.math_reg_y = num_cols[num_cols.len() - 1u64]
+            }
+            if s.math_fft_col >= mc || !(s.wb.get_value(sh, core.CellCoord.new(1u32, s.math_fft_col)) is .Number { .. }) {
+                s.math_fft_col = num_cols[num_cols.len() - 1u64]
+            }
+        } else if num_cols.len() == 1u64 {
+            s.math_reg_x = num_cols[0u64]
+            s.math_reg_y = num_cols[0u64]
+            s.math_fft_col = num_cols[0u64]
+        }
+    }
+    s.math_matrix = s.wb.analyze_matrix_selection(sh, s.selection_range())
+    if s.math_calc_field.value.trim().is_empty() {
+        s.math_calc_field.set("x^2 - 4")
+        s.math_calc_a = -3.0
+        s.math_calc_b = 3.0
+    }
+    if s.math_calc_a_field.value.trim().is_empty() { s.math_calc_a_field.set(core.format_number(s.math_calc_a)) }
+    if s.math_calc_b_field.value.trim().is_empty() { s.math_calc_b_field.set(core.format_number(s.math_calc_b)) }
+    if !s.math_calc.valid {
+        s.math_calc = core.run_calculus(s.math_calc_field.value, s.math_calc_a, s.math_calc_b)
+    }
+    s.math_reg = s.wb.run_regression(sh, s.math_reg_x, s.math_reg_y, s.math_reg_kind)
+    s.math_fft = s.wb.run_fft_opts(sh, s.math_fft_col, s.math_fft_hann, 32.0)
+    if !s.math_ode.valid {
+        math_run_ode_preset(mut s, s.math_ode_preset)
+    }
+}
+
+fn handle_panel_msg(mut s: AppModel, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Option<Msg> {
+    match msg {
+        .ToggleWhatIf => {
+            close_all_popovers(mut s)
+            if s.whatif_open {
+                whatif_revert_preview(mut s)
+                s.whatif_open = false
+                s.status_msg = "Ya Öyle Olsaydı paneli kapatıldı"
+            } else {
+                s.profile_open = false
+                s.chart_open = false
+                s.ie_open = false
+                s.math_open = false
+                whatif_init_for_active(mut s)
+                s.whatif_open = true
+            }
+        }
+        .RetargetWhatIf => {
+            if s.whatif_open {
+                whatif_revert_preview(mut s)
+                whatif_init_for_active(mut s)
+            }
+        }
+        .SetWhatIfTab { tab } => {
+            // Preserve live slider preview deltas across What-If tab switches
+            let saved_deltas: Vec<i32> = []
+            for d in s.whatif_drivers { saved_deltas.push(d.delta_pct) }
+            if tab is .Tornado {
+                whatif_revert_preview(mut s)
+                s.whatif_tornado = s.wb.run_tornado(s.whatif_sheet, s.whatif_target, s.whatif_shock.to_f64(), 6u64)
+                whatif_reapply_deltas(mut s, saved_deltas.view_of())
+            } else if tab is .MonteCarlo {
+                if s.whatif_mc.trials == 0u32 && s.whatif_drivers.len() > 0u64 {
+                    whatif_revert_preview(mut s)
+                    s.whatif_mc = s.wb.run_monte_carlo(s.whatif_sheet, s.whatif_target, s.whatif_drivers.view_of(), s.whatif_mc_spread.to_f64(), 500u32)
+                    whatif_reapply_deltas(mut s, saved_deltas.view_of())
+                }
+            } else if tab is .Matrix2D {
+                whatif_revert_preview(mut s)
+                whatif_refresh_matrix(mut s)
+                whatif_reapply_deltas(mut s, saved_deltas.view_of())
+            }
+            s.whatif_tab = tab
+        }
+        .SetWhatIfDriverDelta { idx, delta_pct } => {
+            if idx < s.whatif_drivers.len() {
+                let clamped = if delta_pct < -50i32 { -50i32 } else if delta_pct > 50i32 { 50i32 } else { delta_pct }
+                s.whatif_drivers[idx].delta_pct = clamped
+                let drv = s.whatif_drivers[idx]
+                let new_v = drv.base_val * (1.0 + clamped.to_f64() / 100.0)
+                s.wb.set_cell(drv.sheet_idx, drv.coord, if clamped == 0i32 { drv.orig_raw.clone() } else { core.format_number(new_v) })
+                whatif_trim_undo_to_base(mut s)
+                sync_formula_from_active(mut s)
+            }
+        }
+        .NudgeWhatIfDriver { idx, step } => {
+            if idx < s.whatif_drivers.len() {
+                let next = s.whatif_drivers[idx].delta_pct + step
+                let clamped = if next < -50i32 { -50i32 } else if next > 50i32 { 50i32 } else { next }
+                s.whatif_drivers[idx].delta_pct = clamped
+                let drv = s.whatif_drivers[idx]
+                let new_v = drv.base_val * (1.0 + clamped.to_f64() / 100.0)
+                s.wb.set_cell(drv.sheet_idx, drv.coord, if clamped == 0i32 { drv.orig_raw.clone() } else { core.format_number(new_v) })
+                whatif_trim_undo_to_base(mut s)
+                sync_formula_from_active(mut s)
+            }
+        }
+        .ResetWhatIf => {
+            whatif_revert_preview(mut s)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Ya Öyle Olsaydı değerleri sıfırlandı"
+        }
+        .ApplyWhatIf => {
+            // Re-apply non-zero deltas as clean Undo entries, then refresh base snapshot
+            let changed: u32 = 0u32
+            let i: u64 = 0u64
+            while i < s.whatif_drivers.len() {
+                if s.whatif_drivers[i].delta_pct != 0i32 {
+                    let drv = s.whatif_drivers[i]
+                    let new_v = drv.base_val * (1.0 + drv.delta_pct.to_f64() / 100.0)
+                    let new_raw = core.format_number(new_v)
+                    // Revert silently first so Undo captures original -> new_raw
+                    s.wb.set_cell(drv.sheet_idx, drv.coord, drv.orig_raw.clone())
+                    whatif_trim_undo_to_base(mut s)
+                    s.wb.set_cell(drv.sheet_idx, drv.coord, new_raw.clone())
+                    s.whatif_undo_base = s.wb.undo_stack.len()
+                    s.whatif_drivers[i].base_val = new_v
+                    s.whatif_drivers[i].orig_raw = new_raw
+                    s.whatif_drivers[i].delta_pct = 0i32
+                    changed += 1u32
+                }
+                i += 1u64
+            }
+            s.whatif_base_out = match s.wb.get_value(s.whatif_sheet, s.whatif_target) {
+                .Number { v } => v,
+                _ => s.whatif_base_out,
+            }
+            s.whatif_tornado = s.wb.run_tornado(s.whatif_sheet, s.whatif_target, s.whatif_shock.to_f64(), 6u64)
+            sync_formula_from_active(mut s)
+            s.status_msg = if changed > 0u32 { "Ya Öyle Olsaydı: ${changed} girdi tabloya uygulandı (Ctrl+Z ile geri alınabilir)" } else { "Uygulanacak değişiklik yok" }
+        }
+        .SetTornadoShock { pct } => {
+            s.whatif_shock = pct
+            whatif_revert_preview(mut s)
+            s.whatif_tornado = s.wb.run_tornado(s.whatif_sheet, s.whatif_target, pct.to_f64(), 6u64)
+            s.status_msg = "Kasırga duyarlılık analizi (±%${pct}) güncellendi"
+        }
+        .RunMonteCarlo { spread_pct } => {
+            s.whatif_mc_spread = spread_pct
+            whatif_revert_preview(mut s)
+            s.whatif_mc = s.wb.run_monte_carlo(s.whatif_sheet, s.whatif_target, s.whatif_drivers.view_of(), spread_pct.to_f64(), 500u32)
+            s.status_msg = "Monte Carlo tamamlandı (${s.whatif_mc.trials} yerel tur · ±%${spread_pct})"
+        }
+        .SaveCurrentScenario => {
+            if s.whatif_drivers.len() > 0u64 {
+                let deltas: Vec<i32> = []
+                for d in s.whatif_drivers { deltas.push(d.delta_pct) }
+                let cur_out: f64 = match s.wb.get_value(s.whatif_sheet, s.whatif_target) {
+                    .Number { v } => v,
+                    _ => s.whatif_base_out,
+                }
+                let n = s.whatif_scenarios.len() + 1u64
+                s.whatif_scenarios.push(core.SavedScenario {
+                    name: "Senaryo ${n}",
+                    deltas: move deltas,
+                    output_val: cur_out,
+                    delta_vs_base: cur_out - s.whatif_base_out,
+                })
+                s.status_msg = "Senaryo ${n} kaydedildi"
+            }
+        }
+        .CreatePresetScenarios => {
+            if s.whatif_drivers.len() > 0u64 {
+                whatif_revert_preview(mut s)
+                let dn = s.whatif_drivers.len()
+                let presets: [(str, i32); 3] = [("Kötümser (-%20)", -20i32), ("Baz (%0)", 0i32), ("İyimser (+%20)", 20i32)]
+                s.whatif_scenarios.clear()
+                for (pname, ppct) in presets {
+                    let dl: Vec<i32> = []
+                    let k: u64 = 0u64
+                    while k < dn { dl.push(ppct); k += 1u64 }
+                    let ov = s.wb.eval_scenario_output(s.whatif_sheet, s.whatif_target, s.whatif_drivers.view_of(), dl.view_of())
+                    s.whatif_scenarios.push(core.SavedScenario {
+                        name: pname.clone(),
+                        deltas: move dl,
+                        output_val: ov,
+                        delta_vs_base: ov - s.whatif_base_out,
+                    })
+                }
+                s.status_msg = "3 klasik senaryo (Kötümser / Baz / İyimser) oluşturuldu"
+            }
+        }
+        .LoadScenario { idx } => {
+            if idx < s.whatif_scenarios.len() {
+                let sc_name = s.whatif_scenarios[idx].name.clone()
+                let i: u64 = 0u64
+                while i < s.whatif_drivers.len() && i < s.whatif_scenarios[idx].deltas.len() {
+                    let dp = s.whatif_scenarios[idx].deltas[i]
+                    s.whatif_drivers[i].delta_pct = dp
+                    let drv = s.whatif_drivers[i]
+                    let nv = drv.base_val * (1.0 + dp.to_f64() / 100.0)
+                    s.wb.set_cell(drv.sheet_idx, drv.coord, if dp == 0i32 { drv.orig_raw.clone() } else { core.format_number(nv) })
+                    i += 1u64
+                }
+                whatif_trim_undo_to_base(mut s)
+                sync_formula_from_active(mut s)
+                s.status_msg = "Senaryo yüklendi: ${sc_name}"
+            }
+        }
+        .DeleteScenario { idx } => {
+            if idx < s.whatif_scenarios.len() {
+                let next: Vec<core.SavedScenario> = []
+                let i: u64 = 0u64
+                for sc in move std.mem.take(mut s.whatif_scenarios) {
+                    if i != idx { next.push(move sc) }
+                    i += 1u64
+                }
+                s.whatif_scenarios = move next
+            }
+        }
+        .ExportScenarioSheet => {
+            if s.whatif_scenarios.len() > 0u64 {
+                whatif_revert_preview(mut s)
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
+                let sh = s.wb.create_scenario_summary_sheet(s.whatif_target_label, s.whatif_base_out, s.whatif_drivers.view_of(), s.whatif_scenarios.view_of())
+                finish_created_sheet(mut s, prev_sh, sh, prev_cnt, undo_before)
+                s.whatif_open = false
+                s.status_msg = "Senaryo Özeti sayfası oluşturuldu"
+            }
+        }
+        .CycleMatrixRowDriver => {
+            if s.whatif_drivers.len() > 0u64 {
+                s.whatif_mat_row_idx = (s.whatif_mat_row_idx + 1u64) % s.whatif_drivers.len()
+                whatif_refresh_matrix(mut s)
+            }
+        }
+        .CycleMatrixColDriver => {
+            if s.whatif_drivers.len() > 0u64 {
+                s.whatif_mat_col_idx = (s.whatif_mat_col_idx + 1u64) % s.whatif_drivers.len()
+                whatif_refresh_matrix(mut s)
+            }
+        }
+        .ExportMatrixSheet => {
+            if s.whatif_matrix.valid {
+                whatif_revert_preview(mut s)
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
+                let sh = s.wb.create_sensitivity_sheet(s.whatif_target_label, s.whatif_matrix)
+                finish_created_sheet(mut s, prev_sh, sh, prev_cnt, undo_before)
+                s.whatif_open = false
+                s.status_msg = "Duyarlılık Matrisi sayfası oluşturuldu"
+            }
+        }
+        .ToggleIePanel => {
+            close_all_popovers(mut s)
+            if s.ie_open {
+                s.ie_open = false
+                s.status_msg = "Endüstri Mühendisliği paneli kapatıldı"
+            } else {
+                if s.whatif_open { whatif_revert_preview(mut s); s.whatif_open = false }
+                s.profile_open = false
+                s.chart_open = false
+                s.math_open = false
+                ie_refresh(mut s)
+                s.ie_open = true
+                s.status_msg = "Endüstri Mühendisliği paketi açıldı (Pareto / SPC / Simplex LP)"
+            }
+        }
+        .SetIeTab { tab } => {
+            s.ie_tab = tab
+            ie_refresh(mut s)
+        }
+        .CycleIeLabelCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.ie_label_col = (s.ie_label_col + 1u32) % lim
+            ie_refresh(mut s)
+        }
+        .CycleIeValCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.ie_val_col = (s.ie_val_col + 1u32) % lim
+            ie_refresh(mut s)
+        }
+        .ExportParetoSheet => {
+            if s.ie_pareto.items.len() > 0u64 {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
+                let sh = s.wb.create_pareto_sheet(s.ie_pareto)
+                finish_created_sheet(mut s, prev_sh, sh, prev_cnt, undo_before)
+                s.ie_open = false
+                s.status_msg = "Pareto 80-20 sayfası oluşturuldu"
+            }
+        }
+        .ExportSpcSheet => {
+            if s.ie_spc.n >= 2u32 && s.ie_spc.points.len() >= 1u64 {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
+                let sh = s.wb.create_spc_sheet(s.ie_spc)
+                finish_created_sheet(mut s, prev_sh, sh, prev_cnt, undo_before)
+                s.ie_open = false
+                s.status_msg = "SPC Kontrol sayfası oluşturuldu"
+            }
+        }
+        .IeLslChange { change } => {
+            let _ = s.ie_lsl_field.apply_change(change)
+        }
+        .IeUslChange { change } => {
+            let _ = s.ie_usl_field.apply_change(change)
+        }
+        .ApplyIeSpec => {
+            ie_refresh(mut s)
+            s.status_msg = if s.ie_spc.has_spec {
+                "SPC spesifikasyon uygulandı · Cp=${core.format_number(std.f64.round(s.ie_spc.cp * 100.0) / 100.0)} · Cpk=${core.format_number(std.f64.round(s.ie_spc.cpk * 100.0) / 100.0)} · Pp=${core.format_number(std.f64.round(s.ie_spc.pp * 100.0) / 100.0)} · Ppk=${core.format_number(std.f64.round(s.ie_spc.ppk * 100.0) / 100.0)}"
+            } else {
+                "Geçerli sayısal LSL < USL girin"
+            }
+            cmds.focus(ui.Id.none())
+        }
+        .CycleIeSpcSubgroup => {
+            s.ie_spc_subgroup = if s.ie_spc_subgroup >= 5u32 { 1u32 } else { s.ie_spc_subgroup + 1u32 }
+            ie_refresh(mut s)
+            s.status_msg = if s.ie_spc.subgroup_size > 1u32 {
+                "SPC kontrol grafiği: Xbar-R (n=${s.ie_spc.subgroup_size})"
+            } else {
+                "SPC kontrol grafiği: I-MR (n=1)"
+            }
+        }
+        .RunIeLpPreset { preset } => {
+            s.ie_lp_preset = preset
+            s.ie_lp_source = 0u8
+            s.ie_lp_max = true
+            s.ie_lp_msg = ""
+            let prob = core.make_ie_lp_preset(preset)
+            prob.maximize = true
+            s.ie_lp = core.solve_general_lp(prob)
+            s.status_msg = ie_lp_result_msg(s.ie_lp.optimal, s.ie_lp.is_max, s.ie_lp.optimal_z, s.ie_lp.iterations, s.ie_lp.infeasible, s.ie_lp.unbounded)
+        }
+        .ReadIeLpFromSheet => {
+            let sh = s.wb.active_sheet
+            if core.parse_lp_from_sheet(s.wb, sh) is .Some(prob) {
+                s.ie_lp_source = 1u8
+                s.ie_lp_max = prob.maximize
+                s.ie_lp_msg = ""
+                s.ie_lp = core.solve_general_lp(prob)
+                s.status_msg = ie_lp_result_msg(s.ie_lp.optimal, s.ie_lp.is_max, s.ie_lp.optimal_z, s.ie_lp.iterations, s.ie_lp.infeasible, s.ie_lp.unbounded)
+            } else {
+                s.ie_lp_source = 2u8
+                s.ie_lp = core.LpSolution {}
+                s.ie_lp_msg = "Geçerli LP tablosu bulunamadı: satır 1'de Kısıt/Amaç, x1..xn, İşaret (<=, >=, =), RHS başlıkları ve bir Amaç/MAX/MIN satırı gerekli."
+                s.status_msg = "LP tablosu okunamadı: aktif sayfada geçerli bir LP tablosu yok"
+            }
+        }
+        .ToggleIeLpMaximize => {
+            s.ie_lp_max = !s.ie_lp_max
+            if s.ie_lp_source == 0u8 {
+                let prob = core.make_ie_lp_preset(s.ie_lp_preset)
+                prob.maximize = s.ie_lp_max
+                s.ie_lp = core.solve_general_lp(prob)
+                s.ie_lp_msg = ""
+                s.status_msg = ie_lp_result_msg(s.ie_lp.optimal, s.ie_lp.is_max, s.ie_lp.optimal_z, s.ie_lp.iterations, s.ie_lp.infeasible, s.ie_lp.unbounded)
+            } else if s.ie_lp_source == 1u8 {
+                let sh = s.wb.active_sheet
+                if core.parse_lp_from_sheet(s.wb, sh) is .Some(prob2) {
+                    prob2.maximize = s.ie_lp_max
+                    s.ie_lp = core.solve_general_lp(prob2)
+                    s.ie_lp_msg = ""
+                    s.status_msg = ie_lp_result_msg(s.ie_lp.optimal, s.ie_lp.is_max, s.ie_lp.optimal_z, s.ie_lp.iterations, s.ie_lp.infeasible, s.ie_lp.unbounded)
+                } else {
+                    s.ie_lp_source = 2u8
+                    s.ie_lp = core.LpSolution {}
+                    s.ie_lp_msg = "Geçerli LP tablosu bulunamadı: satır 1'de Kısıt/Amaç, x1..xn, İşaret (<=, >=, =), RHS başlıkları ve bir Amaç/MAX/MIN satırı gerekli."
+                    s.status_msg = "LP tablosu okunamadı: aktif sayfada geçerli bir LP tablosu yok"
+                }
+            } else {
+                s.status_msg = "Önce bir LP modeli seçin veya Sayfadan Oku ile geçerli bir tablo yükleyin"
+            }
+        }
+        .ExportLpSheet => {
+            if s.ie_lp.optimal || s.ie_lp.infeasible || s.ie_lp.unbounded {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
+                let sh = s.wb.create_lp_sheet(s.ie_lp)
+                finish_created_sheet(mut s, prev_sh, sh, prev_cnt, undo_before)
+                s.ie_open = false
+                s.status_msg = "LP Çözüm sayfası oluşturuldu"
+            }
+        }
+        .ToggleMathPanel => {
+            close_all_popovers(mut s)
+            if s.math_open {
+                s.math_open = false
+                s.status_msg = "Yüksek Matematik Laboratuvarı kapatıldı"
+            } else {
+                if s.whatif_open { whatif_revert_preview(mut s); s.whatif_open = false }
+                s.profile_open = false
+                s.chart_open = false
+                s.ie_open = false
+                math_refresh(mut s)
+                s.math_open = true
+                s.status_msg = "Yüksek Matematik Laboratuvarı açıldı"
+            }
+        }
+        .OpenMathTab { tab } => {
+            close_all_popovers(mut s)
+            if s.whatif_open { whatif_revert_preview(mut s); s.whatif_open = false }
+            s.profile_open = false
+            s.chart_open = false
+            s.ie_open = false
+            s.math_tab = tab
+            if tab is .FftOde { s.math_is_ode = false }
+            math_refresh(mut s)
+            s.math_open = true
+            s.status_msg = match tab {
+                .Matrix => "Matris & Lineer Cebir laboratuvarı hazır"
+                .Calculus => "Kalkülüs (Türev, Simpson İntegral, Kök Bulucu) hazır"
+                .Regression => "Eğri Uydurma & Regresyon laboratuvarı hazır"
+                .FftOde => "Radix-2 FFT Spektrum analizi hazır"
+            }
+        }
+        .OpenMathOde => {
+            close_all_popovers(mut s)
+            if s.whatif_open { whatif_revert_preview(mut s); s.whatif_open = false }
+            s.profile_open = false
+            s.chart_open = false
+            s.ie_open = false
+            s.math_tab = .FftOde
+            s.math_is_ode = true
+            math_refresh(mut s)
+            s.math_open = true
+            s.status_msg = "Diferansiyel Denklem Çözücü (RK4) hazır"
+        }
+        .RefreshMathMatrix => {
+            s.math_matrix = s.wb.analyze_matrix_selection(s.wb.active_sheet, s.selection_range())
+            s.status_msg = "Matris güncellendi (${s.math_matrix.rows}×${s.math_matrix.cols})"
+        }
+        .ExportMathMatrixSheet => {
+            if s.math_matrix.rows > 0u64 {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
+                let sh = s.wb.create_matrix_sheet(s.math_matrix)
+                finish_created_sheet(mut s, prev_sh, sh, prev_cnt, undo_before)
+                s.math_open = false
+                s.status_msg = "Matris Sonuç sayfası oluşturuldu"
+            }
+        }
+        .CalcExprChange { change } => {
+            let is_edit = !(change.operation is .Select)
+            let _ = s.math_calc_field.apply_change(change)
+            if is_edit { s.math_calc_preset = 255u8 }
+        }
+        .CalcAChange { change } => {
+            let _ = s.math_calc_a_field.apply_change(change)
+        }
+        .CalcBChange { change } => {
+            let _ = s.math_calc_b_field.apply_change(change)
+        }
+        .PickCalcPreset { preset } => {
+            s.math_calc_preset = preset
+            if preset == 0u8 {
+                s.math_calc_field.set("x^2 - 4")
+                s.math_calc_a = -3.0
+                s.math_calc_b = 3.0
+            } else if preset == 1u8 {
+                s.math_calc_field.set("sin(x) + 0.3*x")
+                s.math_calc_a = -4.0
+                s.math_calc_b = 4.0
+            } else {
+                s.math_calc_field.set("exp(-0.5*x^2)")
+                s.math_calc_a = -3.0
+                s.math_calc_b = 3.0
+            }
+            s.math_calc_a_field.set(core.format_number(s.math_calc_a))
+            s.math_calc_b_field.set(core.format_number(s.math_calc_b))
+            s.math_calc = core.run_calculus(s.math_calc_field.value, s.math_calc_a, s.math_calc_b)
+            s.status_msg = "Kalkülüs hesaplandı: f(x) = ${s.math_calc_field.value}"
+        }
+        .RunCalculus => {
+            let expr = s.math_calc_field.value.trim()
+            if expr.is_empty() {
+                s.math_calc_field.set("x^2 - 4")
+            }
+            if core.parse_f64_strict(s.math_calc_a_field.value.trim()) is .Some(av) { s.math_calc_a = av }
+            if core.parse_f64_strict(s.math_calc_b_field.value.trim()) is .Some(bv) { s.math_calc_b = bv }
+            s.math_calc = core.run_calculus(s.math_calc_field.value, s.math_calc_a, s.math_calc_b)
+            s.status_msg = if s.math_calc.valid {
+                "Kalkülüs tamamlandı · ∫ = ${core.format_number(std.f64.round(s.math_calc.integral * 1000.0) / 1000.0)}"
+            } else if !s.math_calc.error_msg.is_empty() {
+                s.math_calc.error_msg.clone()
+            } else {
+                "Kalkülüs ifadesi ayrıştırılamadı"
+            }
+            cmds.focus(ui.Id.none())
+        }
+        .ExportCalculusSheet => {
+            if s.math_calc.valid {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
+                let sh = s.wb.create_calculus_sheet(s.math_calc)
+                finish_created_sheet(mut s, prev_sh, sh, prev_cnt, undo_before)
+                s.math_open = false
+                s.status_msg = "Kalkülüs sayfası oluşturuldu"
+            }
+        }
+        .CycleRegXCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.math_reg_x = (s.math_reg_x + 1u32) % lim
+            s.math_reg = s.wb.run_regression(s.wb.active_sheet, s.math_reg_x, s.math_reg_y, s.math_reg_kind)
+        }
+        .CycleRegYCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.math_reg_y = (s.math_reg_y + 1u32) % lim
+            s.math_reg = s.wb.run_regression(s.wb.active_sheet, s.math_reg_x, s.math_reg_y, s.math_reg_kind)
+        }
+        .SetRegKind { kind } => {
+            s.math_reg_kind = kind
+            s.math_reg = s.wb.run_regression(s.wb.active_sheet, s.math_reg_x, s.math_reg_y, s.math_reg_kind)
+            s.status_msg = "Regresyon modeli: ${kind.label()}"
+        }
+        .ExportRegSheet => {
+            if s.math_reg.valid {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
+                let sh = s.wb.create_regression_sheet(s.math_reg)
+                finish_created_sheet(mut s, prev_sh, sh, prev_cnt, undo_before)
+                s.math_open = false
+                s.status_msg = "Regresyon sayfası oluşturuldu"
+            }
+        }
+        .RunMultiOls => {
+            let sh = s.wb.active_sheet
+            let (_mr, mc) = s.wb.sheet_bounds(sh)
+            let x_cols: Vec<u32> = []
+            let c: u32 = 0u32
+            while c < mc {
+                if c != s.math_reg_y && (s.wb.get_value(sh, core.CellCoord.new(1u32, c)) is .Number { .. }) {
+                    x_cols.push(c)
+                }
+                c += 1u32
+            }
+            let ols = s.wb.run_ols_multi(sh, x_cols.view_of(), s.math_reg_y)
+            if ols.valid {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
+                let osh = s.wb.create_ols_sheet(ols)
+                finish_created_sheet(mut s, prev_sh, osh, prev_cnt, undo_before)
+                s.math_open = false
+                s.status_msg = "Çoklu OLS tamamlandı · Adj R² = ${core.format_number(std.f64.round(ols.adj_r2 * 10000.0) / 10000.0)} · F = ${core.format_number(std.f64.round(ols.f_stat * 100.0) / 100.0)}"
+            } else {
+                s.status_msg = "Çoklu OLS için Y dışında yeterli sayısal bağımsız sütun ve gözlem (N > k + 1) gerekir"
+            }
+        }
+        .SetFftOdeSub { is_ode } => {
+            s.math_is_ode = is_ode
+            if is_ode {
+                if !s.math_ode.valid { math_run_ode_preset(mut s, s.math_ode_preset) }
+            } else {
+                s.math_fft = s.wb.run_fft_opts(s.wb.active_sheet, s.math_fft_col, s.math_fft_hann, 32.0)
+            }
+        }
+        .CycleFftCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.math_fft_col = (s.math_fft_col + 1u32) % lim
+            s.math_fft = s.wb.run_fft_opts(s.wb.active_sheet, s.math_fft_col, s.math_fft_hann, 32.0)
+        }
+        .ToggleFftHann => {
+            s.math_fft_hann = !s.math_fft_hann
+            s.math_fft = s.wb.run_fft_opts(s.wb.active_sheet, s.math_fft_col, s.math_fft_hann, 32.0)
+            s.status_msg = if s.math_fft_hann { "FFT Hann penceresi açıldı (spektral sızıntı azaltıldı)" } else { "FFT dikdörtgen pencere" }
+        }
+        .PickOdePreset { preset } => {
+            s.math_ode_preset = preset
+            math_run_ode_preset(mut s, preset)
+            s.status_msg = "ODE (RK4) çözüldü: ${s.math_ode.title}"
+        }
+        .OdeExprChange { change } => {
+            let is_edit = !(change.operation is .Select)
+            let _ = s.math_ode_expr_field.apply_change(change)
+            if is_edit { s.math_ode_preset = 255u8 }
+        }
+        .OdeY0Change { change } => {
+            let _ = s.math_ode_y0_field.apply_change(change)
+        }
+        .OdeT1Change { change } => {
+            let _ = s.math_ode_t1_field.apply_change(change)
+        }
+        .RunCustomOde => {
+            let expr = s.math_ode_expr_field.value.trim()
+            let y0 = core.parse_f64_strict(s.math_ode_y0_field.value.trim()) ?? 1.0
+            let t1 = core.parse_f64_strict(s.math_ode_t1_field.value.trim()) ?? 10.0
+            s.math_ode = core.run_ode_rk4("Özel ODE", expr, 0.0, t1, y0, 80u32)
+            s.status_msg = if s.math_ode.valid {
+                "ODE (RK4) çözüldü: y(${core.format_number(t1)}) = ${core.format_number(std.f64.round(s.math_ode.y_end * 10000.0) / 10000.0)}"
+            } else {
+                "ODE ifadesi çözülemedi (t, y değişkenleri ve t₁ > 0 kullanın)"
+            }
+            cmds.focus(ui.Id.none())
+        }
+        .ExportFftSheet => {
+            if s.math_fft.mags.len() > 0u64 {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
+                let sh = s.wb.create_fft_sheet(s.math_fft)
+                finish_created_sheet(mut s, prev_sh, sh, prev_cnt, undo_before)
+                s.math_open = false
+                s.status_msg = "FFT Spektrum sayfası oluşturuldu"
+            }
+        }
+        .ExportOdeSheet => {
+            if s.math_ode.valid {
+                let prev_sh = s.wb.active_sheet
+                let prev_cnt = s.wb.sheets.len()
+                let undo_before = s.wb.undo_stack.len()
+                let sh = s.wb.create_ode_sheet(s.math_ode)
+                finish_created_sheet(mut s, prev_sh, sh, prev_cnt, undo_before)
+                s.math_open = false
+                s.status_msg = "ODE (RK4) sayfası oluşturuldu"
+            }
+        }
+        .InsertMathFormula { tpl } => {
+            s.formula_field.set(tpl.clone())
+            s.formula_dirty = true
+            cmds.focus(formula_input_id())
+            s.status_msg = "Formül şablonu eklendi (${tpl}) — Enter ile uygulayın"
+        }
+        other => return .Some(move other),
+    }
+    .None
+}

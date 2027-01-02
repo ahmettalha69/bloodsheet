@@ -460,24 +460,45 @@ test "asama 0 encrypted bsheet roundtrip preserves cell notes" {
     assert wb2.get_note(0u64, core.CellCoord.new(1u32, 0u32)) == "Gizli not: ğüşiöç & <tag>"
 }
 
-test "asama 0 xlsx rich text comments import via rels and fallback" {
-    let content_types = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Override PartName=\"/xl/comments1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml\"/></Types>")
-    let root_rels = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")
-    let wb_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Notlar\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>")
-    let wb_rels = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>")
-    let sheet_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"2\"><c r=\"B2\" t=\"inlineStr\"><is><t>Değer</t></is></c></row></sheetData></worksheet>")
-    let sheet_rels = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"../comments1.xml\"/></Relationships>")
-    let comments_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><authors><author>Excel</author></authors><commentList><comment ref=\"B2\" authorId=\"0\"><text><r><t>Satır 1: </t></r><r><t>Detay &amp; Not</t></r></text></comment></commentList></comments>")
+priv fn build_test_xlsx_zip(
+    wb_xml: str,
+    wb_rels: str,
+    content_types_overrides: str,
+    parts: [(str, str)],
+) -> Vec<u8> fails { IoCodecError } {
+    let ct_str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>${content_types_overrides}</Types>"
+    let root_rels_str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
 
     let archive = zip.Archive.new()
-    try { archive.put("[Content_Types].xml", content_types.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("_rels/.rels", root_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/workbook.xml", wb_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/_rels/workbook.xml.rels", wb_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/worksheets/sheet1.xml", sheet_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/comments1.xml", comments_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    let bytes = zip.Archive.to_bytes(archive)
+    let ct = std.bytes.of_str(ct_str)
+    let rr = std.bytes.of_str(root_rels_str)
+    let wb_b = std.bytes.of_str(wb_xml)
+    let wr_b = std.bytes.of_str(wb_rels)
+    try { archive.put("[Content_Types].xml", ct.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("_rels/.rels", rr.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/workbook.xml", wb_b.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/_rels/workbook.xml.rels", wr_b.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    for part in parts {
+        let pb = std.bytes.of_str(part.1)
+        try { archive.put(part.0, pb.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    }
+    zip.Archive.to_bytes(archive)
+}
+
+test "asama 0 xlsx rich text comments import via rels and fallback" {
+    let ct_comments = "<Override PartName=\"/xl/comments1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml\"/>"
+    let wb_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Notlar\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+    let wb_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>"
+    let sheet_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"2\"><c r=\"B2\" t=\"inlineStr\"><is><t>Değer</t></is></c></row></sheetData></worksheet>"
+    let sheet_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"../comments1.xml\"/></Relationships>"
+    let comments_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><authors><author>Excel</author></authors><commentList><comment ref=\"B2\" authorId=\"0\"><text><r><t>Satır 1: </t></r><r><t>Detay &amp; Not</t></r></text></comment></commentList></comments>"
+
+    let parts1: Vec<(str, str)> = [
+        ("xl/worksheets/sheet1.xml", sheet_xml.clone()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.clone()),
+        ("xl/comments1.xml", comments_xml.clone()),
+    ]
+    let bytes = build_test_xlsx_zip(wb_xml, wb_rels, ct_comments, parts1.view_of())?
 
     let wb = core.Workbook.new()
     let st = import_xlsx_bytes(mut wb, bytes.view_of())?
@@ -486,14 +507,11 @@ test "asama 0 xlsx rich text comments import via rels and fallback" {
     assert wb.get_display(0u64, core.CellCoord.new(1u32, 1u32)) == "Değer"
 
     // Fallback path: no worksheet rels, conventional xl/comments1.xml lookup
-    let archive2 = zip.Archive.new()
-    try { archive2.put("[Content_Types].xml", content_types.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive2.put("_rels/.rels", root_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive2.put("xl/workbook.xml", wb_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive2.put("xl/_rels/workbook.xml.rels", wb_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive2.put("xl/worksheets/sheet1.xml", sheet_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive2.put("xl/comments1.xml", comments_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    let bytes2 = zip.Archive.to_bytes(archive2)
+    let parts2: Vec<(str, str)> = [
+        ("xl/worksheets/sheet1.xml", sheet_xml.clone()),
+        ("xl/comments1.xml", comments_xml.clone()),
+    ]
+    let bytes2 = build_test_xlsx_zip(wb_xml, wb_rels, ct_comments, parts2.view_of())?
 
     let wb2 = core.Workbook.new()
     let st2 = import_xlsx_bytes(mut wb2, bytes2.view_of())?
@@ -501,18 +519,15 @@ test "asama 0 xlsx rich text comments import via rels and fallback" {
     assert wb2.get_note(0u64, core.CellCoord.new(1u32, 1u32)) == "Satır 1: Detay & Not"
 
     // Multi-sheet Excel layout: Sheet 1 has no comments, Sheet 2 links ../comments1.xml via sheet2.xml.rels
-    let wb_xml2 = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Bos\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Notlu\" sheetId=\"2\" r:id=\"rId2\"/></sheets></workbook>")
-    let wb_rels2 = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet2.xml\"/></Relationships>")
-    let archive3 = zip.Archive.new()
-    try { archive3.put("[Content_Types].xml", content_types.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive3.put("_rels/.rels", root_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive3.put("xl/workbook.xml", wb_xml2.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive3.put("xl/_rels/workbook.xml.rels", wb_rels2.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive3.put("xl/worksheets/sheet1.xml", sheet_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive3.put("xl/worksheets/sheet2.xml", sheet_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive3.put("xl/worksheets/_rels/sheet2.xml.rels", sheet_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive3.put("xl/comments1.xml", comments_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    let bytes3 = zip.Archive.to_bytes(archive3)
+    let wb_xml2 = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Bos\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Notlu\" sheetId=\"2\" r:id=\"rId2\"/></sheets></workbook>"
+    let wb_rels2 = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet2.xml\"/></Relationships>"
+    let parts3: Vec<(str, str)> = [
+        ("xl/worksheets/sheet1.xml", sheet_xml.clone()),
+        ("xl/worksheets/sheet2.xml", sheet_xml),
+        ("xl/worksheets/_rels/sheet2.xml.rels", sheet_rels),
+        ("xl/comments1.xml", comments_xml),
+    ]
+    let bytes3 = build_test_xlsx_zip(wb_xml2, wb_rels2, ct_comments, parts3.view_of())?
 
     let wb3 = core.Workbook.new()
     let st3 = import_xlsx_bytes(mut wb3, bytes3.view_of())?
@@ -522,27 +537,19 @@ test "asama 0 xlsx rich text comments import via rels and fallback" {
 }
 
 test "xlsx import report: shared formulas, dynamic arrays, dropped parts, value mismatch, OLE-CFB" {
-    let content_types = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/></Types>")
-    let root_rels = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")
-    let wb_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Veri\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Gizli\" sheetId=\"2\" state=\"hidden\" r:id=\"rId2\"/></sheets><definedNames><definedName name=\"_xlnm.Print_Area\">Veri!$$A$$1:$$B$$5</definedName></definedNames></workbook>")
-    let wb_rels = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet2.xml\"/></Relationships>")
-    let sheet1_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheetData><row r=\"1\"><c r=\"A1\"><v>10</v></c><c r=\"B1\"><f t=\"shared\" ref=\"B1:B3\" si=\"0\">A1*2</f><v>20</v></c><c r=\"C1\" cm=\"1\"><f t=\"array\" ref=\"C1:C3\">_xlfn._xlws.SORT(A1:A3)</f><v>10</v></c><c r=\"D1\"><f t=\"array\" ref=\"D1:D2\">A1:A2*3</f><v>30</v></c><c r=\"E1\"><f>SUM(A1:A3)</f><v>999</v></c></row><row r=\"2\"><c r=\"A2\"><v>20</v></c><c r=\"B2\"><f t=\"shared\" si=\"0\"/><v>40</v></c><c r=\"C2\"><v>20</v></c></row><row r=\"3\"><c r=\"A3\"><v>30</v></c><c r=\"B3\"><f t=\"shared\" si=\"0\"/><v>60</v></c><c r=\"C3\"><v>30</v></c></row><row r=\"4\"><c r=\"B4\"><f t=\"shared\" si=\"99\"/><v>123</v></c></row></sheetData><hyperlinks><hyperlink ref=\"A1\" r:id=\"rId1\"/></hyperlinks></worksheet>")
-    let sheet2_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>")
-    let chart_bytes = std.bytes.of_str("<chart/>")
-    let vba_bytes = std.bytes.of_str("fake-vba")
-    let pivot_bytes = std.bytes.of_str("<pivot/>")
+    let wb_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Veri\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Gizli\" sheetId=\"2\" state=\"hidden\" r:id=\"rId2\"/></sheets><definedNames><definedName name=\"_xlnm.Print_Area\">Veri!$$A$$1:$$B$$5</definedName></definedNames></workbook>"
+    let wb_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet2.xml\"/></Relationships>"
+    let sheet1_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheetData><row r=\"1\"><c r=\"A1\"><v>10</v></c><c r=\"B1\"><f t=\"shared\" ref=\"B1:B3\" si=\"0\">A1*2</f><v>20</v></c><c r=\"C1\" cm=\"1\"><f t=\"array\" ref=\"C1:C3\">_xlfn._xlws.SORT(A1:A3)</f><v>10</v></c><c r=\"D1\"><f t=\"array\" ref=\"D1:D2\">A1:A2*3</f><v>30</v></c><c r=\"E1\"><f>SUM(A1:A3)</f><v>999</v></c></row><row r=\"2\"><c r=\"A2\"><v>20</v></c><c r=\"B2\"><f t=\"shared\" si=\"0\"/><v>40</v></c><c r=\"C2\"><v>20</v></c></row><row r=\"3\"><c r=\"A3\"><v>30</v></c><c r=\"B3\"><f t=\"shared\" si=\"0\"/><v>60</v></c><c r=\"C3\"><v>30</v></c></row><row r=\"4\"><c r=\"B4\"><f t=\"shared\" si=\"99\"/><v>123</v></c></row></sheetData><hyperlinks><hyperlink ref=\"A1\" r:id=\"rId1\"/></hyperlinks></worksheet>"
+    let sheet2_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>"
 
-    let archive = zip.Archive.new()
-    try { archive.put("[Content_Types].xml", content_types.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("_rels/.rels", root_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/workbook.xml", wb_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/_rels/workbook.xml.rels", wb_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/worksheets/sheet1.xml", sheet1_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/worksheets/sheet2.xml", sheet2_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/charts/chart1.xml", chart_bytes.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/vbaProject.bin", vba_bytes.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/pivotTables/pivotTable1.xml", pivot_bytes.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    let bytes = zip.Archive.to_bytes(archive)
+    let parts: Vec<(str, str)> = [
+        ("xl/worksheets/sheet1.xml", sheet1_xml),
+        ("xl/worksheets/sheet2.xml", sheet2_xml),
+        ("xl/charts/chart1.xml", "<chart/>"),
+        ("xl/vbaProject.bin", "fake-vba"),
+        ("xl/pivotTables/pivotTable1.xml", "<pivot/>"),
+    ]
+    let bytes = build_test_xlsx_zip(wb_xml, wb_rels, "", parts.view_of())?
 
     let wb = core.Workbook.new()
     let rep = XlsxImportReport.new()
@@ -730,21 +737,17 @@ test "safe CSV export OWASP formula injection guard and semicolon quoting" {
 }
 
 test "xlsx dxfId conditional formatting colors import and export" {
-    let content_types = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/></Types>")
-    let root_rels = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")
-    let wb_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Veri\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>")
-    let wb_rels = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>")
-    let styles_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font/></fonts><fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills><borders count=\"1\"><border/></borders><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellXfs><dxfs count=\"1\"><dxf><font><color rgb=\"FF9C0006\"/></font><fill><patternFill patternType=\"solid\"><bgColor rgb=\"FFFFC7CE\"/></patternFill></fill></dxf></dxfs></styleSheet>")
-    let sheet_xml = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\"><v>150</v></c></row></sheetData><conditionalFormatting sqref=\"A1:A5\"><cfRule type=\"cellIs\" operator=\"greaterThan\" dxfId=\"0\" priority=\"1\"><formula>100</formula></cfRule></conditionalFormatting></worksheet>")
+    let ct_styles = "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
+    let wb_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Veri\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+    let wb_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>"
+    let styles_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font/></fonts><fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills><borders count=\"1\"><border/></borders><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellXfs><dxfs count=\"1\"><dxf><font><color rgb=\"FF9C0006\"/></font><fill><patternFill patternType=\"solid\"><bgColor rgb=\"FFFFC7CE\"/></patternFill></fill></dxf></dxfs></styleSheet>"
+    let sheet_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\"><v>150</v></c></row></sheetData><conditionalFormatting sqref=\"A1:A5\"><cfRule type=\"cellIs\" operator=\"greaterThan\" dxfId=\"0\" priority=\"1\"><formula>100</formula></cfRule></conditionalFormatting></worksheet>"
 
-    let archive = zip.Archive.new()
-    try { archive.put("[Content_Types].xml", content_types.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("_rels/.rels", root_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/workbook.xml", wb_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/_rels/workbook.xml.rels", wb_rels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/styles.xml", styles_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    try { archive.put("xl/worksheets/sheet1.xml", sheet_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
-    let bytes = zip.Archive.to_bytes(archive)
+    let parts: Vec<(str, str)> = [
+        ("xl/styles.xml", styles_xml),
+        ("xl/worksheets/sheet1.xml", sheet_xml),
+    ]
+    let bytes = build_test_xlsx_zip(wb_xml, wb_rels, ct_styles, parts.view_of())?
 
     let wb = core.Workbook.new()
     let st = import_xlsx_bytes(mut wb, bytes.view_of())?
@@ -813,4 +816,19 @@ test "qa security: json/csv whitespace-prefixed formula injection blocked and sp
     wb_s.set_cell(0u64, core.CellCoord.new(0u32, 1u32), "=SPARKLINE(A1:A2)")
     let safe = export_csv_str(wb_s, 0u64, CsvExportOptions { sanitize_formulas: true, export_formulas: false })
     assert !safe.contains("__SPARK__:")
+}
+
+test "csv import clears stale styles, conditional rules, merges, and freeze panes" {
+    let wb = core.Workbook.with_sample_data()
+    assert wb.sheets[0u64].cell_styles.len() > 0u64
+    assert wb.sheets[0u64].cond_rules.len() > 0u64
+    let raw = std.bytes.of_str("Ad;Tutar\nKalem;250\n")
+    let st = import_csv_bytes(mut wb, 0u64, raw.view_of())?
+    assert st.rows == 2u32
+    assert wb.sheets[0u64].cell_styles.len() == 0u64
+    assert wb.sheets[0u64].cond_rules.len() == 0u64
+    assert wb.sheets[0u64].merges.len() == 0u64
+    assert wb.sheets[0u64].freeze_rows == 0u32
+    assert wb.sheets[0u64].freeze_cols == 0u32
+    assert wb.get_display(0u64, core.CellCoord.new(1u32, 1u32)) == "250"
 }

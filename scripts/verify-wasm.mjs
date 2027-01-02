@@ -1,26 +1,12 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import assert from 'node:assert/strict'
 import {
   ABI_VERSION, HEADER_WORDS, HEADER_BYTES, HEADER, STRIDE, EV, EDIT_OP, A11Y, ROLE,
 } from '../host/vendor/abi.js'
+import { loadBloodSheetWasm } from './lib/wasm.mjs'
 
-const wasmPath = resolve('dist/surface.wasm')
-const bytes = readFileSync(wasmPath)
-const { module, instance } = await WebAssembly.instantiate(bytes, {})
-const e = instance.exports
-
-// 1. Zero Wasm imports (strict sandbox isolation)
-assert.equal(WebAssembly.Module.imports(module).length, 0, 'Wasm module must have zero imports')
-
-const encoder = new TextEncoder()
-const decoder = new TextDecoder('utf-8')
-
-function alloc(n) {
-  const ptr = e.blood_alloc(n, 16) >>> 0
-  assert(ptr > 0, `blood_alloc(${n}) failed`)
-  return ptr
-}
+const {
+  exports: e, wasmBytes: bytes, encoder, decoder, alloc, withBytes, copyOutBytes, copyOutText: copyOut, openSurface,
+} = await loadBloodSheetWasm()
 
 function readHeader(ptr) {
   const dv = new DataView(e.memory.buffer, ptr, HEADER_BYTES)
@@ -74,44 +60,7 @@ function readText(handle, h) {
   }
 }
 
-function withBytes(strOrBytes, fn) {
-  const raw = (strOrBytes instanceof Uint8Array) ? strOrBytes : encoder.encode(strOrBytes)
-  const ptr = alloc(Math.max(1, raw.length))
-  try {
-    new Uint8Array(e.memory.buffer, ptr, raw.length).set(raw)
-    return fn(ptr, raw.length)
-  } finally {
-    e.blood_free(ptr, Math.max(1, raw.length))
-  }
-}
-
-function copyOutBytes(lenFn, copyFn, handle) {
-  const n = lenFn(handle) >>> 0
-  if (n === 0) return new Uint8Array(0)
-  const ptr = alloc(n)
-  try {
-    const got = copyFn(handle, ptr, n) >>> 0
-    return new Uint8Array(e.memory.buffer, ptr, Math.min(got, n)).slice()
-  } finally {
-    e.blood_free(ptr, n)
-  }
-}
-
-function copyOut(lenFn, copyFn, handle) {
-  const n = lenFn(handle) >>> 0
-  if (n === 0) return ''
-  const ptr = alloc(n)
-  try {
-    const got = copyFn(handle, ptr, n) >>> 0
-    return decoder.decode(new Uint8Array(e.memory.buffer, ptr, Math.min(got, n)))
-  } finally {
-    e.blood_free(ptr, n)
-  }
-}
-
-if (typeof e.__wasm_call_ctors === 'function') e.__wasm_call_ctors()
-const handle = e.open_surface(1280, 800, 1)
-assert(handle !== 0n, 'open_surface failed')
+const handle = openSurface(1280, 800, 1)
 
 const hdrPtr = alloc(HEADER_BYTES)
 let ts = 1_000_000n

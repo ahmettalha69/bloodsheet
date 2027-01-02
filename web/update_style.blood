@@ -1,0 +1,710 @@
+namespace web
+
+fn apply_color_for_target(mut s: AppModel, rgb: u32) {
+    let target = s.color_picker
+    s.color_picker = .None
+    match target {
+        .Fill => {
+            s.wb.set_range_bg(s.wb.active_sheet, s.selection_range(), rgb)
+            s.status_msg = if core.has_rgb(rgb) { "Dolgu rengi uygulandı" } else { "Dolgu rengi temizlendi" }
+        }
+        .Text => {
+            s.wb.set_range_fg(s.wb.active_sheet, s.selection_range(), rgb)
+            s.status_msg = if core.has_rgb(rgb) { "Yazı rengi uygulandı" } else { "Yazı rengi sıfırlandı" }
+        }
+        .Tab => {
+            s.wb.set_sheet_tab_color(s.wb.active_sheet, rgb)
+            s.status_msg = if core.has_rgb(rgb) { "Sekme rengi güncellendi" } else { "Sekme rengi sıfırlandı" }
+        }
+        .None => (),
+    }
+}
+
+fn handle_style_msg(mut s: AppModel, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Option<Msg> {
+    match msg {
+        .ToggleWrap => {
+            s.context_menu = .None
+            s.wb.toggle_range_wrap(s.wb.active_sheet, s.selection_range())
+            s.status_msg = "Metin kaydırma güncellendi"
+        }
+        .ToggleExportMenu => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.export_menu_open = !s.export_menu_open
+        }
+        .ToggleBold => {
+            s.context_menu = .None
+            s.wb.toggle_range_bold(s.wb.active_sheet, s.selection_range())
+            s.status_msg = "Kalın yazı güncellendi"
+        }
+        .ToggleItalic => {
+            s.context_menu = .None
+            s.wb.toggle_range_italic(s.wb.active_sheet, s.selection_range())
+            s.status_msg = "İtalik yazı güncellendi"
+        }
+        .ToggleUnderline => {
+            s.context_menu = .None
+            s.wb.toggle_range_underline(s.wb.active_sheet, s.selection_range())
+            s.status_msg = "Altı çizili güncellendi"
+        }
+        .AdjustFontSize { delta } => {
+            s.context_menu = .None
+            let cur = s.wb.get_cell_style(s.wb.active_sheet, s.active).font_size
+            let base: i32 = if cur == 0u8 { 12i32 } else { cur.to_i32() }
+            let next_i = base + delta
+            let clamped: u8 = if next_i < 9i32 { 9u8 } else if next_i > 36i32 { 36u8 } else { next_i.to_u8() }
+            s.wb.set_range_font_size(s.wb.active_sheet, s.selection_range(), clamped)
+            s.status_msg = "Yazı boyutu: ${clamped} pt"
+        }
+        .OpenColorPicker { target } => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.export_menu_open = false
+            s.border_menu_open = false
+            if s.color_picker == target {
+                s.color_picker = .None
+            } else {
+                s.color_picker = target
+                let cur_rgb: u32 = match target {
+                    .Fill => s.wb.get_cell_style(s.wb.active_sheet, s.active).bg_rgb,
+                    .Text => s.wb.get_cell_style(s.wb.active_sheet, s.active).fg_rgb,
+                    .Tab => if s.wb.active_sheet < s.wb.sheets.len() { s.wb.sheets[s.wb.active_sheet].tab_rgb } else { core.COLOR_UNSET },
+                    .None => core.COLOR_UNSET,
+                }
+                s.hex_field.set(format_hex_rgb(cur_rgb))
+            }
+        }
+        .CloseColorPicker => {
+            s.color_picker = .None
+            cmds.focus(ui.Id.none())
+        }
+        .ApplyColor { rgb } => {
+            apply_color_for_target(mut s, rgb)
+            cmds.focus(ui.Id.none())
+        }
+        .HexColorChange { change } => {
+            let _ = s.hex_field.apply_change(change)
+        }
+        .ApplyHexColor => {
+            if parse_hex_color(s.hex_field.value) is .Some(rgb) {
+                apply_color_for_target(mut s, rgb)
+            } else {
+                s.status_msg = "Geçersiz HEX renk (ör. #E11D48)"
+            }
+            cmds.focus(ui.Id.none())
+        }
+        .ToggleBorderMenu => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.export_menu_open = false
+            s.color_picker = .None
+            s.border_menu_open = !s.border_menu_open
+        }
+        .ApplyBorderPreset { mask, outer_only } => {
+            s.border_menu_open = false
+            let rng = s.selection_range()
+            if outer_only {
+                s.wb.set_range_outer_border(s.wb.active_sheet, rng)
+                s.status_msg = "Dış çerçeve kenarlığı uygulandı"
+            } else {
+                s.wb.set_range_border_mask(s.wb.active_sheet, rng, mask)
+                s.status_msg = if mask == 0u8 { "Kenarlıklar temizlendi" } else { "Kenarlık uygulandı" }
+            }
+        }
+        .SetRibbonTab { tab } => {
+            close_all_popovers(mut s)
+            s.ribbon_tab = tab
+        }
+        .ToggleNumFmtMenu => {
+            let next = !s.num_fmt_menu_open
+            close_all_popovers(mut s)
+            s.num_fmt_menu_open = next
+        }
+        .ToggleTableMenu => {
+            let next = !s.table_menu_open
+            close_all_popovers(mut s)
+            s.table_menu_open = next
+        }
+        .ApplyTableTheme { theme_id } => {
+            s.table_menu_open = false
+            let rng = table_range_for_action(s)
+            s.wb.format_as_table(s.wb.active_sheet, rng, theme_id)
+            s.status_msg = "Tablo teması uygulandı (${core.format_range(rng)})"
+        }
+        .ApplyCellPreset { preset_id } => {
+            s.table_menu_open = false
+            s.wb.apply_cell_preset(s.wb.active_sheet, s.selection_range(), preset_id)
+            s.status_msg = "Hücre stili uygulandı"
+        }
+        .TogglePasteMenu => {
+            let next = !s.paste_menu_open
+            close_all_popovers(mut s)
+            s.paste_menu_open = next
+        }
+        .PasteSpecial { mode } => {
+            s.paste_menu_open = false
+            if s.clip_snap.cells.len() == 0u64 {
+                s.status_msg = "Önce Ctrl+C ile bir aralık kopyalayın"
+            } else if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücreye yapıştırılamaz"
+            } else {
+                let n = s.wb.paste_special_snap(s.wb.active_sheet, s.active, s.clip_snap, mode)
+                sync_formula_from_active(mut s)
+                let lbl = match mode {
+                    .ValuesOnly => "Yalnızca Değerler",
+                    .FormatsOnly => "Yalnızca Biçimler",
+                    .FormulasOnly => "Yalnızca Formüller",
+                    .Transpose => "Devrik (Transpose)",
+                }
+                s.status_msg = "Özel Yapıştır (${lbl}): ${n} hücre"
+            }
+        }
+        .ToggleFreezeMenu => {
+            let next = !s.freeze_menu_open
+            close_all_popovers(mut s)
+            s.freeze_menu_open = next
+        }
+        .SetFreezeMode { rows, cols } => {
+            s.freeze_menu_open = false
+            let sh = s.wb.active_sheet
+            if sh < s.wb.sheets.len() {
+                s.wb.sheets[sh].freeze_rows = rows
+                s.wb.sheets[sh].freeze_cols = cols
+                s.wb.edit_rev += 1u64
+                s.status_msg = if rows == 0u32 && cols == 0u32 {
+                    "Bölme sabitleme çözüldü"
+                } else {
+                    "Sabitlendi: ${rows} satır · ${cols} sütun"
+                }
+            }
+        }
+        .ToggleGridlines => {
+            s.show_gridlines = !s.show_gridlines
+            s.status_msg = if s.show_gridlines { "Kılavuz çizgileri gösteriliyor" } else { "Kılavuz çizgileri gizlendi" }
+        }
+        .ToggleHeaders => {
+            s.show_headers = !s.show_headers
+            s.status_msg = if s.show_headers { "Satır/sütun başlıkları gösteriliyor" } else { "Satır/sütun başlıkları gizlendi" }
+        }
+        .ToggleShowFormulas => {
+            s.show_formulas = !s.show_formulas
+            s.status_msg = if s.show_formulas { "Formül görünümü etkin (Ctrl+~)" } else { "Normal değer görünümü" }
+        }
+        .SetZoomPct { pct } => {
+            s.zoom_pct = pct
+            s.status_msg = "Yakınlaştırma: %${pct}"
+        }
+        .SetAlign { align } => {
+            s.context_menu = .None
+            s.wb.set_range_align(s.wb.active_sheet, s.selection_range(), align)
+            s.status_msg = "Hizalama güncellendi"
+        }
+        .SetNumFmt { fmt } => {
+            close_all_popovers(mut s)
+            s.wb.set_range_num_fmt(s.wb.active_sheet, s.selection_range(), fmt)
+            s.status_msg = "Sayı biçimi uygulandı"
+        }
+        .AdjustDecimals { delta } => {
+            s.context_menu = .None
+            s.wb.adjust_range_decimals(s.wb.active_sheet, s.selection_range(), delta)
+            s.status_msg = if delta > 0i32 { "Ondalık artırıldı" } else { "Ondalık azaltıldı" }
+        }
+        .ToggleMerge => {
+            s.context_menu = .None
+            let merged = s.wb.toggle_merge_range(s.wb.active_sheet, s.selection_range())
+            s.status_msg = if merged { "Hücreler birleştirildi" } else { "Hücre birleştirme çözüldü" }
+        }
+        .ClearStyles => {
+            s.context_menu = .None
+            s.wb.clear_range_styles(s.wb.active_sheet, s.selection_range())
+            s.status_msg = "Seçili biçimlendirme temizlendi"
+        }
+        .OpenFind => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            close_all_secondary_bars(mut s)
+            s.find_open = true
+            update_vis_after_bars(mut s)
+            refresh_find_matches(mut s)
+            cmds.focus(find_input_id())
+        }
+        .CloseFind => {
+            s.find_open = false
+            s.find_matches.clear()
+            update_vis_after_bars(mut s)
+            cmds.focus(ui.Id.none())
+        }
+        .FindChange { change } => {
+            let _ = s.find_field.apply_change(change)
+            refresh_find_matches(mut s)
+            if s.find_matches.len() > 0u64 {
+                jump_to_current_match(mut s)
+            }
+        }
+        .ReplaceChange { change } => {
+            let _ = s.replace_field.apply_change(change)
+        }
+        .FindStep { dir } => {
+            if s.find_matches.len() == 0u64 {
+                refresh_find_matches(mut s)
+            }
+            let n = s.find_matches.len()
+            if n > 0u64 {
+                if dir >= 0i32 {
+                    s.find_index = (s.find_index + 1u64) % n
+                } else {
+                    s.find_index = if s.find_index == 0u64 { n - 1u64 } else { s.find_index - 1u64 }
+                }
+                jump_to_current_match(mut s)
+            }
+        }
+        .ReplaceCurrent => {
+            if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücre değiştirilemez"
+            } else {
+                let q = s.find_field.value.clone()
+                let rep = s.replace_field.value.clone()
+                if !q.is_empty() {
+                    let raw = s.wb.get_raw(s.wb.active_sheet, s.active)
+                    let next = raw.replace(q, rep)
+                    if next != raw {
+                        s.wb.set_cell(s.wb.active_sheet, s.active, next)
+                        sync_formula_from_active(mut s)
+                        refresh_find_matches(mut s)
+                        s.status_msg = "Hücre değiştirildi"
+                    }
+                }
+            }
+        }
+        .ReplaceAll => {
+            if s.wb.is_sheet_protected(s.wb.active_sheet) {
+                s.status_msg = "Sayfa korumalı! Toplu değiştirme kilitli sayfada kapalı"
+            } else {
+                let q = s.find_field.value.clone()
+                let rep = s.replace_field.value.clone()
+                let n = s.wb.replace_all(s.wb.active_sheet, q, rep, false)
+                sync_formula_from_active(mut s)
+                refresh_find_matches(mut s)
+                s.status_msg = "${n} hücre değiştirildi"
+            }
+        }
+        .SelectSheet { idx } => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.renaming_sheet = .None
+            commit_formula_if_dirty(mut s)
+            s.wb.select_sheet(idx)
+            s.active = core.CellCoord.new(0u32, 0u32)
+            s.anchor = s.active
+            s.scroll_row = 0u32
+            s.scroll_col = 0u32
+            sync_formula_from_active(mut s)
+            if s.find_open {
+                refresh_find_matches(mut s)
+            }
+            let nm = s.wb.active_sheet_name()
+            s.status_msg = "Sayfa: ${nm}"
+        }
+        .AddSheet => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            commit_formula_if_dirty(mut s)
+            let prev_sh = s.wb.active_sheet
+            let prev_cnt = s.wb.sheets.len()
+            let undo_before = s.wb.undo_stack.len()
+            let next_num = s.wb.sheet_count() + 1u64
+            let idx = s.wb.add_sheet("Sayfa${next_num}")
+            finish_created_sheet(mut s, prev_sh, idx, prev_cnt, undo_before)
+            s.status_msg = "Yeni sayfa oluşturuldu"
+        }
+        .OpenSheetMenu { idx } => {
+            s.context_menu = .None
+            let mx: f32 = 16.0 + (idx.to_f32() * 68.0)
+            let clamped_x = if mx + SHEET_MENU_W > s.viewport_w - 8.0 { s.viewport_w - SHEET_MENU_W - 8.0 } else { mx }
+            let my = if s.viewport_h > FOOTER_H + SHEET_MENU_H + 8.0 { s.viewport_h - FOOTER_H - SHEET_MENU_H - 6.0 } else { 8.0 }
+            s.sheet_menu = .Some(SheetMenu { x: clamped_x, y: my, sheet_idx: idx })
+        }
+        .DuplicateSheet { idx } => {
+            s.sheet_menu = .None
+            commit_formula_if_dirty(mut s)
+            let new_idx = s.wb.duplicate_sheet(idx)
+            s.wb.select_sheet(new_idx)
+            s.active = core.CellCoord.new(0u32, 0u32)
+            s.anchor = s.active
+            sync_formula_from_active(mut s)
+            s.status_msg = "Sayfa çoğaltıldı"
+        }
+        .StartRenameSheet { idx } => {
+            s.sheet_menu = .None
+            if idx < s.wb.sheet_count() {
+                s.wb.select_sheet(idx)
+                let cur = s.wb.sheets[idx].name.clone()
+                s.rename_field.set(cur)
+                s.renaming_sheet = .Some(idx)
+            }
+        }
+        .RenameChange { change } => {
+            let _ = s.rename_field.apply_change(change)
+        }
+        .CommitRenameSheet => {
+            if s.renaming_sheet is .Some(idx) {
+                let nm = s.rename_field.value.clone()
+                s.wb.rename_sheet(idx, nm)
+                s.renaming_sheet = .None
+                s.status_msg = "Sayfa adı güncellendi"
+            }
+            cmds.focus(ui.Id.none())
+        }
+        .CancelRenameSheet => {
+            s.renaming_sheet = .None
+            cmds.focus(ui.Id.none())
+        }
+        .DeleteSheet { idx } => {
+            s.sheet_menu = .None
+            if s.wb.delete_sheet(idx) {
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                s.scroll_row = 0u32
+                s.scroll_col = 0u32
+                sync_formula_from_active(mut s)
+                s.status_msg = "Sayfa silindi"
+            } else {
+                s.status_msg = "Son sayfa silinemez"
+            }
+        }
+        .LoadSample => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.wb = core.Workbook.with_sample_data()
+            reset_after_import(mut s)
+            s.status_msg = "Örnek tablo yüklendi"
+        }
+        .NewBlank => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.wb = core.Workbook.new()
+            reset_after_import(mut s)
+            s.status_msg = "Yeni boş çalışma kitabı"
+        }
+        .ToggleTheme => {
+            s.dark_theme = !s.dark_theme
+            s.status_msg = if s.dark_theme { "Koyu tema etkin" } else { "Açık tema etkin" }
+        }
+        .RequestOpenCsv => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_OPEN_CSV
+        }
+        .RequestSaveCsv => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_CSV
+        }
+        .RequestSaveCsvSafe => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_CSV_SAFE
+        }
+        .RequestSaveXlsx => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_XLSX
+        }
+        .RequestSaveOds => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_ODS
+        }
+        .RequestSavePdf => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_PDF
+        }
+        .RequestSaveSqlite => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_SQLITE
+        }
+        .RequestSaveJson => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_JSON
+        }
+        .RequestSaveSchema => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_SCHEMA
+        }
+        .RequestSaveBsheet => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_SAVE_BSHEET
+        }
+        .RequestCopyMarkdown => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_COPY_MD
+        }
+        .RequestManageBooks => {
+            s.context_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_MANAGE_BOOKS
+        }
+        .RequestPrintSheet => {
+            s.export_menu_open = false
+            s.pending_action = ACTION_PRINT_SHEET
+            s.status_msg = "Baskı önizleme açılıyor..."
+        }
+        .OpenSqlBar => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            let opening = !s.sql_bar_open
+            close_all_secondary_bars(mut s)
+            s.sql_bar_open = opening
+            if opening {
+                if s.sql_field.value.trim().is_empty() {
+                    let sh_nm = s.wb.active_sheet_name()
+                    s.sql_field.set("SELECT * FROM ${sh_nm} LIMIT 20")
+                }
+                cmds.focus(sql_input_id())
+                s.status_msg = "Yerel SQL sorgusu yazın (SELECT ... FROM Sayfa WHERE ... GROUP BY ...)"
+            }
+            update_vis_after_bars(mut s)
+        }
+        .CloseSqlBar => {
+            s.sql_bar_open = false
+            update_vis_after_bars(mut s)
+        }
+        .SqlChange { change } => {
+            let _ = s.sql_field.apply_change(change)
+        }
+        .RunSql => {
+            let q = s.sql_field.value.clone()
+            let _ = s.run_sql_host(q)
+        }
+        .OpenNoteBar => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.export_menu_open = false
+            commit_formula_if_dirty(mut s)
+            close_all_secondary_bars(mut s)
+            s.note_bar_open = true
+            let cur_note = s.wb.get_note(s.wb.active_sheet, s.active)
+            s.note_field.set(cur_note)
+            cmds.focus(note_input_id())
+            update_vis_after_bars(mut s)
+        }
+        .CloseNoteBar => {
+            s.note_bar_open = false
+            update_vis_after_bars(mut s)
+        }
+        .NoteChange { change } => {
+            let _ = s.note_field.apply_change(change)
+        }
+        .SaveNote => {
+            let txt = s.note_field.value.clone()
+            s.wb.set_note(s.wb.active_sheet, s.active, txt)
+            s.note_bar_open = false
+            update_vis_after_bars(mut s)
+            s.status_msg = "Hücre notu kaydedildi (${core.format_a1(s.active)})"
+        }
+        .ClearNote => {
+            s.wb.set_note(s.wb.active_sheet, s.active, "")
+            s.note_field.set("")
+            s.note_bar_open = false
+            update_vis_after_bars(mut s)
+            s.status_msg = "Hücre notu silindi (${core.format_a1(s.active)})"
+        }
+        .TogglePainter => {
+            s.context_menu = .None
+            if s.painter_style is .Some(_) {
+                s.painter_style = .None
+                s.status_msg = "Biçim boyacısı kapatıldı"
+            } else {
+                let st = s.wb.get_cell_style(s.wb.active_sheet, s.active)
+                s.painter_style = .Some(st)
+                s.status_msg = "Biçim boyacısı hazır — hedef hücreye tıklayın"
+            }
+        }
+        .CycleZoom => {
+            s.zoom_pct = if s.zoom_pct == 100u32 {
+                125u32
+            } else if s.zoom_pct == 125u32 {
+                75u32
+            } else {
+                100u32
+            }
+            s.status_msg = "Yakınlaştırma: %${s.zoom_pct}"
+        }
+        .ToggleChart => {
+            close_all_popovers(mut s)
+            s.chart_open = !s.chart_open
+            if s.chart_open {
+                s.math_open = false
+                s.ie_open = false
+            }
+            s.status_msg = if s.chart_open { "Grafik paneli açıldı (${s.chart_kind.label()})" } else { "Grafik paneli kapatıldı" }
+        }
+        .SetChartKind { kind } => {
+            s.chart_kind = kind
+            s.chart_open = true
+            s.status_msg = "Grafik türü: ${kind.label()}"
+        }
+        .ToggleChartTrendline => {
+            s.chart_trendline = !s.chart_trendline
+            s.status_msg = if s.chart_trendline { "Eğilim çizgisi açıldı" } else { "Eğilim çizgisi kapatıldı" }
+        }
+        .RequestSaveChartSvg => {
+            s.pending_action = ACTION_SAVE_CHART_SVG
+        }
+        .ToggleCfManager => {
+            let next = !s.cf_mgr_open
+            close_all_popovers(mut s)
+            s.cf_mgr_open = next
+        }
+        .AddCfRuleKind { kind } => {
+            let rng = s.selection_range()
+            let sh = s.wb.active_sheet
+            if kind == 0u8 {
+                s.wb.add_cond_rule(sh, core.CondFormatRule { range: rng, op: .DataBar, bar_rgb: core.pack_rgb(0xe11d48u32) })
+                s.status_msg = "Veri Çubuğu kuralı eklendi"
+            } else if kind == 1u8 {
+                s.wb.add_cond_rule(sh, core.CondFormatRule { range: rng, op: .ColorScale })
+                s.status_msg = "Isı Haritası (Renk Ölçeği) eklendi"
+            } else if kind == 2u8 {
+                s.wb.add_cond_rule(sh, core.CondFormatRule { range: rng, op: .IconSet })
+                s.status_msg = "Simge Kümesi (▲●▼) eklendi"
+            } else if kind == 3u8 {
+                s.wb.add_cond_rule(sh, core.CondFormatRule { range: rng, op: .Duplicates })
+                s.status_msg = "Yinelenenleri Vurgula kuralı eklendi"
+            } else {
+                s.wb.add_cond_rule(sh, core.CondFormatRule {
+                    range: rng,
+                    op: .Gt,
+                    threshold1: 25000.0,
+                    bg_rgb: core.pack_rgb(0x064e3bu32),
+                    fg_rgb: core.pack_rgb(0x6ee7b7u32),
+                })
+                s.status_msg = "> 25.000 kuralı eklendi"
+            }
+        }
+        .RemoveCfRule { idx } => {
+            s.wb.remove_cond_rule_at(s.wb.active_sheet, idx)
+            s.status_msg = "Koşullu biçim kuralı silindi"
+        }
+        .OpenGoalBar => {
+            close_all_popovers(mut s)
+            let opening = !s.goal_bar_open
+            close_all_secondary_bars(mut s)
+            s.goal_bar_open = opening
+            if opening {
+                if s.goal_target_field.value.trim().is_empty() {
+                    s.goal_target_field.set("E8")
+                }
+                if s.goal_value_field.value.trim().is_empty() {
+                    s.goal_value_field.set("250000")
+                }
+                if s.goal_change_field.value.trim().is_empty() {
+                    s.goal_change_field.set("C2")
+                }
+                s.status_msg = "Hedef Ara: hedef hücre, istenen değer ve değişen hücreyi girip Çöz'e basın"
+            }
+            update_vis_after_bars(mut s)
+        }
+        .CloseGoalBar => {
+            s.goal_bar_open = false
+            update_vis_after_bars(mut s)
+        }
+        .GoalTargetChange { change } => { let _ = s.goal_target_field.apply_change(change) }
+        .GoalValueChange { change } => { let _ = s.goal_value_field.apply_change(change) }
+        .GoalChangeCellChange { change } => { let _ = s.goal_change_field.apply_change(change) }
+        .RunGoalSeek => {
+            let t_opt = parse_sheet_cell_ref(s.wb, s.wb.active_sheet, s.goal_target_field.value)
+            let c_opt = parse_sheet_cell_ref(s.wb, s.wb.active_sheet, s.goal_change_field.value)
+            let v_opt = core.parse_f64_strict(s.goal_value_field.value.trim())
+            if t_opt is .Some((t_sh, tc)) && c_opt is .Some((c_sh, cc)) && v_opt is .Some(tv) {
+                let res = s.wb.goal_seek_sheets(t_sh, tc, tv, c_sh, cc)
+                sync_formula_from_active(mut s)
+                if res.converged {
+                    s.status_msg = "Hedef Ara çözüldü: ${core.format_a1(cc)} = ${core.format_number(res.found_input)} -> ${core.format_a1(tc)} = ${core.format_number(res.achieved_output)}"
+                } else {
+                    s.status_msg = "Hedef Ara yakınsamadı (formül değişen hücreye bağlı mı?)"
+                }
+            } else {
+                s.status_msg = "Geçerli hücre (ör. E8 veya Yatirim!B7) ve sayısal hedef değer girin"
+            }
+        }
+        .ToggleProfile => {
+            close_all_popovers(mut s)
+            s.profile_open = !s.profile_open
+            if s.profile_open {
+                if s.whatif_open {
+                    whatif_revert_preview(mut s)
+                    s.whatif_open = false
+                }
+                s.ie_open = false
+                s.math_open = false
+            }
+            s.status_msg = if s.profile_open { "Canlı sütun veri profili açıldı" } else { "Sütun profili kapatıldı" }
+        }
+        .ToggleTrace => {
+            s.trace_active = !s.trace_active
+            if s.trace_active {
+                let all_p = s.wb.trace_precedents_all(s.wb.active_sheet, s.active)
+                let all_d = s.wb.trace_dependents_all(s.wb.active_sheet, s.active)
+                let cross_p: u64 = 0u64
+                for (sh_i, _) in all_p { if sh_i != s.wb.active_sheet { cross_p += 1u64 } }
+                let cross_d: u64 = 0u64
+                for (sh_i, _) in all_d { if sh_i != s.wb.active_sheet { cross_d += 1u64 } }
+                if cross_p > 0u64 || cross_d > 0u64 {
+                    s.status_msg = "Denetim: ${all_p.len()} kaynak (${cross_p} diğer sayfa) · ${all_d.len()} bağımlı (${cross_d} diğer sayfa)"
+                } else {
+                    s.status_msg = "Formül Denetimi etkin (Mavi: Kaynak · Yeşil: Bağımlı)"
+                }
+            } else {
+                s.status_msg = "Formül Denetimi kapatıldı"
+            }
+        }
+        .TakeSnapshot => {
+            let sh = s.wb.active_sheet
+            let snap = s.wb.take_sheet_snapshot(sh, s.wb.active_sheet_name())
+            s.snapshot = .Some(move snap)
+            s.diff_active = false
+            s.status_msg = "Anlık görüntü kaydedildi — düzenleyip 'Farklar (Diff)' ile karşılaştırın"
+        }
+        .ToggleDiff => {
+            if s.snapshot is .None {
+                let sh = s.wb.active_sheet
+                let snap = s.wb.take_sheet_snapshot(sh, s.wb.active_sheet_name())
+                s.snapshot = .Some(move snap)
+                s.diff_active = true
+                s.status_msg = "İlk anlık görüntü alındı · değişiklikler canlı vurgulanacak"
+            } else {
+                s.diff_active = !s.diff_active
+                if s.diff_active {
+                    if s.snapshot is .Some(ref_snap) {
+                        let d = s.wb.diff_against_snapshot(ref_snap)
+                        s.status_msg = "Farklar (Diff): +${d.added} eklendi · ~${d.changed} değişti · -${d.removed} silindi"
+                    }
+                } else {
+                    s.status_msg = "Fark görünümü kapatıldı"
+                }
+            }
+        }
+        other => return .Some(move other),
+    }
+    .None
+}

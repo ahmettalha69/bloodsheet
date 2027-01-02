@@ -1,0 +1,523 @@
+namespace core
+
+pub fn Workbook.get_row_height(wb: Workbook, sheet_idx: u64, row: u32) -> f32 {
+    if sheet_idx >= wb.sheets.len() {
+        return DEFAULT_ROW_HEIGHT
+    }
+    wb.sheets[sheet_idx].row_heights.get_cloned(row) ?? DEFAULT_ROW_HEIGHT
+}
+
+pub fn Workbook.set_row_height(mut wb: Workbook, sheet_idx: u64, row: u32, height: f32) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let h = if height < MIN_ROW_HEIGHT { MIN_ROW_HEIGHT } else if height > MAX_ROW_HEIGHT { MAX_ROW_HEIGHT } else { height }
+    wb.sheets[sheet_idx].row_heights.insert(row, h)
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.auto_fit_row(mut wb: Workbook, sheet_idx: u64, row: u32) -> f32 {
+    if sheet_idx >= wb.sheets.len() {
+        return DEFAULT_ROW_HEIGHT
+    }
+    let max_lines: u64 = 1u64
+    let keys = wb.sheets[sheet_idx].cells.keys_view()
+    for packed in keys {
+        let c = CellCoord.unpack(packed)
+        if c.row == row {
+            let st = wb.get_cell_style(sheet_idx, c)
+            let disp = wb.get_formatted_display(sheet_idx, c)
+            let cw = wb.get_col_width(sheet_idx, c.col)
+            let chars_per_line: u64 = if cw > 24.0 { ((cw - 14.0) / 7.2).to_u64() } else { 4u64 }
+            let eff_cpl = if chars_per_line < 4u64 { 4u64 } else { chars_per_line }
+            let cnt: u64 = 0u64
+            for _ch: u32 in disp.chars() { cnt += 1u64 }
+            let lines = if st.wrap && cnt > eff_cpl { (cnt + eff_cpl - 1u64) / eff_cpl } else { 1u64 }
+            if lines > max_lines { max_lines = lines }
+        }
+    }
+    let est = 10.0 + max_lines.to_f32() * 16.0
+    let h = if est < DEFAULT_ROW_HEIGHT { DEFAULT_ROW_HEIGHT } else if est > MAX_ROW_HEIGHT { MAX_ROW_HEIGHT } else { est }
+    wb.set_row_height(sheet_idx, row, h)
+    h
+}
+
+pub fn Workbook.hide_row(mut wb: Workbook, sheet_idx: u64, row: u32) {
+    if sheet_idx >= wb.sheets.len() { return }
+    wb.sheets[sheet_idx].manual_hidden_rows.insert(row, true)
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.unhide_all_rows(mut wb: Workbook, sheet_idx: u64) {
+    if sheet_idx >= wb.sheets.len() { return }
+    wb.sheets[sheet_idx].manual_hidden_rows.clear()
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.hide_col(mut wb: Workbook, sheet_idx: u64, col: u32) {
+    if sheet_idx >= wb.sheets.len() { return }
+    wb.sheets[sheet_idx].hidden_cols.insert(col, true)
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.unhide_all_cols(mut wb: Workbook, sheet_idx: u64) {
+    if sheet_idx >= wb.sheets.len() { return }
+    wb.sheets[sheet_idx].hidden_cols.clear()
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.is_col_hidden(wb: Workbook, sheet_idx: u64, col: u32) -> bool {
+    if sheet_idx >= wb.sheets.len() { return false }
+    wb.sheets[sheet_idx].hidden_cols.contains(col)
+}
+
+pub fn Workbook.get_cell_style(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> CellStyle {
+    if sheet_idx >= wb.sheets.len() {
+        return CellStyle {}
+    }
+    let sid = wb.sheets[sheet_idx].cell_styles.get_cloned(coord.pack()) ?? 0u32
+    wb.styles.get(sid)
+}
+
+pub fn Workbook.set_cell_style(mut wb: Workbook, sheet_idx: u64, coord: CellCoord, st: CellStyle) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let sid = wb.styles.intern(st)
+    if sid == 0u32 {
+        let _ = wb.sheets[sheet_idx].cell_styles.remove(coord.pack())
+    } else {
+        wb.sheets[sheet_idx].cell_styles.insert(coord.pack(), sid)
+    }
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.map_range_style(mut wb: Workbook, sheet_idx: u64, range: CellRange, f: |CellStyle| -> CellStyle) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let norm = range.normalized()
+    if norm.cell_count() > MAX_RANGE_CELLS {
+        return
+    }
+    let sedits: Vec<StyleEdit> = []
+    let r = norm.start.row
+    while r <= norm.end.row {
+        let c = norm.start.col
+        while c <= norm.end.col {
+            let coord = CellCoord.new(r, c)
+            let old_sid = wb.sheets[sheet_idx].cell_styles.get_cloned(coord.pack()) ?? 0u32
+            let cur = wb.styles.get(old_sid)
+            let next = f(cur)
+            let sid = wb.styles.intern(next)
+            if sid != old_sid {
+                sedits.push(StyleEdit { coord, old_sid, new_sid: sid })
+                if sid == 0u32 {
+                    let _ = wb.sheets[sheet_idx].cell_styles.remove(coord.pack())
+                } else {
+                    wb.sheets[sheet_idx].cell_styles.insert(coord.pack(), sid)
+                }
+            }
+            c += 1u32
+        }
+        r += 1u32
+    }
+    if sedits.len() > 0u64 {
+        push_undo(mut wb, UndoEntry { op: .Styles { sheet_idx, edits: move sedits } })
+        wb.edit_rev += 1u64
+    }
+}
+
+pub fn Workbook.toggle_range_wrap(mut wb: Workbook, sheet_idx: u64, range: CellRange) {
+    let norm = range.normalized()
+    let target = !wb.get_cell_style(sheet_idx, norm.start).wrap
+    wb.map_range_style(sheet_idx, norm, |st| CellStyle { wrap: target, ..st })
+    let r = norm.start.row
+    while r <= norm.end.row {
+        if target {
+            let _ = wb.auto_fit_row(sheet_idx, r)
+        } else {
+            wb.set_row_height(sheet_idx, r, DEFAULT_ROW_HEIGHT)
+        }
+        r += 1u32
+    }
+}
+
+pub fn Workbook.toggle_range_bold(mut wb: Workbook, sheet_idx: u64, range: CellRange) {
+    let norm = range.normalized()
+    let target = !wb.get_cell_style(sheet_idx, norm.start).bold
+    wb.map_range_style(sheet_idx, norm, |st| CellStyle { bold: target, ..st })
+}
+
+pub fn Workbook.toggle_range_italic(mut wb: Workbook, sheet_idx: u64, range: CellRange) {
+    let norm = range.normalized()
+    let target = !wb.get_cell_style(sheet_idx, norm.start).italic
+    wb.map_range_style(sheet_idx, norm, |st| CellStyle { italic: target, ..st })
+}
+
+pub fn Workbook.toggle_range_underline(mut wb: Workbook, sheet_idx: u64, range: CellRange) {
+    let norm = range.normalized()
+    let target = !wb.get_cell_style(sheet_idx, norm.start).underline
+    wb.map_range_style(sheet_idx, norm, |st| CellStyle { underline: target, ..st })
+}
+
+pub fn Workbook.set_range_font_size(mut wb: Workbook, sheet_idx: u64, range: CellRange, size_pt: u8) {
+    let clamped: u8 = if size_pt == 0u8 { 0u8 } else if size_pt < 9u8 { 9u8 } else if size_pt > 36u8 { 36u8 } else { size_pt }
+    wb.map_range_style(sheet_idx, range, |st| CellStyle { font_size: clamped, ..st })
+}
+
+pub fn Workbook.set_range_border_mask(mut wb: Workbook, sheet_idx: u64, range: CellRange, mask: u8) {
+    wb.map_range_style(sheet_idx, range, |st| CellStyle { border_mask: mask, ..st })
+}
+
+/// Applies an outer box border around the perimeter of `range` (top/bottom/left/right only on outer edges).
+pub fn Workbook.set_range_outer_border(mut wb: Workbook, sheet_idx: u64, range: CellRange) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let norm = range.normalized()
+    let edits: Vec<StyleEdit> = []
+    let r = norm.start.row
+    while r <= norm.end.row {
+        let c = norm.start.col
+        while c <= norm.end.col {
+            let m: u8 = (if r == norm.start.row { BORDER_TOP } else { 0u8 })
+                | (if r == norm.end.row { BORDER_BOTTOM } else { 0u8 })
+                | (if c == norm.start.col { BORDER_LEFT } else { 0u8 })
+                | (if c == norm.end.col { BORDER_RIGHT } else { 0u8 })
+            if m != 0u8 {
+                let coord = CellCoord.new(r, c)
+                let old_sid = wb.sheets[sheet_idx].cell_styles.get_cloned(coord.pack()) ?? 0u32
+                let cur = wb.styles.get(old_sid)
+                let next = CellStyle { border_mask: cur.border_mask | m, ..cur }
+                let new_sid = wb.styles.intern(next)
+                if new_sid != old_sid {
+                    edits.push(StyleEdit { coord, old_sid, new_sid })
+                    wb.sheets[sheet_idx].cell_styles.insert(coord.pack(), new_sid)
+                }
+            }
+            c += 1u32
+        }
+        r += 1u32
+    }
+    if edits.len() > 0u64 {
+        push_undo(mut wb, UndoEntry { op: .Styles { sheet_idx, edits: move edits } })
+        wb.edit_rev += 1u64
+    }
+}
+
+pub fn Workbook.set_sheet_tab_color(mut wb: Workbook, sheet_idx: u64, rgb: u32) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    wb.sheets[sheet_idx].tab_rgb = rgb
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.set_range_align(mut wb: Workbook, sheet_idx: u64, range: CellRange, align: TextAlignMode) {
+    wb.map_range_style(sheet_idx, range, |st| CellStyle { align, ..st })
+}
+
+pub fn Workbook.set_range_bg(mut wb: Workbook, sheet_idx: u64, range: CellRange, bg_rgb: u32) {
+    wb.map_range_style(sheet_idx, range, |st| CellStyle { bg_rgb, ..st })
+}
+
+pub fn Workbook.set_range_fg(mut wb: Workbook, sheet_idx: u64, range: CellRange, fg_rgb: u32) {
+    wb.map_range_style(sheet_idx, range, |st| CellStyle { fg_rgb, ..st })
+}
+
+pub fn Workbook.toggle_range_border(mut wb: Workbook, sheet_idx: u64, range: CellRange) {
+    let norm = range.normalized()
+    let cur = wb.get_cell_style(sheet_idx, norm.start).border_mask
+    let next: u8 = if cur == 0u8 { BORDER_ALL } else { 0u8 }
+    wb.map_range_style(sheet_idx, norm, |st| CellStyle { border_mask: next, ..st })
+}
+
+pub fn Workbook.set_range_num_fmt(mut wb: Workbook, sheet_idx: u64, range: CellRange, fmt: NumFormat) {
+    wb.map_range_style(sheet_idx, range, |st| CellStyle { num_fmt: fmt, ..st })
+}
+
+pub fn Workbook.adjust_range_decimals(mut wb: Workbook, sheet_idx: u64, range: CellRange, delta: i32) {
+    wb.map_range_style(sheet_idx, range, |st| {
+        let next_fmt: NumFormat = match st.num_fmt {
+            .General => .Number { decimals: if delta > 0i32 { 2u8 } else { 0u8 }, thousands: true },
+            .Number { decimals, thousands } => {
+                let nd = decimals.to_i32() + delta
+                let clamped = if nd < 0i32 { 0u8 } else if nd > 6i32 { 6u8 } else { nd.to_u8() }
+                .Number { decimals: clamped, thousands }
+            }
+            .CurrencyTry { decimals } => {
+                let nd = decimals.to_i32() + delta
+                let clamped = if nd < 0i32 { 0u8 } else if nd > 6i32 { 6u8 } else { nd.to_u8() }
+                .CurrencyTry { decimals: clamped }
+            }
+            .CurrencyUsd { decimals } => {
+                let nd = decimals.to_i32() + delta
+                let clamped = if nd < 0i32 { 0u8 } else if nd > 6i32 { 6u8 } else { nd.to_u8() }
+                .CurrencyUsd { decimals: clamped }
+            }
+            .CurrencyEur { decimals } => {
+                let nd = decimals.to_i32() + delta
+                let clamped = if nd < 0i32 { 0u8 } else if nd > 6i32 { 6u8 } else { nd.to_u8() }
+                .CurrencyEur { decimals: clamped }
+            }
+            .Percent { decimals } => {
+                let nd = decimals.to_i32() + delta
+                let clamped = if nd < 0i32 { 0u8 } else if nd > 6i32 { 6u8 } else { nd.to_u8() }
+                .Percent { decimals: clamped }
+            }
+            .Scientific { decimals } => {
+                let nd = decimals.to_i32() + delta
+                let clamped = if nd < 0i32 { 0u8 } else if nd > 6i32 { 6u8 } else { nd.to_u8() }
+                .Scientific { decimals: clamped }
+            }
+            .DateTr => .DateTr,
+        }
+        CellStyle { num_fmt: next_fmt, ..st }
+    })
+}
+
+pub fn Workbook.clear_range_styles(mut wb: Workbook, sheet_idx: u64, range: CellRange) {
+    wb.map_range_style(sheet_idx, range, |_st| CellStyle {})
+    wb.clear_cond_rules_in(sheet_idx, range)
+}
+
+pub fn Workbook.get_formatted_display(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> str {
+    let val = wb.get_value(sheet_idx, coord)
+    let st = wb.get_cell_style(sheet_idx, coord)
+    format_value_with_fmt_ex(val, st.num_fmt, wb.date1904)
+}
+
+/// Toggles merge on `range`: if any existing merge overlaps `range`, unmerges it; otherwise merges `range`.
+pub fn Workbook.toggle_merge_range(mut wb: Workbook, sheet_idx: u64, range: CellRange) -> bool {
+    if sheet_idx >= wb.sheets.len() {
+        return false
+    }
+    let norm = range.normalized()
+    let old_merges: Vec<CellRange> = []
+    let had_overlap = false
+    let kept: Vec<CellRange> = []
+    for m in wb.sheets[sheet_idx].merges {
+        old_merges.push(m)
+        if m.overlaps(norm) {
+            had_overlap = true
+        } else {
+            kept.push(m)
+        }
+    }
+    if had_overlap {
+        let new_merges: Vec<CellRange> = []
+        for m in kept { new_merges.push(m) }
+        wb.sheets[sheet_idx].merges = move kept
+        push_undo(mut wb, UndoEntry { op: .Merges { sheet_idx, old_merges: move old_merges, new_merges: move new_merges } })
+        wb.edit_rev += 1u64
+        return false
+    }
+    if norm.start == norm.end {
+        return false
+    }
+    kept.push(norm)
+    let new_merges: Vec<CellRange> = []
+    for m in kept { new_merges.push(m) }
+    wb.sheets[sheet_idx].merges = move kept
+    push_undo(mut wb, UndoEntry { op: .Merges { sheet_idx, old_merges: move old_merges, new_merges: move new_merges } })
+    wb.edit_rev += 1u64
+    true
+}
+
+pub fn Workbook.merge_covering(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> Option<CellRange> {
+    if sheet_idx >= wb.sheets.len() {
+        return .None
+    }
+    for m in wb.sheets[sheet_idx].merges {
+        if m.contains(coord) {
+            return .Some(m)
+        }
+    }
+    .None
+}
+
+pub fn clone_cond_rules_vec(src: [CondFormatRule]) -> Vec<CondFormatRule> {
+    let out: Vec<CondFormatRule> = []
+    for r in src {
+        out.push(CondFormatRule {
+            range: r.range,
+            op: r.op,
+            threshold1: r.threshold1,
+            threshold2: r.threshold2,
+            text_query: r.text_query.clone(),
+            bg_rgb: r.bg_rgb,
+            fg_rgb: r.fg_rgb,
+            bar_rgb: r.bar_rgb,
+        })
+    }
+    out
+}
+
+pub fn Workbook.add_cond_rule(mut wb: Workbook, sheet_idx: u64, move rule: CondFormatRule) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let old_rules = clone_cond_rules_vec(wb.sheets[sheet_idx].cond_rules.view_of())
+    wb.sheets[sheet_idx].cond_rules.push(move rule)
+    let new_rules = clone_cond_rules_vec(wb.sheets[sheet_idx].cond_rules.view_of())
+    push_undo(mut wb, UndoEntry { op: .CondRules { sheet_idx, old_rules: move old_rules, new_rules: move new_rules } })
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.clear_cond_rules_in(mut wb: Workbook, sheet_idx: u64, range: CellRange) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let old_rules = clone_cond_rules_vec(wb.sheets[sheet_idx].cond_rules.view_of())
+    let norm = range.normalized()
+    let kept: Vec<CondFormatRule> = []
+    for r in move std.mem.take(mut wb.sheets[sheet_idx].cond_rules) {
+        if !r.range.overlaps(norm) {
+            kept.push(move r)
+        }
+    }
+    let changed = kept.len() != old_rules.len()
+    wb.sheets[sheet_idx].cond_rules = move kept
+    if changed {
+        let new_rules = clone_cond_rules_vec(wb.sheets[sheet_idx].cond_rules.view_of())
+        push_undo(mut wb, UndoEntry { op: .CondRules { sheet_idx, old_rules: move old_rules, new_rules: move new_rules } })
+    }
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.eval_cond_format(wb: Workbook, sheet_idx: u64, coord: CellCoord) -> CondEvalResult {
+    if sheet_idx >= wb.sheets.len() || wb.sheets[sheet_idx].cond_rules.len() == 0u64 {
+        return CondEvalResult {}
+    }
+    let val = wb.get_value(sheet_idx, coord)
+    let out = CondEvalResult {}
+    for rule in wb.sheets[sheet_idx].cond_rules {
+        if !rule.range.contains(coord) {
+            continue
+        }
+        match rule.op {
+            .DataBar => {
+                if val is .Number { v } {
+                    let st = wb.selection_stats(sheet_idx, rule.range)
+                    if st.numeric_count > 0u64 && st.max > 0.0 && v > 0.0 {
+                        let ratio = v / st.max
+                        let pct = std.f64.round(ratio * 100.0).to_i64()
+                        out.bar_pct = if pct < 2i64 { 2u8 } else if pct > 100i64 { 100u8 } else { pct.to_u8() }
+                        out.bar_rgb = if has_rgb(rule.bar_rgb) { rule.bar_rgb } else { pack_rgb(0xe11d48u32) }
+                    }
+                }
+            }
+            .ColorScale => {
+                if val is .Number { v } {
+                    let st = wb.selection_stats(sheet_idx, rule.range)
+                    if st.numeric_count > 1u64 && st.max > st.min {
+                        let ratio = (v - st.min) / (st.max - st.min)
+                        out.bg_rgb = color_scale_rgb(ratio)
+                    }
+                }
+            }
+            .IconSet => {
+                if val is .Number { v } {
+                    let st = wb.selection_stats(sheet_idx, rule.range)
+                    if st.numeric_count > 1u64 && st.max > st.min {
+                        let ratio = (v - st.min) / (st.max - st.min)
+                        out.icon_kind = if ratio >= 0.66 { 1u8 } else if ratio >= 0.33 { 2u8 } else { 3u8 }
+                    } else if st.numeric_count > 0u64 {
+                        out.icon_kind = 2u8
+                    }
+                }
+            }
+            .Duplicates => {
+                let d_cur = fold_lower_tr(val.display().trim())
+                if !d_cur.is_empty() {
+                    let norm = rule.range.normalized()
+                    let seen: u32 = 0u32
+                    let rr = norm.start.row
+                    while rr <= norm.end.row && seen < 2u32 {
+                        let cc = norm.start.col
+                        while cc <= norm.end.col && seen < 2u32 {
+                            let dv = fold_lower_tr(wb.get_display(sheet_idx, CellCoord.new(rr, cc)).trim())
+                            if dv == d_cur {
+                                seen += 1u32
+                            }
+                            cc += 1u32
+                        }
+                        rr += 1u32
+                    }
+                    if seen >= 2u32 {
+                        out.bg_rgb = if has_rgb(rule.bg_rgb) { rule.bg_rgb } else { pack_rgb(0x4c0519u32) }
+                        out.fg_rgb = if has_rgb(rule.fg_rgb) { rule.fg_rgb } else { pack_rgb(0xfda4afu32) }
+                    }
+                }
+            }
+            .Contains => {
+                let disp = fold_lower_tr(val.display())
+                let q = fold_lower_tr(rule.text_query)
+                if !q.is_empty() && disp.contains(q) {
+                    if has_rgb(rule.bg_rgb) { out.bg_rgb = rule.bg_rgb }
+                    if has_rgb(rule.fg_rgb) { out.fg_rgb = rule.fg_rgb }
+                }
+            }
+            _ => {
+                if val is .Number { v } {
+                    let matched = match rule.op {
+                        .Gt => v > rule.threshold1,
+                        .Lt => v < rule.threshold1,
+                        .Ge => v >= rule.threshold1,
+                        .Le => v <= rule.threshold1,
+                        .Eq => std.f64.abs(v - rule.threshold1) < 1e-9,
+                        .Between => v >= rule.threshold1 && v <= rule.threshold2,
+                        _ => false,
+                    }
+                    if matched {
+                        if has_rgb(rule.bg_rgb) { out.bg_rgb = rule.bg_rgb }
+                        if has_rgb(rule.fg_rgb) { out.fg_rgb = rule.fg_rgb }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn Workbook.get_col_width(wb: Workbook, sheet_idx: u64, col: u32) -> f32 {
+    if sheet_idx >= wb.sheets.len() {
+        return DEFAULT_COL_WIDTH
+    }
+    wb.sheets[sheet_idx].col_widths.get_cloned(col) ?? DEFAULT_COL_WIDTH
+}
+
+pub fn Workbook.set_col_width(mut wb: Workbook, sheet_idx: u64, col: u32, width: f32) {
+    if sheet_idx >= wb.sheets.len() {
+        return
+    }
+    let w = if width < MIN_COL_WIDTH { MIN_COL_WIDTH } else if width > MAX_COL_WIDTH { MAX_COL_WIDTH } else { width }
+    wb.sheets[sheet_idx].col_widths.insert(col, w)
+    wb.edit_rev += 1u64
+}
+
+pub fn Workbook.auto_fit_col(mut wb: Workbook, sheet_idx: u64, col: u32) -> f32 {
+    if sheet_idx >= wb.sheets.len() {
+        return DEFAULT_COL_WIDTH
+    }
+    let max_chars: u64 = 4u64
+    let keys = wb.sheets[sheet_idx].cells.keys_view()
+    for packed in keys {
+        let c = CellCoord.unpack(packed)
+        if c.col == col {
+            let disp = wb.get_display(sheet_idx, c)
+            let cnt: u64 = 0u64
+            for _ch in disp.chars() {
+                cnt += 1u64
+            }
+            if cnt > max_chars {
+                max_chars = cnt
+            }
+        }
+    }
+    let est = max_chars.to_f32() * 8.2 + 24.0
+    let w = if est < 68.0 { 68.0 } else if est > MAX_COL_WIDTH { MAX_COL_WIDTH } else { est }
+    wb.set_col_width(sheet_idx, col, w)
+    w
+}

@@ -44,15 +44,6 @@ pub struct MonteCarloReport {
     pub bins: [u32; 8] = [0u32; 8]
 }
 
-priv fn whatif_trim_undo(mut wb: Workbook, target_len: u64) {
-    while wb.undo_stack.len() > target_len {
-        match try wb.undo_stack.pop() {
-            .Ok(_) => (),
-            .Err(_) => break,
-        }
-    }
-}
-
 /// Builds a concise human-readable label for a cell (e.g. `4K Monitör · Adet` or `NakitAkisi!D2`).
 pub fn Workbook.describe_cell_label(wb: Workbook, sheet_idx: u64, coord: CellCoord, active_sheet: u64) -> str {
     let ref_s = format_a1(coord)
@@ -290,7 +281,7 @@ pub fn Workbook.run_tornado(
 
         // Restore exact original raw value silently
         wb.set_cell(drv.sheet_idx, drv.coord, drv.orig_raw)
-        whatif_trim_undo(mut wb, undo_len)
+        wb.trim_undo_to(undo_len)
 
         let swing = std.f64.abs(hi_out - lo_out)
         if swing > 1e-9 {
@@ -411,7 +402,7 @@ pub fn Workbook.run_monte_carlo(
                 }
             }
         }
-        whatif_trim_undo(mut wb, undo_len)
+        wb.trim_undo_to(undo_len)
         t += 1u32
     }
 
@@ -421,7 +412,7 @@ pub fn Workbook.run_monte_carlo(
         wb.set_cell(drivers[ri].sheet_idx, drivers[ri].coord, drivers[ri].orig_raw.clone())
         ri += 1u64
     }
-    whatif_trim_undo(mut wb, undo_len)
+    wb.trim_undo_to(undo_len)
 
     let n = samples.len()
     if n == 0u64 {
@@ -523,7 +514,7 @@ pub fn Workbook.eval_scenario_output(
         wb.set_cell(drivers[ri].sheet_idx, drivers[ri].coord, drivers[ri].orig_raw)
         ri += 1u64
     }
-    whatif_trim_undo(mut wb, undo_len)
+    wb.trim_undo_to(undo_len)
     res
 }
 
@@ -665,7 +656,7 @@ pub fn Workbook.run_sensitivity_2d(
     if !same_cell {
         wb.set_cell(col_drv.sheet_idx, col_drv.coord, col_drv.orig_raw)
     }
-    whatif_trim_undo(mut wb, undo_len)
+    wb.trim_undo_to(undo_len)
     mat.valid = true
     mat
 }

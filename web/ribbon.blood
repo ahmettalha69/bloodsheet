@@ -1,0 +1,522 @@
+namespace web
+
+priv fn find_selection_named_label(s: AppModel, sel: core.CellRange) -> Option<str> {
+    let sh = s.wb.active_sheet
+    let keys = s.wb.named_ranges.keys_view()
+    for k in keys {
+        if s.wb.named_ranges.get_view(k) is .Some(nt) {
+            if nt.sheet_idx == sh && nt.range.normalized() == sel.normalized() {
+                return .Some(nt.display_name.clone())
+            }
+        }
+    }
+    .None
+}
+
+fn draw_ribbon_and_bars(s: AppModel, pal: Palette, sel_range: core.CellRange, mut v: ui.View<Msg>) {
+    let sh_idx = s.wb.active_sheet
+    let freeze_r = if sh_idx < s.wb.sheets.len() { s.wb.sheets[sh_idx].freeze_rows } else { 0u32 }
+    let freeze_c = if sh_idx < s.wb.sheets.len() { s.wb.sheets[sh_idx].freeze_cols } else { 0u32 }
+    let has_freeze = freeze_r > 0u32 || freeze_c > 0u32
+
+    let toolbar_st = v.style(ui.Style {
+        bg: .Some(pal.toolbar_bg),
+        pad: ui.Insets.xy(10.0, 6.0),
+        border_w: 1.0,
+        border: .Some(pal.border),
+    })
+    let formula_bar_st = v.style(ui.Style {
+        bg: .Some(pal.formula_bg),
+        pad: ui.Insets.xy(10.0, 4.0),
+        border_w: 1.0,
+        border: .Some(pal.border),
+    })
+    let brand_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_BOLD),
+        color: .Some(pal.accent),
+    })
+    let badge_st = v.style(ui.Style {
+        bg: .Some(pal.badge_bg),
+        color: .Some(pal.badge_text),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+        pad: ui.Insets.xy(8.0, 3.0),
+        radius: 10.0,
+    })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(pal.btn_bg),
+        hover_bg: .Some(pal.btn_hover),
+        pressed_bg: .Some(pal.btn_pressed),
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        pad: ui.Insets.xy(10.0, 5.0),
+        radius: 6.0,
+    })
+    let accent_btn_st = v.style(ui.Style {
+        bg: .Some(pal.accent),
+        hover_bg: .Some(pal.accent.with_alpha(0.88)),
+        pressed_bg: .Some(pal.accent.with_alpha(0.75)),
+        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+        pad: ui.Insets.xy(10.0, 5.0),
+        radius: 6.0,
+    })
+    let ref_box_st = v.style(ui.Style {
+        bg: .Some(pal.header_bg),
+        border_w: 1.0,
+        border: .Some(pal.accent),
+        radius: 5.0,
+        pad: ui.Insets.xy(8.0, 4.0),
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.5, ui.FACE_MONO),
+    })
+    let fx_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_BOLD), color: .Some(pal.muted) })
+    let field_st = v.style(ui.Style {
+        bg: .Some(pal.cell_bg),
+        border_w: 1.0,
+        border: .Some(if s.formula_dirty { pal.accent } else { pal.border }),
+        radius: 5.0,
+        color: .Some(pal.text),
+        font: ui.Font.sized(13.0, ui.FACE_MONO),
+    })
+    let find_field_st = v.style(ui.Style {
+        bg: .Some(pal.cell_bg),
+        border_w: 1.0,
+        border: .Some(pal.border),
+        radius: 5.0,
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR),
+    })
+    let muted_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    let stat_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO) })
+    let rib_idle_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.btn_hover),
+        color: .Some(pal.muted),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(10.0, 5.0),
+        radius: 6.0,
+    })
+    let rib_active_st = v.style(ui.Style {
+        bg: .Some(pal.accent.with_alpha(0.18)),
+        border_w: 1.0,
+        border: .Some(pal.accent),
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.0, ui.FACE_BOLD),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(10.0, 4.0),
+        radius: 6.0,
+    })
+
+    // 1. Top Toolbar: Quick Access + Tabbed Ribbon Switcher (Giriş / Ekle / Veri / Matematik / Görünüm)
+    v.row("toolbar", ui.Box { w: .Fill, h: .Fixed(TOOLBAR_H), gap: 5.0, align: .Center, style: toolbar_st }) { mut v =>
+        v.row("brand-wrap", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            v.canvas_static("blood-drop", ui.Size { w: 18.0, h: 20.0 }, paint_blood_drop)
+            v.text("brand", "BloodSheet", brand_st)
+        }
+        v.text("sec-badge", "Yerel · 0 Ağ", badge_st)
+        v.spacer("sp1", .Fixed(3.0), .Fixed(1.0))
+        tool_btn(mut v, "open-file", "Dosya Aç", accent_btn_st, .RequestOpenCsv)
+        tool_btn(mut v, "export-menu", "Dışa Aktar ▾", if s.export_menu_open { accent_btn_st } else { btn_st }, .ToggleExportMenu)
+        tool_btn(mut v, "books", "Kitaplar", btn_st, .RequestManageBooks)
+        tool_btn(mut v, "undo", "Geri", btn_st, .Undo)
+        tool_btn(mut v, "redo", "İleri", btn_st, .Redo)
+        v.spacer("sp-rib", .Fixed(8.0), .Fixed(1.0))
+        tool_btn_w(mut v, "tab-home", "Giriş", estimate_btn_w("Giriş", 12.0, 10.0), if s.ribbon_tab is .Home { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Home })
+        tool_btn_w(mut v, "tab-ins", "Ekle", estimate_btn_w("Ekle", 12.0, 10.0), if s.ribbon_tab is .Insert { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Insert })
+        tool_btn_w(mut v, "tab-data", "Veri", estimate_btn_w("Veri", 12.0, 10.0), if s.ribbon_tab is .Data { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Data })
+        tool_btn_w(mut v, "tab-math", "Matematik", estimate_btn_w("Matematik", 12.0, 10.0), if s.ribbon_tab is .Math { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .Math })
+        tool_btn_w(mut v, "tab-view", "Görünüm", estimate_btn_w("Görünüm", 12.0, 10.0), if s.ribbon_tab is .View { rib_active_st } else { rib_idle_st }, .SetRibbonTab { tab: .View })
+        v.space()
+        tool_btn(mut v, "sample", "Örnek", btn_st, .LoadSample)
+        tool_btn(mut v, "blank", "Yeni", btn_st, .NewBlank)
+        tool_btn(mut v, "theme", if s.dark_theme { "Açık" } else { "Koyu" }, btn_st, .ToggleTheme)
+    }
+
+    // 1b. Tabbed Contextual Ribbon Bar
+    let act_st = s.wb.get_cell_style(sh_idx, s.active)
+    let fmt_btn_st = v.style(ui.Style {
+        bg: .Some(pal.btn_bg),
+        hover_bg: .Some(pal.btn_hover),
+        pressed_bg: .Some(pal.btn_pressed),
+        color: .Some(pal.text),
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(9.0, 3.0),
+        radius: 5.0,
+    })
+    let fmt_on_st = v.style(ui.Style {
+        bg: .Some(pal.accent.with_alpha(if s.dark_theme { 0.22 } else { 0.14 })),
+        border_w: 1.0,
+        border: .Some(pal.accent.with_alpha(0.65)),
+        color: .Some(if s.dark_theme { pal.text } else { pal.accent }),
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(9.0, 2.0),
+        radius: 5.0,
+    })
+    let zoom_btn_st = v.style(ui.Style {
+        bg: .Some(pal.btn_bg),
+        hover_bg: .Some(pal.btn_hover),
+        pressed_bg: .Some(pal.btn_pressed),
+        color: .Some(pal.text),
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(8.0, 3.0),
+        radius: 5.0,
+    })
+    let zoom_on_st = v.style(ui.Style {
+        bg: .Some(pal.accent.with_alpha(if s.dark_theme { 0.22 } else { 0.14 })),
+        border_w: 1.0,
+        border: .Some(pal.accent.with_alpha(0.65)),
+        color: .Some(if s.dark_theme { pal.text } else { pal.accent }),
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+        text_align: .Some(.Center),
+        pad: ui.Insets.xy(8.0, 2.0),
+        radius: 5.0,
+    })
+    let rib_div_st = v.style(ui.Style { bg: .Some(pal.border) })
+    let fill_swatch = if core.has_rgb(act_st.bg_rgb) { ui.Color.from_rgb(core.unpack_rgb(act_st.bg_rgb), 1.0) } else { pal.muted }
+    let text_swatch = if core.has_rgb(act_st.fg_rgb) { ui.Color.from_rgb(core.unpack_rgb(act_st.fg_rgb), 1.0) } else { pal.text }
+    let fill_bar_st = v.style(ui.Style { bg: .Some(fill_swatch), radius: 1.0 })
+    let text_bar_st = v.style(ui.Style { bg: .Some(text_swatch), radius: 1.0 })
+    v.row("format-bar", ui.Box { w: .Fill, h: .Fixed(FORMAT_BAR_H), gap: 4.0, align: .Center, style: formula_bar_st }) { mut v =>
+        match s.ribbon_tab {
+            .Home => {
+                tool_btn(mut v, "f-bold", "B", if act_st.bold { fmt_on_st } else { fmt_btn_st }, .ToggleBold)
+                tool_btn(mut v, "f-ital", "I", if act_st.italic { fmt_on_st } else { fmt_btn_st }, .ToggleItalic)
+                tool_btn(mut v, "f-und", "U", if act_st.underline { fmt_on_st } else { fmt_btn_st }, .ToggleUnderline)
+                tool_btn(mut v, "f-szm", "A-", fmt_btn_st, .AdjustFontSize { delta: -2i32 })
+                tool_btn(mut v, "f-szp", "A+", fmt_btn_st, .AdjustFontSize { delta: 2i32 })
+                v.spacer("fsp1", .Fixed(4.0), .Fixed(1.0))
+                v.col("f-bg-wrap", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                    tool_btn(mut v, "f-bg", "Dolgu ▾", if s.color_picker is .Fill { fmt_on_st } else { fmt_btn_st }, .OpenColorPicker { target: .Fill })
+                    v.rect("f-bg-ind", ui.Box { w: .Fill, h: .Fixed(2.5), style: fill_bar_st })
+                }
+                v.col("f-fg-wrap", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                    tool_btn(mut v, "f-fg", "Renk ▾", if s.color_picker is .Text { fmt_on_st } else { fmt_btn_st }, .OpenColorPicker { target: .Text })
+                    v.rect("f-fg-ind", ui.Box { w: .Fill, h: .Fixed(2.5), style: text_bar_st })
+                }
+                tool_btn(mut v, "f-brd", "Kenar ▾", if s.border_menu_open || act_st.border_mask != 0u8 { fmt_on_st } else { fmt_btn_st }, .ToggleBorderMenu)
+                tool_btn(mut v, "f-paint", "Boya", if s.painter_style is .Some(_) { fmt_on_st } else { fmt_btn_st }, .TogglePainter)
+                v.spacer("fsp2", .Fixed(4.0), .Fixed(1.0))
+                tool_btn(mut v, "f-al", "Sol", if act_st.align is .Left { fmt_on_st } else { fmt_btn_st }, .SetAlign { align: .Left })
+                tool_btn(mut v, "f-ac", "Ort", if act_st.align is .Center { fmt_on_st } else { fmt_btn_st }, .SetAlign { align: .Center })
+                tool_btn(mut v, "f-ar", "Sağ", if act_st.align is .Right { fmt_on_st } else { fmt_btn_st }, .SetAlign { align: .Right })
+                tool_btn(mut v, "f-wrap", "Kaydır", if act_st.wrap { fmt_on_st } else { fmt_btn_st }, .ToggleWrap)
+                tool_btn(mut v, "f-mrg", "Birleştir", fmt_btn_st, .ToggleMerge)
+                v.spacer("fsp3", .Fixed(4.0), .Fixed(1.0))
+                tool_btn(mut v, "f-nf", "Biçim ▾", if s.num_fmt_menu_open { fmt_on_st } else { fmt_btn_st }, .ToggleNumFmtMenu)
+                tool_btn(mut v, "f-dec-inc", ".0+", fmt_btn_st, .AdjustDecimals { delta: 1i32 })
+                tool_btn(mut v, "f-dec-dec", ".0-", fmt_btn_st, .AdjustDecimals { delta: -1i32 })
+                tool_btn(mut v, "f-tbl", "Tablo ▾", if s.table_menu_open { fmt_on_st } else { fmt_btn_st }, .ToggleTableMenu)
+                tool_btn(mut v, "f-ps", "Özel Yapıştır ▾", if s.paste_menu_open { fmt_on_st } else { fmt_btn_st }, .TogglePasteMenu)
+                tool_btn(mut v, "find", "Bul", if s.find_open { fmt_on_st } else { fmt_btn_st }, .OpenFind)
+                tool_btn(mut v, "f-clr", "Temizle", fmt_btn_st, .ClearStyles)
+            }
+            .Insert => {
+                tool_btn_w(mut v, "ins-row", "+Satır", estimate_btn_w("+Satır", 11.5, 9.0), fmt_btn_st, .InsertRow)
+                tool_btn_w(mut v, "del-row", "-Satır", estimate_btn_w("-Satır", 11.5, 9.0), fmt_btn_st, .DeleteRow)
+                tool_btn_w(mut v, "ins-col", "+Sütun", estimate_btn_w("+Sütun", 11.5, 9.0), fmt_btn_st, .InsertCol)
+                tool_btn_w(mut v, "del-col", "-Sütun", estimate_btn_w("-Sütun", 11.5, 9.0), fmt_btn_st, .DeleteCol)
+                v.rect("isp1", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: rib_div_st })
+                tool_btn(mut v, "f-chart", "Grafik", if s.chart_open { fmt_on_st } else { fmt_btn_st }, .ToggleChart)
+                tool_btn(mut v, "f-piv", "Pivot Tablo", if s.pivot_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenPivotBar)
+                tool_btn_w(mut v, "f-piv-ref", "Pivot Yenile", estimate_btn_w("Pivot Yenile", 11.5, 9.0), fmt_btn_st, .RefreshPivot)
+                tool_btn(mut v, "f-spark", "Sparkline Ekle", fmt_btn_st, .InsertSparkline)
+                v.rect("isp2", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: rib_div_st })
+                tool_btn(mut v, "f-note", "Hücre Notu", if s.note_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenNoteBar)
+                tool_btn(mut v, "f-name", "Adlandırılmış Aralık", if s.name_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenNameRange)
+            }
+            .Data => {
+                tool_btn(mut v, "sort-asc", "Sırala A-Z", fmt_btn_st, .SortCol { ascending: true })
+                tool_btn(mut v, "sort-desc", "Sırala Z-A", fmt_btn_st, .SortCol { ascending: false })
+                v.spacer("dsp1", .Fixed(6.0), .Fixed(1.0))
+                let flt_cnt = s.wb.active_filter_count(sh_idx)
+                let flt_lbl = if flt_cnt > 0u64 { "Filtre (${flt_cnt})" } else { "Filtre" }
+                tool_btn(mut v, "f-flt", flt_lbl, if s.filter_bar_open || flt_cnt > 0u64 { fmt_on_st } else { fmt_btn_st }, .OpenFilterBar)
+                tool_btn_w(mut v, "f-val", "Doğrulama", estimate_btn_w("Doğrulama", 11.5, 9.0), if s.val_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenValidationBar)
+                tool_btn(mut v, "f-dedup", "Yinelenen ×", fmt_btn_st, .RemoveDuplicates)
+                tool_btn(mut v, "f-ttc", "Sütuna Böl", fmt_btn_st, .TextToColumns)
+                tool_btn(mut v, "f-ff", "Hızlı Doldur", fmt_btn_st, .FlashFill)
+                v.rect("dsp2", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: rib_div_st })
+                tool_btn(mut v, "f-sql", "SQL Sorgusu", if s.sql_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenSqlBar)
+                tool_btn(mut v, "f-cf", "Koşul Yöneticisi", if s.cf_mgr_open { fmt_on_st } else { fmt_btn_st }, .ToggleCfManager)
+                tool_btn(mut v, "f-goal", "Hedef Ara", if s.goal_bar_open { fmt_on_st } else { fmt_btn_st }, .OpenGoalBar)
+                tool_btn_w(mut v, "f-whatif", "Ya Öyle Olsaydı", estimate_btn_w("Ya Öyle Olsaydı", 11.5, 9.0), if s.whatif_open { fmt_on_st } else { fmt_btn_st }, .ToggleWhatIf)
+                tool_btn_w(mut v, "f-ie", "Mühendislik", estimate_btn_w("Mühendislik", 11.5, 9.0), if s.ie_open { fmt_on_st } else { fmt_btn_st }, .ToggleIePanel)
+                tool_btn(mut v, "f-prof", "Sütun Profili", if s.profile_open { fmt_on_st } else { fmt_btn_st }, .ToggleProfile)
+            }
+            .Math => {
+                tool_btn_w(mut v, "m-mat", "Matris", estimate_btn_w("Matris", 11.5, 9.0), if s.math_open && s.math_tab is .Matrix { fmt_on_st } else { fmt_btn_st }, .OpenMathTab { tab: .Matrix })
+                tool_btn_w(mut v, "m-calc", "Kalkülüs", estimate_btn_w("Kalkülüs", 11.5, 9.0), if s.math_open && s.math_tab is .Calculus { fmt_on_st } else { fmt_btn_st }, .OpenMathTab { tab: .Calculus })
+                tool_btn_w(mut v, "m-reg", "Regresyon", estimate_btn_w("Regresyon", 11.5, 9.0), if s.math_open && s.math_tab is .Regression { fmt_on_st } else { fmt_btn_st }, .OpenMathTab { tab: .Regression })
+                tool_btn_w(mut v, "m-fft", "FFT (Fourier)", estimate_btn_w("FFT (Fourier)", 11.5, 9.0), if s.math_open && s.math_tab is .FftOde && !s.math_is_ode { fmt_on_st } else { fmt_btn_st }, .OpenMathTab { tab: .FftOde })
+                tool_btn_w(mut v, "m-ode", "ODE (RK4)", estimate_btn_w("ODE (RK4)", 11.5, 9.0), if s.math_open && s.math_tab is .FftOde && s.math_is_ode { fmt_on_st } else { fmt_btn_st }, .OpenMathOde)
+                v.rect("msp1", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: rib_div_st })
+                tool_btn_w(mut v, "mf-det", "=MDETERM", estimate_btn_w("=MDETERM", 11.5, 9.0), fmt_btn_st, .InsertMathFormula { tpl: "=MDETERM(A1:C3)" })
+                tool_btn_w(mut v, "mf-inv", "=MINVERSE", estimate_btn_w("=MINVERSE", 11.5, 9.0), fmt_btn_st, .InsertMathFormula { tpl: "=MINVERSE(A1:C3)" })
+                tool_btn_w(mut v, "mf-mm", "=MMULT", estimate_btn_w("=MMULT", 11.5, 9.0), fmt_btn_st, .InsertMathFormula { tpl: "=MMULT(A1:B2, D1:E2)" })
+                tool_btn_w(mut v, "mf-cor", "=CORREL", estimate_btn_w("=CORREL", 11.5, 9.0), fmt_btn_st, .InsertMathFormula { tpl: "=CORREL(C2:C6, E2:E6)" })
+                tool_btn_w(mut v, "mf-nrm", "=NORM.DIST", estimate_btn_w("=NORM.DIST", 11.5, 9.0), fmt_btn_st, .InsertMathFormula { tpl: "=NORM.DIST(0, 0, 1, TRUE)" })
+            }
+            .View => {
+                let freeze_lbl = if has_freeze { "Sabitle (Aktif) ▾" } else { "Sabitle ▾" }
+                tool_btn_w(mut v, "freeze-m", freeze_lbl, estimate_btn_w(freeze_lbl, 11.0, 7.0), if s.freeze_menu_open || has_freeze { fmt_on_st } else { fmt_btn_st }, .ToggleFreezeMenu)
+                tool_btn_w(mut v, "v-grid", "Kılavuz", estimate_btn_w("Kılavuz", 11.0, 7.0), if s.show_gridlines { fmt_on_st } else { fmt_btn_st }, .ToggleGridlines)
+                tool_btn_w(mut v, "v-hdr", "Başlıklar", estimate_btn_w("Başlıklar", 11.0, 7.0), if s.show_headers { fmt_on_st } else { fmt_btn_st }, .ToggleHeaders)
+                tool_btn_w(mut v, "v-frm", "Formüller (Ctrl+`)", estimate_btn_w("Formüller (Ctrl+`)", 11.0, 7.0), if s.show_formulas { fmt_on_st } else { fmt_btn_st }, .ToggleShowFormulas)
+                tool_btn_w(mut v, "v-trc", "İzle", estimate_btn_w("İzle", 11.0, 7.0), if s.trace_active { fmt_on_st } else { fmt_btn_st }, .ToggleTrace)
+                tool_btn_w(mut v, "v-snap", "Anlık", estimate_btn_w("Anlık", 11.0, 7.0), btn_st, .TakeSnapshot)
+                tool_btn_w(mut v, "v-diff", "Farklar", estimate_btn_w("Farklar", 11.0, 7.0), if s.diff_active { fmt_on_st } else { fmt_btn_st }, .ToggleDiff)
+                v.rect("vsp-p", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: rib_div_st })
+                let sh_prot = s.wb.is_sheet_protected(sh_idx)
+                tool_btn_w(mut v, "v-prot", if sh_prot { "Korumalı" } else { "Sayfa Koru" }, estimate_btn_w("Sayfa Koru", 11.0, 7.0), if sh_prot { fmt_on_st } else { fmt_btn_st }, .ToggleSheetProtection)
+                tool_btn_w(mut v, "v-unl", "Kilidi Aç", estimate_btn_w("Kilidi Aç", 11.0, 7.0), if act_st.unlocked { fmt_on_st } else { fmt_btn_st }, .ToggleCellUnlock)
+                tool_btn_w(mut v, "v-grp", "Grupla", estimate_btn_w("Grupla", 11.0, 7.0), fmt_btn_st, .GroupSelectedRows)
+                tool_btn_w(mut v, "v-grpt", "Aç/Kapa", estimate_btn_w("Aç/Kapa", 11.0, 7.0), fmt_btn_st, .ToggleRowGroup)
+                tool_btn_w(mut v, "v-prt", "Yazdır", estimate_btn_w("Yazdır", 11.0, 7.0), fmt_btn_st, .RequestPrintSheet)
+                tool_btn_w(mut v, "z-75", "%75", 46.0, if s.zoom_pct == 75u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 75u32 })
+                tool_btn_w(mut v, "z-100", "%100", 52.0, if s.zoom_pct == 100u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 100u32 })
+                tool_btn_w(mut v, "z-125", "%125", 52.0, if s.zoom_pct == 125u32 { zoom_on_st } else { zoom_btn_st }, .SetZoomPct { pct: 125u32 })
+            }
+        }
+    }
+
+    // 2. Formula Bar
+    let active_val_items = s.wb.validation_list_items(sh_idx, s.active)
+    let has_list_dropdown = active_val_items.len() > 0u64
+    v.row("formula-bar", ui.Box { w: .Fill, h: .Fixed(FORMULA_H), gap: 8.0, align: .Center, style: formula_bar_st }) { mut v =>
+        let sel_label = find_selection_named_label(s, sel_range) ?? core.format_range(sel_range)
+        v.text_box("cell-ref", sel_label, .Fixed(92.0), .Fixed(26.0), ref_box_st)
+        if has_list_dropdown {
+            tool_btn(mut v, "val-dd-btn", "Liste ▾", if s.val_dropdown_open { accent_btn_st } else { btn_st }, .ToggleValDropdown)
+        }
+        v.text("fx", "fx", fx_st)
+        let fbar_dragging = s.field_drag_active
+        v.text_field(
+            "formula-input",
+            "Formül veya değer (ör. =SUMIFS(...) · =SUBTOTAL(9,E2:E6))",
+            s.formula_field,
+            ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: field_st },
+            |move ch| .FormulaChange { change: move ch },
+        )
+        v.on_input(|move ev| match ev.kind {
+            .Down { button: .Left, clicks } => .Send(.FormulaPointer {
+                in_cell: false,
+                local_x: ev.x,
+                rect_w: ev.rect.w,
+                pad_x: 8.0,
+                font_pt: 13.0,
+                clicks,
+                shift: ev.mods.shift,
+                phase: 0u8,
+            }),
+            .Move => if fbar_dragging {
+                .Send(.FormulaPointer {
+                    in_cell: false,
+                    local_x: ev.x,
+                    rect_w: ev.rect.w,
+                    pad_x: 8.0,
+                    font_pt: 13.0,
+                    clicks: 1u32,
+                    shift: false,
+                    phase: 1u8,
+                })
+            } else {
+                .Pass
+            },
+            .Up { .. } | .Cancel => if fbar_dragging {
+                .Send(.FormulaPointer {
+                    in_cell: false,
+                    local_x: ev.x,
+                    rect_w: ev.rect.w,
+                    pad_x: 8.0,
+                    font_pt: 13.0,
+                    clicks: 1u32,
+                    shift: false,
+                    phase: 2u8,
+                })
+            } else {
+                .Pass
+            },
+            _ => .Pass,
+        })
+        tool_btn(mut v, "apply-f", "Uygula", accent_btn_st, .CommitFormula)
+        tool_btn(mut v, "cancel-f", "İptal", btn_st, .CancelFormula)
+    }
+
+    // 2a. Optional Named Range Definition Bar
+    if s.name_bar_open {
+        let rng_lbl = core.format_range(sel_range)
+        v.row("name-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+            v.text("nlbl", "Aralık Adı (${rng_lbl}):", muted_st)
+            v.text_field(
+                "name-range-input",
+                "Örn: SatisTutarlari",
+                s.name_range_field,
+                ui.FieldSpec { w: .Fixed(200.0), h: .Fixed(26.0), style: find_field_st },
+                |move ch| .NameRangeChange { change: move ch },
+            )
+            tool_btn(mut v, "n-ok", "Kaydet", accent_btn_st, .CommitNameRange)
+            tool_btn(mut v, "n-no", "Kapat", btn_st, .CloseNameRange)
+            v.space()
+            v.text("n-tip", "Formüllerde doğrudan ad ile kullanın: =SUM(Tutarlar)", muted_st)
+        }
+    }
+
+    // 2b. Optional AutoFilter Bar
+    if s.filter_bar_open {
+        let fcol = s.active.col
+        let col_hdr = s.wb.get_display(sh_idx, core.CellCoord.new(0u32, fcol)).trim()
+        let col_tag = if col_hdr.is_empty() { core.col_to_letters(fcol) } else { "${core.col_to_letters(fcol)}: ${col_hdr}" }
+        let chips = s.wb.distinct_col_values(sh_idx, fcol, 5u64)
+        v.row("filter-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+            v.text("fl-lbl", "Filtre [${col_tag}]:", muted_st)
+            v.text_field(
+                "filter-input",
+                "Örn: >=25000, =Yüksek, İst",
+                s.filter_field,
+                ui.FieldSpec { w: .Fixed(185.0), h: .Fixed(26.0), style: find_field_st },
+                |move ch| .FilterChange { change: move ch },
+            )
+            tool_btn(mut v, "fl-ok", "Uygula", accent_btn_st, .ApplyFilterExpr)
+            let ci: u64 = 0u64
+            while ci < chips.len() {
+                let ch_val = chips[ci].clone()
+                tool_btn(mut v, "fl-ch-${ci}", ch_val.clone(), btn_st, .ApplyQuickFilter { val: ch_val })
+                ci += 1u64
+            }
+            v.space()
+            tool_btn(mut v, "fl-clr", "Temizle", btn_st, .ClearAllFilters)
+            tool_btn(mut v, "fl-no", "Kapat", btn_st, .CloseFilterBar)
+        }
+    }
+
+    // 2c. Optional Data Validation Bar
+    if s.val_bar_open {
+        let rng_lbl = core.format_range(sel_range)
+        v.row("val-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+            v.text("vl-lbl", "Doğrulama (${rng_lbl}):", muted_st)
+            v.text_field(
+                "val-input",
+                "Liste (A, B), aralık (=A2:A10) veya sayı (0..100)",
+                s.val_field,
+                ui.FieldSpec { w: .Fixed(290.0), h: .Fixed(26.0), style: find_field_st },
+                |move ch| .ValidationChange { change: move ch },
+            )
+            tool_btn(mut v, "vl-ok", "Kaydet", accent_btn_st, .CommitValidation)
+            tool_btn(mut v, "vl-clr", "Kuralı Sil", btn_st, .ClearValidation)
+            v.space()
+            tool_btn(mut v, "vl-no", "Kapat", btn_st, .CloseValidationBar)
+        }
+    }
+
+    // 2d. Optional Pivot Table & Data Tools Bar
+    if s.pivot_bar_open {
+        let r_hdr = s.wb.get_display(sh_idx, core.CellCoord.new(0u32, s.pivot_row_col)).trim()
+        let r_lbl = if r_hdr.is_empty() { core.col_to_letters(s.pivot_row_col) } else { r_hdr }
+        let c_lbl: str = match s.pivot_col_col {
+            .None => "Yok (1D)",
+            .Some(cc) => {
+                let ch = s.wb.get_display(sh_idx, core.CellCoord.new(0u32, cc)).trim()
+                if ch.is_empty() { core.col_to_letters(cc) } else { ch }
+            }
+        }
+        let v_hdr = s.wb.get_display(sh_idx, core.CellCoord.new(0u32, s.pivot_val_col)).trim()
+        let v_lbl = if v_hdr.is_empty() { core.col_to_letters(s.pivot_val_col) } else { v_hdr }
+        v.row("pivot-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+            v.text("pv-lbl", "Özet Tablo:", muted_st)
+            tool_btn(mut v, "pv-row", "Satır: ${r_lbl}", btn_st, .CyclePivotRowCol)
+            tool_btn(mut v, "pv-col", "Sütun: ${c_lbl}", btn_st, .CyclePivotColCol)
+            tool_btn(mut v, "pv-val", "Değer: ${v_lbl}", btn_st, .CyclePivotValCol)
+            tool_btn(mut v, "pv-agg", "İşlem: ${s.pivot_agg.label()}", btn_st, .CyclePivotAgg)
+            tool_btn(mut v, "pv-run", "Pivot Oluştur", accent_btn_st, .RunPivot)
+            v.spacer("pv-sp", .Fixed(6.0), .Fixed(1.0))
+            tool_btn(mut v, "pv-dedup", "Yinelenen ×", btn_st, .RemoveDuplicates)
+            tool_btn(mut v, "pv-ttc", "Sütunlara Böl", btn_st, .TextToColumns)
+            v.space()
+            tool_btn(mut v, "pv-no", "Kapat", btn_st, .ClosePivotBar)
+        }
+    }
+
+    // 2e. Optional Local SQL Query Bar
+    if s.sql_bar_open {
+        v.row("sql-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+            v.text("sql-lbl", "SQL:", muted_st)
+            v.text_field(
+                "sql-input",
+                "SELECT Durum, COUNT(*), SUM(Tutar) FROM Satışlar GROUP BY Durum",
+                s.sql_field,
+                ui.FieldSpec { w: .Fill, h: .Fixed(26.0), style: find_field_st },
+                |move ch| .SqlChange { change: move ch },
+            )
+            tool_btn(mut v, "sql-run", "Çalıştır", accent_btn_st, .RunSql)
+            tool_btn(mut v, "sql-no", "Kapat", btn_st, .CloseSqlBar)
+        }
+    }
+
+    // 2f. Optional Cell Note Bar
+    if s.note_bar_open {
+        let ref_lbl = core.format_a1(s.active)
+        v.row("note-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+            v.text("nt-lbl", "Not (${ref_lbl}):", muted_st)
+            v.text_field(
+                "note-input",
+                "Hücre açıklaması / notu...",
+                s.note_field,
+                ui.FieldSpec { w: .Fill, h: .Fixed(26.0), style: find_field_st },
+                |move ch| .NoteChange { change: move ch },
+            )
+            tool_btn(mut v, "nt-ok", "Kaydet", accent_btn_st, .SaveNote)
+            tool_btn(mut v, "nt-clr", "Sil", btn_st, .ClearNote)
+            tool_btn(mut v, "nt-no", "Kapat", btn_st, .CloseNoteBar)
+        }
+    }
+
+    // 2g. Optional Goal Seek Bar
+    if s.goal_bar_open {
+        v.row("goal-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+            v.text("gl-l1", "Hedef Hücre:", muted_st)
+            v.text_field("gl-tgt", "E8 veya Sayfa!B11", s.goal_target_field, ui.FieldSpec { w: .Fixed(168.0), h: .Fixed(26.0), style: find_field_st }, |move ch| .GoalTargetChange { change: move ch })
+            v.text("gl-l2", "İstenen Değer:", muted_st)
+            v.text_field("gl-val", "250000", s.goal_value_field, ui.FieldSpec { w: .Fixed(110.0), h: .Fixed(26.0), style: find_field_st }, |move ch| .GoalValueChange { change: move ch })
+            v.text("gl-l3", "Değişen Hücre:", muted_st)
+            v.text_field("gl-chg", "C2 veya Sayfa!B3", s.goal_change_field, ui.FieldSpec { w: .Fixed(168.0), h: .Fixed(26.0), style: find_field_st }, |move ch| .GoalChangeCellChange { change: move ch })
+            tool_btn(mut v, "gl-run", "Çöz", accent_btn_st, .RunGoalSeek)
+            v.space()
+            tool_btn(mut v, "gl-no", "Kapat", btn_st, .CloseGoalBar)
+        }
+    }
+
+    // 2h. Optional Find & Replace Bar (Ctrl+F / Ctrl+H)
+    if s.find_open {
+        v.row("find-bar", ui.Box { w: .Fill, h: .Fixed(FIND_BAR_H), gap: 6.0, align: .Center, style: formula_bar_st }) { mut v =>
+            v.text("flbl", "Ara:", muted_st)
+            v.text_field(
+                "find-input",
+                "Metin ara...",
+                s.find_field,
+                ui.FieldSpec { w: .Fixed(190.0), h: .Fixed(26.0), style: find_field_st },
+                |move ch| .FindChange { change: move ch },
+            )
+            v.text("rlbl", "Değiştir:", muted_st)
+            v.text_field(
+                "replace-input",
+                "Yeni metin...",
+                s.replace_field,
+                ui.FieldSpec { w: .Fixed(170.0), h: .Fixed(26.0), style: find_field_st },
+                |move ch| .ReplaceChange { change: move ch },
+            )
+            let mcount = s.find_matches.len()
+            let mlabel = if mcount > 0u64 { "${s.find_index + 1u64} / ${mcount}" } else { "0 eşleşme" }
+            v.text("mstat", mlabel, stat_st)
+            tool_btn(mut v, "f-prev", "Önceki", btn_st, .FindStep { dir: -1i32 })
+            tool_btn(mut v, "f-next", "Sonraki", btn_st, .FindStep { dir: 1i32 })
+            tool_btn(mut v, "f-rep", "Değiştir", btn_st, .ReplaceCurrent)
+            tool_btn(mut v, "f-repall", "Tümü", accent_btn_st, .ReplaceAll)
+            v.space()
+            tool_btn(mut v, "f-close", "Kapat", btn_st, .CloseFind)
+        }
+    }
+}

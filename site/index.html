@@ -1043,9 +1043,9 @@
             <h3 data-t="ed2_h">Zero-Data AI &amp; Şirket İçi Canlı Ortak Çalışma.</h3>
             <p data-t="ed2_p">Hassas kurumsal verisini buluta çıkaramayan analistler, finans ekipleri ve şirketler için iki kurumsal katman:</p>
             <ul class="ed-list">
-              <li data-t="ed2_1"><strong>Pro (Zero-Data AI):</strong> 0 hücre verisi sızdırmadan yalnızca sütun şemasıyla formül, SQL, Pivot &amp; grafik üretimi (Yerel Ollama + BYOK).</li>
-              <li data-t="ed2_2"><strong>Team On-Prem (bloodsheet-sync):</strong> Şirket kendi sunucusuna kurar — 10–100+ kişi aynı dosyada sıfır bulutla anlık çalışır.</li>
-              <li data-t="ed2_3"><strong>Kurumsal Uyum:</strong> Çevrimdışı Ed25519 lisans (.bslic), KVKK/ISO 27001 denetim günlüğü (audit.jsonl) ve Ticari Lisans.</li>
+              <li data-h="ed2_1"><strong>Pro (Zero-Data AI):</strong> 0 hücre verisi sızdırmadan yalnızca sütun şemasıyla formül, SQL, Pivot &amp; grafik üretimi (Yerel Ollama + BYOK).</li>
+              <li data-h="ed2_2"><strong>Team On-Prem (bloodsheet-sync):</strong> Şirket kendi sunucusuna kurar — 10–100+ kişi aynı dosyada sıfır bulutla anlık çalışır.</li>
+              <li data-h="ed2_3"><strong>Kurumsal Uyum:</strong> Çevrimdışı Ed25519 lisans (.bslic), KVKK/ISO 27001 denetim günlüğü (audit.jsonl) ve Ticari Lisans.</li>
             </ul>
           </div>
           <div style="display:flex; gap:10px; flex-wrap:wrap;">
@@ -1105,7 +1105,7 @@
         e5_n: '190+ Formül (Finans & İstatistik), Dinamik Dizi & 9 Grafik', e5_d: 'RATE/IPMT/MIRR/DB, F.INV/GAMMA/BETA/WEIBULL, SORTBY/RANDARRAY, 50k taşma ve tek tık .svg grafikler.',
         sq_bar: 'YEREL 3 TABLOLU SQL · 0 KB UPLOAD',
         p_title: 'Veriniz cihazdan çıkmaz. Bu bir söz değil, CI testi.',
-        p_sub: 'Çekirdek formül motoru, dosya çözücüler ve arayüz düzeni 53 saf Blood dosyasında (45.000+ satır) yazıldı; tarayıcı köprüsü ve Win32 dosya diyaloğu minimumda tutuldu.',
+        p_sub: 'Çekirdek formül motoru, dosya çözücüler ve arayüz düzeni 73 saf Blood dosyasında (42.000+ satır) yazıldı; tarayıcı köprüsü ve Win32 dosya diyaloğu minimumda tutuldu.',
         pr1: 'Wasm dış aktarım / import sınırı', pr2: 'Canlı headless Chrome E2E dış ağ', pr3: 'Dosya formatları (okuma / yazma)', pr4: 'Şifreli kap & enjeksiyon koruması',
         ed1_tag: 'BUGÜN YAYINDA · GNU AGPL-3.0', ed1_h: 'Açık Çekirdek — Sonsuza Dek Ücretsiz.',
         ed1_p: 'Tüm tablo, formül, SQL, Pivot, What-If, Mühendislik, Matematik ve dosya çözücüler ücretsiz ve kurulumsuz.',
@@ -1148,7 +1148,7 @@
         e5_n: '190+ Formulas (Finance & Stats), Dynamic Arrays & 9 Charts', e5_d: 'RATE/IPMT/MIRR/DB, F.INV/GAMMA/BETA/WEIBULL, SORTBY/RANDARRAY, 50k spill cells, and one-click .svg charts.',
         sq_bar: 'LOCAL 3-TABLE SQL · 0 KB UPLOAD',
         p_title: 'Your data stays local. Not a slogan — a CI test.',
-        p_sub: 'The formula engine, file codecs, SQL/Pivot/IE/Math engines, and UI layout are written in 53 pure Blood files (45,000+ lines) paired with minimal browser and Win32 bridges.',
+        p_sub: 'The formula engine, file codecs, SQL/Pivot/IE/Math engines, and UI layout are written in 73 pure Blood files (42,000+ lines) paired with minimal browser and Win32 bridges.',
         pr1: 'Wasm import boundary', pr2: 'Live headless Chrome E2E outbound network', pr3: 'File formats (read / write)', pr4: 'Encrypted container & injection guard',
         ed1_tag: 'LIVE NOW · GNU AGPL-3.0', ed1_h: 'Open Core — Free Forever.',
         ed1_p: 'Every spreadsheet, formula, SQL, Pivot, What-If, Engineering, Math, and codec engine is open source and free.',
@@ -1218,9 +1218,6 @@
       document.querySelectorAll('[data-h]').forEach(el => {
         const k = el.getAttribute('data-h');
         if (d[k] !== undefined) el.innerHTML = d[k];
-      });
-      document.querySelectorAll('[data-t="ed2_1"],[data-t="ed2_2"],[data-t="ed2_3"]').forEach(el => {
-        el.innerHTML = d[el.getAttribute('data-t')];
       });
       document.getElementById('exp-cap').textContent = d.caps[curExp];
       updateScore();

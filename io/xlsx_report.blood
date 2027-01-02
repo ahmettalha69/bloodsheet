@@ -1,0 +1,295 @@
+namespace io
+
+pub const MAX_XLSX_ARCHIVE_BYTES: u64 = 32_000_000u64
+pub const MAX_XLSX_ENTRY_BYTES: u64 = 32_000_000u64
+pub const MAX_XLSX_INFLATED_BYTES: u64 = 64_000_000u64
+pub const MAX_XLSX_ENTRIES: u64 = 1024u64
+pub const MAX_XLSX_SHEETS: u64 = 64u64
+
+@derive(Copy, Eq, Show)
+pub struct XlsxImportStats {
+    pub sheets: u32
+    pub rows: u32
+    pub cells: u32
+}
+
+pub const XLSX_PART_CHARTS: u32 = 1u32
+pub const XLSX_PART_DRAWINGS: u32 = 2u32
+pub const XLSX_PART_IMAGES: u32 = 4u32
+pub const XLSX_PART_PIVOTS: u32 = 8u32
+pub const XLSX_PART_VBA: u32 = 16u32
+pub const XLSX_PART_EXTERNAL: u32 = 32u32
+pub const XLSX_PART_TABLES: u32 = 64u32
+pub const XLSX_PART_SLICERS: u32 = 128u32
+pub const XLSX_PART_CONNECTIONS: u32 = 256u32
+pub const XLSX_PART_THREADED: u32 = 512u32
+pub const XLSX_PART_RICHDATA: u32 = 1024u32
+pub const XLSX_PART_EMBEDDINGS: u32 = 2048u32
+pub const XLSX_PART_CONTROLS: u32 = 4096u32
+pub const XLSX_PART_DATAMODEL: u32 = 8192u32
+
+pub const XLSX_FLAG_HAS_LOSS: u32 = 1u32
+pub const XLSX_FLAG_VBA: u32 = 2u32
+pub const XLSX_FLAG_DATE1904: u32 = 4u32
+pub const XLSX_FLAG_EXTERNAL: u32 = 8u32
+pub const XLSX_FLAG_MISMATCH: u32 = 16u32
+pub const XLSX_FLAG_ENCRYPTED_OR_XLS: u32 = 32u32
+
+@derive(Eq, Show)
+pub struct XlsxImportReport {
+    pub dropped_parts: u32 = 0u32
+    pub charts: u32 = 0u32
+    pub pivots: u32 = 0u32
+    pub tables: u32 = 0u32
+    pub external_links: u32 = 0u32
+    pub chartsheets: u32 = 0u32
+    pub hidden_sheets_shown: u32 = 0u32
+    pub sheets_truncated: u32 = 0u32
+    pub date1904: bool = false
+    pub iterative_calc: bool = false
+    pub is_encrypted_or_xls: bool = false
+    pub formulas_total: u32 = 0u32
+    pub shared_expanded: u32 = 0u32
+    pub shared_orphans: u32 = 0u32
+    pub dynamic_arrays: u32 = 0u32
+    pub spill_children_skipped: u32 = 0u32
+    pub array_formulas_frozen: u32 = 0u32
+    pub data_tables_frozen: u32 = 0u32
+    pub formulas_unparsed: u32 = 0u32
+    pub external_ref_formulas: u32 = 0u32
+    pub structured_ref_formulas: u32 = 0u32
+    pub formula_value_mismatches: u32 = 0u32
+    pub mismatch_samples: Vec<str> = []
+    pub defined_names_dropped: u32 = 0u32
+    pub hyperlinks_dropped: u32 = 0u32
+    pub cf_rules_dropped: u32 = 0u32
+    pub dv_rules_dropped: u32 = 0u32
+    pub cells_truncated: u32 = 0u32
+    pub rich_text_flattened: u32 = 0u32
+}
+
+pub fn XlsxImportReport.new() -> XlsxImportReport {
+    XlsxImportReport {}
+}
+
+pub fn XlsxImportReport.loss_count(r: XlsxImportReport) -> u32 {
+    let extra_parts: u32 = (if (r.dropped_parts & XLSX_PART_VBA) != 0u32 { 1u32 } else { 0u32 })
+        + (if (r.dropped_parts & XLSX_PART_DRAWINGS) != 0u32 { 1u32 } else { 0u32 })
+        + (if (r.dropped_parts & XLSX_PART_IMAGES) != 0u32 { 1u32 } else { 0u32 })
+        + (if (r.dropped_parts & XLSX_PART_SLICERS) != 0u32 { 1u32 } else { 0u32 })
+        + (if (r.dropped_parts & XLSX_PART_CONNECTIONS) != 0u32 { 1u32 } else { 0u32 })
+        + (if (r.dropped_parts & XLSX_PART_THREADED) != 0u32 { 1u32 } else { 0u32 })
+        + (if (r.dropped_parts & XLSX_PART_RICHDATA) != 0u32 { 1u32 } else { 0u32 })
+        + (if (r.dropped_parts & XLSX_PART_EMBEDDINGS) != 0u32 { 1u32 } else { 0u32 })
+        + (if (r.dropped_parts & XLSX_PART_CONTROLS) != 0u32 { 1u32 } else { 0u32 })
+        + (if (r.dropped_parts & XLSX_PART_DATAMODEL) != 0u32 { 1u32 } else { 0u32 })
+    r.charts + r.chartsheets + r.pivots + r.tables + r.external_links
+        + r.sheets_truncated + r.shared_orphans + r.array_formulas_frozen + r.data_tables_frozen
+        + r.formulas_unparsed + r.external_ref_formulas + r.structured_ref_formulas
+        + r.formula_value_mismatches + r.defined_names_dropped + r.hyperlinks_dropped
+        + r.cf_rules_dropped + r.dv_rules_dropped + r.cells_truncated + extra_parts
+}
+
+pub fn XlsxImportReport.flags(r: XlsxImportReport) -> u32 {
+    let f: u32 = 0u32
+    if r.loss_count() > 0u32 { f |= XLSX_FLAG_HAS_LOSS }
+    if (r.dropped_parts & XLSX_PART_VBA) != 0u32 { f |= XLSX_FLAG_VBA }
+    if r.date1904 { f |= XLSX_FLAG_DATE1904 }
+    if r.external_links > 0u32 || r.external_ref_formulas > 0u32 { f |= XLSX_FLAG_EXTERNAL }
+    if r.formula_value_mismatches > 0u32 { f |= XLSX_FLAG_MISMATCH }
+    if r.is_encrypted_or_xls { f |= XLSX_FLAG_ENCRYPTED_OR_XLS }
+    f
+}
+
+pub fn XlsxImportReport.summary_tr(r: XlsxImportReport) -> str {
+    let parts: Vec<str> = []
+    if r.is_encrypted_or_xls {
+        return "Şifreli .xlsx veya eski .xls dosyası desteklenmiyor"
+    }
+    if (r.dropped_parts & XLSX_PART_VBA) != 0u32 { parts.push("VBA makroları atlandı") }
+    if r.charts + r.chartsheets > 0u32 { parts.push("${r.charts + r.chartsheets} grafik") }
+    if r.pivots > 0u32 { parts.push("${r.pivots} pivot") }
+    if r.tables > 0u32 { parts.push("${r.tables} tablo") }
+    if r.external_links > 0u32 || r.external_ref_formulas > 0u32 {
+        parts.push("${r.external_links + r.external_ref_formulas} dış bağlantı")
+    }
+    if r.array_formulas_frozen > 0u32 { parts.push("${r.array_formulas_frozen} dizi formülü sabit değer") }
+    if r.data_tables_frozen > 0u32 { parts.push("${r.data_tables_frozen} veri tablosu sabit değer") }
+    if r.shared_orphans > 0u32 { parts.push("${r.shared_orphans} paylaşımlı formül önbellek") }
+    if r.structured_ref_formulas > 0u32 { parts.push("${r.structured_ref_formulas} yapısal başvuru") }
+    if r.formulas_unparsed > 0u32 { parts.push("${r.formulas_unparsed} ayrıştırılamayan formül") }
+    if r.formula_value_mismatches > 0u32 { parts.push("${r.formula_value_mismatches} formül değer farkı") }
+    if r.hyperlinks_dropped > 0u32 { parts.push("${r.hyperlinks_dropped} köprü") }
+    if r.cf_rules_dropped > 0u32 { parts.push("${r.cf_rules_dropped} koşullu biçim") }
+    if r.dv_rules_dropped > 0u32 { parts.push("${r.dv_rules_dropped} doğrulama") }
+    if r.defined_names_dropped > 0u32 { parts.push("${r.defined_names_dropped} tanımlı ad") }
+    if r.cells_truncated > 0u32 { parts.push("${r.cells_truncated} hücre sınırı aştı") }
+    if r.sheets_truncated > 0u32 { parts.push("${r.sheets_truncated} sayfa sınırı aştı") }
+    if (r.dropped_parts & XLSX_PART_IMAGES) != 0u32 { parts.push("gömülü görseller") }
+    else if (r.dropped_parts & XLSX_PART_DRAWINGS) != 0u32 { parts.push("çizimler") }
+    if (r.dropped_parts & XLSX_PART_EMBEDDINGS) != 0u32 { parts.push("gömülü nesneler") }
+    if (r.dropped_parts & XLSX_PART_CONTROLS) != 0u32 { parts.push("form/ActiveX denetimleri") }
+    if (r.dropped_parts & XLSX_PART_THREADED) != 0u32 { parts.push("zincirli yorumlar") }
+    if (r.dropped_parts & XLSX_PART_RICHDATA) != 0u32 { parts.push("zengin veri tipleri") }
+    if (r.dropped_parts & XLSX_PART_SLICERS) != 0u32 { parts.push("dilimleyiciler") }
+    if (r.dropped_parts & XLSX_PART_CONNECTIONS) != 0u32 { parts.push("veri bağlantıları") }
+    if (r.dropped_parts & XLSX_PART_DATAMODEL) != 0u32 { parts.push("veri modeli") }
+    if parts.len() == 0u64 {
+        return ""
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("⚠ ")
+    let i: u64 = 0u64
+    let lim = if parts.len() > 5u64 { 5u64 } else { parts.len() }
+    while i < lim {
+        if i > 0u64 { out.push_str(" · ") }
+        out.push_str(parts[i])
+        i += 1u64
+    }
+    if parts.len() > lim {
+        out.push_str(" (+${parts.len() - lim})")
+    }
+    out.to_str() ?? ""
+}
+
+pub fn XlsxImportReport.report_lines_tr(r: XlsxImportReport) -> str {
+    let lines: Vec<str> = []
+    if r.is_encrypted_or_xls {
+        return "Şifreli .xlsx veya eski .xls biçimi (OLE/CFB) desteklenmiyor."
+    }
+    if r.date1904 { lines.push("Bilgi: 1904 tarih sistemi (Mac Excel) algılandı ve korundu.") }
+    if r.iterative_calc { lines.push("Bilgi: Yinelemeli hesaplama (iterate=1) algılandı; döngüler #CYCLE! verir.") }
+    if r.hidden_sheets_shown > 0u32 { lines.push("Bilgi: ${r.hidden_sheets_shown} gizli sayfa görünür olarak açıldı.") }
+    if r.shared_expanded > 0u32 { lines.push("Bilgi: ${r.shared_expanded} paylaşımlı formül genişletildi.") }
+    if (r.dropped_parts & XLSX_PART_VBA) != 0u32 { lines.push("Güvenlik: VBA makroları çalıştırılmadı ve atlandı.") }
+    if r.charts + r.chartsheets > 0u32 { lines.push("Atlandı: ${r.charts + r.chartsheets} grafik/grafik sayfası.") }
+    if r.pivots > 0u32 { lines.push("Atlandı: ${r.pivots} PivotTable tanımı.") }
+    if r.tables > 0u32 { lines.push("Atlandı: ${r.tables} Excel Tablo nesnesi.") }
+    if r.external_links > 0u32 || r.external_ref_formulas > 0u32 {
+        lines.push("Atlandı: ${r.external_links} dış bağlantı, ${r.external_ref_formulas} dış kitap formülü.")
+    }
+    if r.array_formulas_frozen > 0u32 { lines.push("Donduruldu: ${r.array_formulas_frozen} eski CSE dizi formülü önbellek değerine çevrildi.") }
+    if r.data_tables_frozen > 0u32 { lines.push("Donduruldu: ${r.data_tables_frozen} veri tablosu önbellek değerine çevrildi.") }
+    if r.shared_orphans > 0u32 { lines.push("Donduruldu: ${r.shared_orphans} ana formülsüz paylaşımlı hücre.") }
+    if r.structured_ref_formulas > 0u32 { lines.push("Uyarı: ${r.structured_ref_formulas} yapısal tablo başvurulu formül (T[Sütun]).") }
+    if r.formulas_unparsed > 0u32 { lines.push("Uyarı: ${r.formulas_unparsed} formül ayrıştırılamadı.") }
+    if r.formula_value_mismatches > 0u32 {
+        let sample_s = std.bytes.Bytes.new()
+        let si: u64 = 0u64
+        while si < r.mismatch_samples.len() {
+            if si > 0u64 { sample_s.push_str(", ") }
+            sample_s.push_str(r.mismatch_samples[si])
+            si += 1u64
+        }
+        let sstr = sample_s.to_str() ?? ""
+        if !sstr.is_empty() {
+            lines.push("Fark: ${r.formula_value_mismatches} formül sonucu Excel önbelleğinden farklı (${sstr}).")
+        } else {
+            lines.push("Fark: ${r.formula_value_mismatches} formül sonucu Excel önbelleğinden farklı.")
+        }
+    }
+    if r.hyperlinks_dropped > 0u32 { lines.push("Atlandı: ${r.hyperlinks_dropped} köprü (hyperlink).") }
+    if r.cf_rules_dropped > 0u32 { lines.push("Atlandı: ${r.cf_rules_dropped} desteklenmeyen koşullu biçim kuralı.") }
+    if r.dv_rules_dropped > 0u32 { lines.push("Atlandı: ${r.dv_rules_dropped} desteklenmeyen veri doğrulama kuralı.") }
+    if r.defined_names_dropped > 0u32 { lines.push("Atlandı: ${r.defined_names_dropped} kapsam dışı tanımlı ad.") }
+    if r.cells_truncated > 0u32 { lines.push("Kırpıldı: ${r.cells_truncated} hücre satır/sütun sınırını aştı.") }
+    if r.sheets_truncated > 0u32 { lines.push("Kırpıldı: ${r.sheets_truncated} sayfa 64 sayfa sınırını aştı.") }
+    if r.rich_text_flattened > 0u32 { lines.push("Bilgi: ${r.rich_text_flattened} zengin metin hücresi düzleştirildi.") }
+    if (r.dropped_parts & XLSX_PART_IMAGES) != 0u32 { lines.push("Atlandı: Gömülü görseller (xl/media).") }
+    if (r.dropped_parts & XLSX_PART_DRAWINGS) != 0u32 { lines.push("Atlandı: Çizim katmanı (xl/drawings).") }
+    if (r.dropped_parts & XLSX_PART_SLICERS) != 0u32 { lines.push("Atlandı: Dilimleyici / Zaman çizelgesi.") }
+    if (r.dropped_parts & XLSX_PART_CONNECTIONS) != 0u32 { lines.push("Atlandı: Harici veri bağlantıları / PowerQuery.") }
+    if (r.dropped_parts & XLSX_PART_THREADED) != 0u32 { lines.push("Kısmi: Zincirli yorumlar düzleştirildi.") }
+    if (r.dropped_parts & XLSX_PART_RICHDATA) != 0u32 { lines.push("Atlandı: Zengin veri tipleri (xl/richData).") }
+    if (r.dropped_parts & XLSX_PART_EMBEDDINGS) != 0u32 { lines.push("Atlandı: Gömülü OLE nesneleri (xl/embeddings).") }
+    if (r.dropped_parts & XLSX_PART_CONTROLS) != 0u32 { lines.push("Atlandı: Form/ActiveX denetimleri.") }
+    if (r.dropped_parts & XLSX_PART_DATAMODEL) != 0u32 { lines.push("Atlandı: Veri modeli (PowerPivot).") }
+
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        if i > 0u64 { out.push_byte(10u8) }
+        out.push_str(lines[i])
+        i += 1u64
+    }
+    out.to_str() ?? ""
+}
+
+pub fn is_ole_cfb_magic(data: [u8]) -> bool {
+    data.len() >= 4u64
+        && data[0u64] == 0xd0u8
+        && data[1u64] == 0xcfu8
+        && data[2u64] == 0x11u8
+        && data[3u64] == 0xe0u8
+}
+
+pub fn is_xlsx_magic(data: [u8]) -> bool {
+    data.len() >= 4u64
+        && data[0u64] == 0x50u8
+        && data[1u64] == 0x4bu8
+        && data[2u64] == 0x03u8
+        && data[3u64] == 0x04u8
+}
+
+fn xlsx_zip_options() -> zip.Options {
+    zip.Options {
+        max_entries: MAX_XLSX_ENTRIES,
+        max_archive_bytes: MAX_XLSX_ARCHIVE_BYTES,
+        max_entry_bytes: MAX_XLSX_ENTRY_BYTES,
+        max_inflated_bytes: MAX_XLSX_INFLATED_BYTES,
+        max_inflate_bytes: MAX_XLSX_ENTRY_BYTES,
+    }
+}
+
+fn normalize_zip_path(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0u64
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        let ch = if b == 92u8 { 47u8 } else { b }
+        if out.len() == 0u64 && ch == 47u8 {
+            i += 1u64
+            continue
+        }
+        out.push_byte(ch)
+        i += 1u64
+    }
+    let s = out.to_str() ?? raw.clone()
+    if s.starts_with("./") {
+        s[2u64..s.len()].clone()
+    } else {
+        s
+    }
+}
+
+fn read_zip_entry_opt(archive: zip.Archive, wanted: str, opts: zip.Options) -> Option<Vec<u8>> {
+    let clean = normalize_zip_path(wanted)
+    if archive.find(clean) is .Some(idx) {
+        return match try archive.bytes_at(idx, opts) {
+            .Ok(data) => .Some(data)
+            .Err(_) => .None
+        }
+    }
+    let lower_wanted = core.ascii_lower(clean)
+    let entries = archive.entries()
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let ename = normalize_zip_path(entries[i].path)
+        if core.ascii_lower(ename) == lower_wanted {
+            return match try archive.bytes_at(i, opts) {
+                .Ok(data) => .Some(data)
+                .Err(_) => .None
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn parse_u64_safe(s: str, fallback: u64) -> u64 {
+    try { std.num.parse_u64(s.trim())? } catch {
+        std.Malformed { .. } => fallback
+        std.Overflow { .. } => fallback
+    }
+}

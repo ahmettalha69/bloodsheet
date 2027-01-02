@@ -79,8 +79,14 @@ pub fn CellRange.cell_count(r: CellRange) -> u64 {
     rows * cols
 }
 
+pub fn CellRange.overlaps(a: CellRange, b: CellRange) -> bool {
+    let na = a.normalized()
+    let nb = b.normalized()
+    !(na.end.row < nb.start.row || nb.end.row < na.start.row || na.end.col < nb.start.col || nb.end.col < na.start.col)
+}
+
 @overflow(wrap)
-priv fn splitmix64(x: u64) -> u64 {
+pub fn splitmix64(x: u64) -> u64 {
     let z = x + 0x9e37_79b9_7f4a_7c15u64
     z = (z ^ (z >> 30u64)) * 0xbf58_476d_1ce4_e5b9u64
     z = (z ^ (z >> 27u64)) * 0x94d0_49bb_1331_11ebu64

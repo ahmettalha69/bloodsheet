@@ -681,7 +681,6 @@ const posFinite = v => Number.isFinite(v) && v > 0 ? v : 0
 const clampI32 = v => v > 0x7fffffff ? 0x7fffffff : v < -0x80000000 ? -0x80000000 : (Math.round(v) || 0)
 const isInputElement = node => !!node && (typeof HTMLInputElement !== 'undefined' ? node instanceof HTMLInputElement : node.tagName === 'INPUT')
 const isEditableTarget = node => isInputElement(node) || (!!node && (node.tagName === 'TEXTAREA' || !!node.isContentEditable))
-const isTextTarget = node => isEditableTarget(node) || (!!node && node.tagName === 'SELECT')
 const f32Scratch = new Float32Array(1)
 const u32Scratch = new Uint32Array(f32Scratch.buffer)
 
@@ -1289,12 +1288,12 @@ export async function start(opts = {}) {
   if (renRes.status === 'rejected') { throw renRes.reason }
   if (startupLoss) { destroyRenderer(); throw startupLoss }
   const bytes = wasmRes.value
-  const [kind, draw] = renRes.value
+  const [, draw] = renRes.value
   let ui
   let width = 0, height = fixedHeight || posFinite(surface.clientHeight) || 134
   let scale = 1, sendSeq = 0, raf = 0, timer = 0, pointer = null, pointerCaptured = false
   let detachWindowPointer = null, observer = null, sync = null, tornDown = false
-  let lastInputWasPointer = false, lastFrame = null, lastStepNow = 0, lastInterleaved = false
+  let lastInputWasPointer = false, lastFrame = null, lastStepNow = 0
   let draining = false, dragDepth = 0
   const cleanups = []
 
@@ -1318,7 +1317,7 @@ export async function start(opts = {}) {
   }
 
   function paint(frame) {
-    lastInterleaved = !!draw(frame, width, height, scale, { baseInk: ink, overlayInk, showShapes: true, showLabels: true })
+    draw(frame, width, height, scale, { baseInk: ink, overlayInk, showShapes: true, showLabels: true })
   }
 
   function releasePointer() {
@@ -1344,7 +1343,6 @@ export async function start(opts = {}) {
     if (tornDown) return
     tornDown = true
     lastFrame = null
-    lastInterleaved = false
     releasePointer()
     observer?.disconnect()
     clearSchedule()
@@ -1361,7 +1359,6 @@ export async function start(opts = {}) {
 
   function failRuntime(err, forceTeardown = false) {
     lastFrame = null
-    lastInterleaved = false
     if (forceTeardown || ui?.dead) teardown()
     else clearSchedule()
     fail(err)
@@ -1378,7 +1375,6 @@ export async function start(opts = {}) {
     const mySeq = ++sendSeq
     let frame
     lastFrame = null
-    lastInterleaved = false
     try {
       if (type === ev.key) lastInputWasPointer = false
       lastStepNow = now
@@ -1408,15 +1404,6 @@ export async function start(opts = {}) {
     drainPendingActions()
     scheduleAutosaveIfDirty()
     return frame
-  }
-
-  function repaintIfInterleaved() {
-    if (!lastInterleaved || !lastFrame || tornDown || ui.dead || !(width > 0 && height > 0)) return
-    try {
-      paint(lastFrame)
-    } catch (err) {
-      failRuntime(err)
-    }
   }
 
   // Reuses the same timestamp for the preceding `EV.move` and `EV.scroll` so `route_event_tick`
@@ -1521,35 +1508,12 @@ export async function start(opts = {}) {
 
   function saveCsv(safe = false) {
     if (tornDown || ui.dead) return
-    let bytes
     try {
-      bytes = safe ? ui.exportCsvSafe() : ui.exportCsv()
+      const bytes = safe ? ui.exportCsvSafe() : ui.exportCsv()
+      saveBinary(bytes, '.csv', 'text/csv;charset=utf-8')
     } catch (err) {
       handleOpError(err)
-      return
     }
-    if (!bytes) return
-    let name = ''
-    try {
-      name = ui.activeName()
-    } catch (err) {
-      handleOpError(err)
-      return
-    }
-    let fileName = String(name || 'bloodsheet').trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/^\.+/, '')
-    if (!fileName) fileName = 'bloodsheet'
-    if (!/\.csv$/i.test(fileName)) fileName += '.csv'
-    const blob = new Blob([bytes], { type: 'text/csv;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = fileName
-    a.rel = 'noopener'
-    a.style.display = 'none'
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 1500)
   }
 
   function saveBinary(bytes, ext, mime) {
@@ -1797,6 +1761,12 @@ export async function start(opts = {}) {
     return bytes && bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
   }
 
+  function isOleMagic(bytes) {
+    return bytes && bytes.length >= 8
+      && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0
+      && bytes[4] === 0xa1 && bytes[5] === 0xb1 && bytes[6] === 0x1a && bytes[7] === 0xe1
+  }
+
   function isParquetMagic(bytes) {
     return bytes && bytes.length >= 12
       && bytes[0] === 0x50 && bytes[1] === 0x41 && bytes[2] === 0x52 && bytes[3] === 0x31
@@ -1827,7 +1797,7 @@ export async function start(opts = {}) {
     const wantsParquet = !wantsBsheet && (/\.parquet$/i.test(fname) || isParquetMagic(bytes))
     const wantsSqlite = !wantsBsheet && !wantsParquet && (/\.(sqlite|sqlite3|db)$/i.test(fname) || isSqliteMagic(bytes))
     const wantsOds = !wantsBsheet && !wantsParquet && !wantsSqlite && /\.ods$/i.test(fname)
-    const wantsXlsx = !wantsBsheet && !wantsParquet && !wantsSqlite && !wantsOds && (/\.xlsx$/i.test(fname) || isZipMagic(bytes))
+    const wantsXlsx = !wantsBsheet && !wantsParquet && !wantsSqlite && !wantsOds && (/\.(xlsx|xls)$/i.test(fname) || isZipMagic(bytes) || isOleMagic(bytes))
     const wantsJson = !wantsBsheet && !wantsParquet && !wantsSqlite && !wantsOds && !wantsXlsx && (/\.(json|ndjson)$/i.test(fname) || isJsonMagic(bytes))
     let pendingImportPill = null
     try {
@@ -1892,8 +1862,11 @@ export async function start(opts = {}) {
           const flags = ui.importReportFlags()
           const reportText = ui.importReportText()
           if (reportText && (flags & (1 | 2 | 16 | 32))) {
+            const lines = reportText.split('\n').map(s => s.trim()).filter(Boolean)
+            const shown = lines.slice(0, 3).join(' · ')
+            const summary = lines.length > 3 ? `${shown} (+${lines.length - 3})` : (shown || reportText)
             pendingImportPill = {
-              firstLine: reportText.split('\n')[0] || reportText,
+              firstLine: summary,
               reportText,
               kind: (flags & (2 | 32)) ? 'warn' : 'info',
             }
@@ -2620,7 +2593,6 @@ export async function start(opts = {}) {
     sync = semantics(access, accessOverlay, send, (id, op, anchor, caret, text, basis) => {
       if (tornDown || ui.dead) return false
       lastFrame = null
-      lastInterleaved = false
       try {
         const ok = ui.edit(performance.now(), id, op, anchor, caret, text, basis)
         send()
@@ -2653,6 +2625,21 @@ export async function start(opts = {}) {
       if (!pt) return
       send(ev.down, 1 << 16, pt[0], pt[1])
     })
+    const onWindowPointerMove = evm => {
+      if (pointer !== null && evm.pointerId === pointer) point(ev.move, evm)
+    }
+    const attachWindowPointerFallback = () => {
+      if (detachWindowPointer) return
+      const capture = { capture: true }
+      window.addEventListener('pointermove', onWindowPointerMove, capture)
+      window.addEventListener('pointerup', onPointerUp, capture)
+      window.addEventListener('pointercancel', onPointerCancel, capture)
+      detachWindowPointer = () => {
+        window.removeEventListener('pointermove', onWindowPointerMove, capture)
+        window.removeEventListener('pointerup', onPointerUp, capture)
+        window.removeEventListener('pointercancel', onPointerCancel, capture)
+      }
+    }
     listen(surface, 'pointerdown', e => {
       if (tornDown) return
       lastInputWasPointer = true
@@ -2678,21 +2665,6 @@ export async function start(opts = {}) {
       }
       pointer = e.pointerId
       pointerCaptured = captured
-      const attachWindowPointerFallback = () => {
-        if (detachWindowPointer) return
-        const capture = { capture: true }
-        window.addEventListener('pointermove', onWindowPointerMove, capture)
-        window.addEventListener('pointerup', onPointerUp, capture)
-        window.addEventListener('pointercancel', onPointerCancel, capture)
-        detachWindowPointer = () => {
-          window.removeEventListener('pointermove', onWindowPointerMove, capture)
-          window.removeEventListener('pointerup', onPointerUp, capture)
-          window.removeEventListener('pointercancel', onPointerCancel, capture)
-        }
-      }
-      const onWindowPointerMove = evm => {
-        if (pointer !== null && evm.pointerId === pointer) point(ev.move, evm)
-      }
       if (!captured) {
         attachWindowPointerFallback()
       }
@@ -2712,20 +2684,7 @@ export async function start(opts = {}) {
     listen(surface, 'lostpointercapture', e => {
       if (pointer !== null && (e.buttons & 1) !== 0) {
         pointerCaptured = false
-        if (!detachWindowPointer) {
-          const capture = { capture: true }
-          const onWinMove = evm => {
-            if (pointer !== null && evm.pointerId === pointer) point(ev.move, evm)
-          }
-          window.addEventListener('pointermove', onWinMove, capture)
-          window.addEventListener('pointerup', onPointerUp, capture)
-          window.addEventListener('pointercancel', onPointerCancel, capture)
-          detachWindowPointer = () => {
-            window.removeEventListener('pointermove', onWinMove, capture)
-            window.removeEventListener('pointerup', onPointerUp, capture)
-            window.removeEventListener('pointercancel', onPointerCancel, capture)
-          }
-        }
+        attachWindowPointerFallback()
         return
       }
       onPointerCancel(e)

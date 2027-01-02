@@ -149,6 +149,11 @@ priv fn dispatch_pending_action(mut model: web.AppModel) needs { std.sys.Fs, Win
         save_bytes_via_dialog(mut model, 6u32, ".json", model.json_cache.view_of())
         return
     }
+    if act == web.ACTION_SAVE_SCHEMA {
+        let _ = model.prepare_export_schema(true)
+        save_bytes_via_dialog(mut model, 6u32, "-sema.json", model.schema_cache.view_of())
+        return
+    }
     if act == web.ACTION_SAVE_CHART_SVG {
         let _ = model.prepare_export_chart_svg()
         save_bytes_via_dialog(mut model, 7u32, ".svg", model.svg_cache.view_of())

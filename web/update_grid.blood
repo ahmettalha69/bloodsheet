@@ -1,0 +1,868 @@
+namespace web
+
+fn handle_grid_msg(mut s: AppModel, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Option<Msg> {
+    match msg {
+        .SelectCell { row, col } => {
+            move_active(mut s, row, col, false)
+            cmds.focus(grid_focus_id())
+        }
+        .GridPointerDown { x, y, shift } => {
+            if hit_cell_at(s, x, y) is .Some(coord) {
+                move_active(mut s, coord.row, coord.col, shift)
+                s.drag = .SelectRange
+                cmds.focus(grid_focus_id())
+            }
+        }
+        .GridPointerMove { x, y } => {
+            if s.drag is .SelectRange {
+                let rh_w = s.eff_row_header_w()
+                let grid_top = s.grid_top_y()
+                let grid_bottom = s.viewport_h - FOOTER_H - HSCROLL_H
+                let grid_right = s.viewport_w - VSCROLL_W
+                let cx = if x < rh_w { rh_w } else if x >= grid_right { grid_right - 1.0 } else { x }
+                let cy = if y < grid_top { grid_top } else if y >= grid_bottom { grid_bottom - 1.0 } else { y }
+                if hit_cell_at(s, cx, cy) is .Some(coord) {
+                    if coord != s.active {
+                        s.active = coord
+                    }
+                }
+            }
+        }
+        .GridPointerUp => {
+            if s.drag is .SelectRange {
+                s.drag = .None
+            }
+        }
+        .ResizeColDrag { col, dx, phase } => {
+            let sh = s.wb.active_sheet
+            let z = s.zoom_scale()
+            let adj = if z > 0.1 { dx / z } else { dx }
+            if phase == 0u8 {
+                let cur_w = s.wb.get_col_width(sh, col)
+                s.drag = .ResizeCol { col, start_x: 0.0, start_w: cur_w }
+            } else if phase == 1u8 {
+                if s.drag is .ResizeCol { col: dc, start_w, .. } {
+                    s.wb.set_col_width(sh, dc, start_w + adj)
+                }
+            } else {
+                if s.drag is .ResizeCol { col: dc, start_w, .. } {
+                    s.wb.set_col_width(sh, dc, start_w + adj)
+                    let final_w = s.wb.get_col_width(sh, dc).to_u32()
+                    s.status_msg = "${core.col_to_letters(dc)} sütun genişliği: ${final_w} px"
+                }
+                s.drag = .None
+            }
+        }
+        .ResizeRowDrag { row, dy, phase } => {
+            let sh = s.wb.active_sheet
+            let z = s.zoom_scale()
+            let adj = if z > 0.1 { dy / z } else { dy }
+            if phase == 0u8 {
+                let cur_h = s.wb.get_row_height(sh, row)
+                s.drag = .ResizeRow { row, start_y: 0.0, start_h: cur_h }
+            } else if phase == 1u8 {
+                if s.drag is .ResizeRow { row: dr, start_h, .. } {
+                    s.wb.set_row_height(sh, dr, start_h + adj)
+                }
+            } else {
+                if s.drag is .ResizeRow { row: dr, start_h, .. } {
+                    s.wb.set_row_height(sh, dr, start_h + adj)
+                    let final_h = s.wb.get_row_height(sh, dr).to_u32()
+                    s.status_msg = "Satır ${dr + 1u32} yüksekliği: ${final_h} px"
+                }
+                s.drag = .None
+            }
+        }
+        .DragFloatingPanel { is_chart, card_w, dx, dy, phase } => {
+            if phase == 0u8 {
+                let (ox, oy) = if is_chart { chart_card_origin(s) } else { floating_panel_origin(s, card_w) }
+                s.drag = .DragPanel { orig_x: ox, orig_y: oy }
+            } else if phase == 1u8 {
+                if s.drag is .DragPanel { orig_x, orig_y } {
+                    let nx = orig_x + dx
+                    let ny = orig_y + dy
+                    if is_chart {
+                        s.chart_x = nx
+                        s.chart_y = ny
+                    } else {
+                        s.panel_x = nx
+                        s.panel_y = ny
+                    }
+                }
+            } else {
+                if s.drag is .DragPanel { orig_x, orig_y } {
+                    let nx = orig_x + dx
+                    let ny = orig_y + dy
+                    if is_chart {
+                        s.chart_x = nx
+                        s.chart_y = ny
+                    } else {
+                        s.panel_x = nx
+                        s.panel_y = ny
+                    }
+                }
+                s.drag = .None
+            }
+        }
+        .FormulaPointer { in_cell, local_x, rect_w, pad_x, font_pt, clicks, shift, phase } => {
+            let char_w = font_pt * 0.5859
+            let text = s.formula_field.value.clone()
+            let fid = if in_cell { incell_input_id() } else { formula_input_id() }
+            if phase == 0u8 {
+                let head = s.formula_field.selection.caret
+                let sc = mono_field_scroll(text, head, rect_w, pad_x, char_w)
+                s.field_drag_scroll = sc
+                let at = mono_byte_at_x(text, (local_x - pad_x) + sc, char_w)
+                if clicks >= 3u32 {
+                    s.formula_field.select(0u64, text.len)
+                    s.field_drag_active = false
+                } else if clicks == 2u32 {
+                    let (wlo, whi) = word_bounds_at(text, at)
+                    s.formula_field.select(wlo, whi)
+                    s.field_drag_anchor = wlo
+                    s.field_drag_active = false
+                } else if shift {
+                    let anc = s.formula_field.selection.anchor
+                    s.formula_field.select(anc, at)
+                    s.field_drag_anchor = anc
+                    s.field_drag_active = true
+                } else {
+                    s.formula_field.select(at, at)
+                    s.field_drag_anchor = at
+                    s.field_drag_active = true
+                }
+                cmds.focus(fid)
+            } else if phase == 1u8 {
+                if s.field_drag_active {
+                    let sc = s.field_drag_scroll
+                    let caret = mono_byte_at_x(text, (local_x - pad_x) + sc, char_w)
+                    s.formula_field.select(s.field_drag_anchor, caret)
+                }
+            } else {
+                if s.field_drag_active {
+                    let sc = s.field_drag_scroll
+                    let caret = mono_byte_at_x(text, (local_x - pad_x) + sc, char_w)
+                    s.formula_field.select(s.field_drag_anchor, caret)
+                }
+                s.field_drag_active = false
+            }
+        }
+        .StartTypingInCell { text } => {
+            if !text.is_empty() && !s.has_any_modal_popover() {
+                if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
+                    s.status_msg = "Sayfa korumalı! Kilitli hücre düzenlenemez"
+                } else {
+                    close_all_popovers(mut s)
+                    s.in_cell_edit = true
+                    s.formula_field.set(text.clone())
+                    let len = s.formula_field.value.len()
+                    s.formula_field.select(len, len)
+                    s.formula_dirty = true
+                    cmds.focus(incell_input_id())
+                }
+            }
+        }
+        .SelectRow { row } => {
+            close_all_popovers(mut s)
+            s.in_cell_edit = false
+            commit_formula_if_dirty(mut s)
+            cmds.focus(grid_focus_id())
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let end_c = if mc > 0u32 { mc - 1u32 } else { 11u32 }
+            s.anchor = core.CellCoord.new(row, 0u32)
+            s.active = core.CellCoord.new(row, end_c)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Satır ${row + 1u32} seçildi"
+        }
+        .SelectCol { col } => {
+            close_all_popovers(mut s)
+            s.in_cell_edit = false
+            commit_formula_if_dirty(mut s)
+            let (mr, _mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let end_r = if mr > 0u32 { mr - 1u32 } else { 20u32 }
+            s.anchor = core.CellCoord.new(0u32, col)
+            s.active = core.CellCoord.new(end_r, col)
+            sync_formula_from_active(mut s)
+            s.status_msg = "${core.col_to_letters(col)} sütunu seçildi"
+        }
+        .SelectAll => {
+            close_all_popovers(mut s)
+            s.in_cell_edit = false
+            commit_formula_if_dirty(mut s)
+            let (mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let end_r = if mr > 0u32 { mr - 1u32 } else { 20u32 }
+            let end_c = if mc > 0u32 { mc - 1u32 } else { 11u32 }
+            s.anchor = core.CellCoord.new(0u32, 0u32)
+            s.active = core.CellCoord.new(end_r, end_c)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Tüm tablo seçildi (${core.format_range(s.selection_range())})"
+        }
+        .CtrlJump { dr, dc, extend } => {
+            let next = s.wb.ctrl_jump(s.wb.active_sheet, s.active, dr, dc)
+            move_active(mut s, next.row, next.col, extend)
+        }
+        .FillDown => {
+            close_all_popovers(mut s)
+            let rng = s.selection_range()
+            if is_range_protected(s.wb, s.wb.active_sheet, rng) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücreler doldurulamaz"
+            } else {
+                let n = s.wb.fill_down(s.wb.active_sheet, rng)
+                sync_formula_from_active(mut s)
+                s.status_msg = "Aşağı dolduruldu (${n} hücre)"
+            }
+        }
+        .FillRight => {
+            close_all_popovers(mut s)
+            let rng = s.selection_range()
+            if is_range_protected(s.wb, s.wb.active_sheet, rng) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücreler doldurulamaz"
+            } else {
+                let n = s.wb.fill_right(s.wb.active_sheet, rng)
+                sync_formula_from_active(mut s)
+                s.status_msg = "Sağa dolduruldu (${n} hücre)"
+            }
+        }
+        .FlashFill => {
+            close_all_popovers(mut s)
+            if s.wb.is_sheet_protected(s.wb.active_sheet) {
+                s.status_msg = "Sayfa korumalı! Hızlı Doldur kilitli sayfada kapalı"
+            } else {
+                let n = s.wb.flash_fill(s.wb.active_sheet, s.active.col)
+                sync_formula_from_active(mut s)
+                s.status_msg = if n > 0u32 {
+                    "Hızlı Doldur (Ctrl+E): ${n} hücre desenle dolduruldu"
+                } else {
+                    "Hızlı Doldur: sol sütuna göre 1 örnek satır yazıp Ctrl+E basın"
+                }
+            }
+        }
+        .InsertSparkline => {
+            close_all_popovers(mut s)
+            let sh = s.wb.active_sheet
+            let (mr, _mc) = s.wb.sheet_bounds(sh)
+            let last_r = if mr > 1u32 { mr } else { 6u32 }
+            let src_col = if s.active.col > 0u32 { s.active.col - 1u32 } else { 4u32 }
+            let col_l = core.col_to_letters(src_col)
+            let formula = "=SPARKLINE(${col_l}2:${col_l}${last_r})"
+            s.wb.set_cell(sh, s.active, formula)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Mini grafik eklendi: ${formula}"
+        }
+        .MoveCursor { dr, dc, extend } => {
+            let nr = clamp_u32_delta(s.active.row, dr, core.MAX_ROWS)
+            let nc = clamp_u32_delta(s.active.col, dc, core.MAX_COLS)
+            move_active(mut s, nr, nc, extend)
+        }
+        .PageMove { dir } => {
+            let step = (if s.vis_rows > 2u32 { s.vis_rows - 2u32 } else { 15u32 }).to_i32()
+            let nr = clamp_u32_delta(s.active.row, dir * step, core.MAX_ROWS)
+            move_active(mut s, nr, s.active.col, false)
+        }
+        .ScrollBy { dr, dc } => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.scroll_row = clamp_u32_delta(s.scroll_row, dr, core.MAX_ROWS)
+            s.scroll_col = clamp_u32_delta(s.scroll_col, dc, core.MAX_COLS)
+        }
+        .SetScrollCol { col } => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.scroll_col = if col >= core.MAX_COLS { core.MAX_COLS - 1u32 } else { col }
+        }
+        .SetScrollRow { row } => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            s.scroll_row = if row >= core.MAX_ROWS { core.MAX_ROWS - 1u32 } else { row }
+        }
+        .JumpHome => {
+            move_active(mut s, s.active.row, 0u32, false)
+        }
+        .JumpTopLeft => {
+            move_active(mut s, 0u32, 0u32, false)
+        }
+        .JumpEnd => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let target_col = if mc > 0u32 { mc - 1u32 } else { 0u32 }
+            move_active(mut s, s.active.row, target_col, false)
+        }
+        .FormulaChange { change } => {
+            let op = change.operation
+            let _ = s.formula_field.apply_change(change)
+            match op {
+                .Select => (),
+                _ => {
+                    s.formula_dirty = true
+                    s.ac_index = 0u64
+                }
+            }
+        }
+        .ApplyFormulaSuggestion { name, start_pos } => {
+            let cur = s.formula_field.value.clone()
+            let prefix = if start_pos <= cur.len() { cur[0u64..start_pos].clone() } else { "=" }
+            let next = "${prefix}${name}("
+            let nlen = next.len()
+            s.formula_field.set(next)
+            s.formula_field.select(nlen, nlen)
+            s.formula_dirty = true
+            s.ac_index = 0u64
+            cmds.focus(formula_input_id())
+        }
+        .OpenNameRange => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            close_all_secondary_bars(mut s)
+            s.name_bar_open = true
+            s.name_range_field.set("")
+            update_vis_after_bars(mut s)
+            cmds.focus(name_range_input_id())
+        }
+        .CloseNameRange => {
+            s.name_bar_open = false
+            update_vis_after_bars(mut s)
+            cmds.focus(ui.Id.none())
+        }
+        .NameRangeChange { change } => {
+            let _ = s.name_range_field.apply_change(change)
+        }
+        .CommitNameRange => {
+            let nm = s.name_range_field.value.trim()
+            let range = s.selection_range()
+            if s.wb.define_name(nm, s.wb.active_sheet, range) {
+                let rlbl = core.format_range(range)
+                s.status_msg = "Ad tanımlandı: ${nm} (${rlbl})"
+                s.name_bar_open = false
+                update_vis_after_bars(mut s)
+            } else {
+                s.status_msg = "Geçersiz aralık adı (A1 formatı kullanılamaz)"
+            }
+            cmds.focus(ui.Id.none())
+        }
+        .OpenFilterBar => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            close_all_secondary_bars(mut s)
+            s.filter_bar_open = true
+            s.filter_field.set("")
+            update_vis_after_bars(mut s)
+            cmds.focus(filter_input_id())
+        }
+        .CloseFilterBar => {
+            s.filter_bar_open = false
+            update_vis_after_bars(mut s)
+            cmds.focus(ui.Id.none())
+        }
+        .FilterChange { change } => {
+            let _ = s.filter_field.apply_change(change)
+        }
+        .ApplyFilterExpr => {
+            let raw = s.filter_field.value.trim()
+            let sh = s.wb.active_sheet
+            let col = s.active.col
+            let col_lbl = core.col_to_letters(col)
+            if raw.is_empty() {
+                s.wb.clear_col_filter(sh, col)
+                s.status_msg = "${col_lbl} sütunu filtresi temizlendi"
+            } else if core.parse_filter_expr(raw) is .Some(kind) {
+                s.wb.set_col_filter(sh, col, move kind)
+                let hid = s.wb.hidden_row_count(sh)
+                s.status_msg = "${col_lbl} filtrelendi (${hid} satır gizli)"
+            }
+            cmds.focus(ui.Id.none())
+        }
+        .ApplyQuickFilter { val } => {
+            let sh = s.wb.active_sheet
+            let col = s.active.col
+            let col_lbl = core.col_to_letters(col)
+            s.wb.set_col_filter(sh, col, .Equals { val: val.clone() })
+            s.filter_field.set("=${val}")
+            let hid = s.wb.hidden_row_count(sh)
+            s.status_msg = "${col_lbl} = ${val} (${hid} satır gizli)"
+        }
+        .ClearAllFilters => {
+            s.wb.clear_all_filters(s.wb.active_sheet)
+            s.filter_field.set("")
+            s.status_msg = "Tüm filtreler temizlendi"
+        }
+        .OpenValidationBar => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            close_all_secondary_bars(mut s)
+            s.val_bar_open = true
+            s.val_field.set("")
+            update_vis_after_bars(mut s)
+            cmds.focus(val_input_id())
+        }
+        .CloseValidationBar => {
+            s.val_bar_open = false
+            update_vis_after_bars(mut s)
+            cmds.focus(ui.Id.none())
+        }
+        .ValidationChange { change } => {
+            let _ = s.val_field.apply_change(change)
+        }
+        .CommitValidation => {
+            let raw = s.val_field.value.trim()
+            let range = s.selection_range()
+            if core.parse_validation_spec(raw) is .Some(kind) {
+                s.wb.add_validation(s.wb.active_sheet, core.ValidationRule { range, kind: move kind })
+                s.status_msg = "Veri doğrulama eklendi (${core.format_range(range)})"
+                s.val_bar_open = false
+                update_vis_after_bars(mut s)
+            } else {
+                s.status_msg = "Geçersiz doğrulama kuralı (ör: A, B, C veya 0..100)"
+            }
+            cmds.focus(ui.Id.none())
+        }
+        .ClearValidation => {
+            let range = s.selection_range()
+            s.wb.clear_validations_in(s.wb.active_sheet, range)
+            s.val_dropdown_open = false
+            s.status_msg = "Veri doğrulama temizlendi"
+        }
+        .ToggleValDropdown => {
+            s.val_dropdown_open = !s.val_dropdown_open
+        }
+        .PickValOption { val } => {
+            s.val_dropdown_open = false
+            if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücre değiştirilemez"
+            } else {
+                s.wb.set_cell(s.wb.active_sheet, s.active, val.clone())
+                sync_formula_from_active(mut s)
+                s.status_msg = "${core.format_a1(s.active)} = ${val}"
+            }
+        }
+        .RemoveDuplicates => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            let rng = table_range_for_action(s)
+            let removed = s.wb.remove_duplicates(s.wb.active_sheet, rng, true)
+            sync_formula_from_active(mut s)
+            s.status_msg = if removed > 0u32 { "${removed} yinelenen satır kaldırıldı" } else { "Yinelenen satır bulunamadı" }
+        }
+        .TextToColumns => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            let rng = s.selection_range()
+            let n = s.wb.text_to_columns(s.wb.active_sheet, rng, "")
+            sync_formula_from_active(mut s)
+            s.status_msg = if n > 0u32 { "${n} satır sütunlara bölündü" } else { "Bölünecek ayırıcı bulunamadı" }
+        }
+        .OpenPivotBar => {
+            s.context_menu = .None
+            s.sheet_menu = .None
+            close_all_secondary_bars(mut s)
+            s.pivot_bar_open = true
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            if mc > 0u32 {
+                if s.pivot_row_col >= mc { s.pivot_row_col = 0u32 }
+                if s.pivot_val_col >= mc { s.pivot_val_col = mc - 1u32 }
+            }
+            update_vis_after_bars(mut s)
+        }
+        .ClosePivotBar => {
+            s.pivot_bar_open = false
+            update_vis_after_bars(mut s)
+        }
+        .CyclePivotRowCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.pivot_row_col = (s.pivot_row_col + 1u32) % lim
+        }
+        .CyclePivotColCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            if mc == 0u32 {
+                s.pivot_col_col = .None
+            } else {
+                s.pivot_col_col = match s.pivot_col_col {
+                    .None => .Some(0u32),
+                    .Some(c) => if c + 1u32 < mc { .Some(c + 1u32) } else { .None },
+                }
+            }
+        }
+        .CyclePivotValCol => {
+            let (_mr, mc) = s.wb.sheet_bounds(s.wb.active_sheet)
+            let lim = if mc > 0u32 { mc } else { 1u32 }
+            s.pivot_val_col = (s.pivot_val_col + 1u32) % lim
+        }
+        .CyclePivotAgg => {
+            s.pivot_agg = match s.pivot_agg {
+                .Sum => .Count,
+                .Count => .Average,
+                .Average => .Max,
+                .Max => .Min,
+                .Min => .Sum,
+            }
+        }
+        .RunPivot => {
+            commit_formula_if_dirty(mut s)
+            let sh = s.wb.active_sheet
+            let sel = s.selection_range()
+            let src_rng = if sel.start != sel.end {
+                sel
+            } else {
+                // Default to contiguous top data block before first blank row
+                let (mr, mc) = s.wb.sheet_bounds(sh)
+                let end_c = if mc > 0u32 { mc - 1u32 } else { 0u32 }
+                let end_r: u32 = 0u32
+                let r: u32 = 1u32
+                while r < mr {
+                    let row_has_val = false
+                    let c: u32 = 0u32
+                    while c <= end_c {
+                        if !s.wb.get_raw(sh, core.CellCoord.new(r, c)).is_empty() {
+                            row_has_val = true
+                            break
+                        }
+                        c += 1u32
+                    }
+                    if !row_has_val || core.is_summary_row(s.wb, sh, r, mc) {
+                        break
+                    }
+                    end_r = r
+                    r += 1u32
+                }
+                core.CellRange { start: core.CellCoord.new(0u32, 0u32), end: core.CellCoord.new(end_r, end_c) }
+            }
+            let prev_sh = s.wb.active_sheet
+            let prev_cnt = s.wb.sheets.len()
+            let undo_before = s.wb.undo_stack.len()
+            let p_idx = s.wb.create_pivot_sheet(core.PivotSpec {
+                src_sheet: sh,
+                src_range: src_rng,
+                row_col: s.pivot_row_col,
+                col_col: s.pivot_col_col,
+                val_col: s.pivot_val_col,
+                agg: s.pivot_agg,
+                target_name: "Özet Tablo",
+            })
+            finish_created_sheet(mut s, prev_sh, p_idx, prev_cnt, undo_before)
+            s.pivot_bar_open = false
+            update_vis_after_bars(mut s)
+            s.status_msg = "Özet Tablo oluşturuldu (${s.pivot_agg.label()})"
+        }
+        .RefreshPivot => {
+            if s.wb.refresh_last_pivot() is .Some(psh) {
+                s.wb.select_sheet(psh)
+                s.active = core.CellCoord.new(0u32, 0u32)
+                s.anchor = s.active
+                sync_formula_from_active(mut s)
+                s.status_msg = "Pivot Tablo kaynak veriden canlı yenilendi"
+            } else {
+                s.status_msg = "Önce 'Pivot Tablo' ile bir özet tablo oluşturun"
+            }
+        }
+        .ToggleSheetProtection => {
+            let prot = s.wb.toggle_sheet_protection(s.wb.active_sheet)
+            s.status_msg = if prot {
+                "Sayfa koruması etkin (kilitli hücreler düzenlenemez · kilidi açmak için 'Kilidi Aç')"
+            } else {
+                "Sayfa koruması kaldırıldı"
+            }
+        }
+        .ToggleCellUnlock => {
+            let unl = s.wb.toggle_range_unlocked(s.wb.active_sheet, s.selection_range())
+            s.status_msg = if unl {
+                "Seçili hücrelerin kilidi açıldı (korumalı sayfada düzenlenebilir)"
+            } else {
+                "Seçili hücreler kilitlendi"
+            }
+        }
+        .GroupSelectedRows => {
+            let rng = s.selection_range()
+            s.wb.group_rows(s.wb.active_sheet, rng.start.row, rng.end.row)
+            s.status_msg = "Satırlar gruplandı (${rng.start.row + 1u32}–${rng.end.row + 1u32} · daraltmak için 'Aç/Kapa')"
+        }
+        .ToggleRowGroup => {
+            if s.wb.toggle_row_group_at(s.wb.active_sheet, s.active.row) is .Some(collapsed) {
+                s.status_msg = if collapsed { "Satır grubu daraltıldı" } else { "Satır grubu genişletildi" }
+            } else {
+                s.status_msg = "Daraltılacak satır grubu yok (önce satır seçip 'Grupla'ya basın)"
+            }
+        }
+        .CommitFormula => {
+            if !(s.color_picker is .None) {
+                if parse_hex_color(s.hex_field.value) is .Some(rgb) {
+                    apply_color_for_target(mut s, rgb)
+                } else {
+                    s.status_msg = "Geçersiz HEX renk kodu (ör. #E11D48)"
+                }
+                cmds.focus(ui.Id.none())
+            } else if s.sql_bar_open {
+                let q = s.sql_field.value.clone()
+                let _ = s.run_sql_host(q)
+                cmds.focus(ui.Id.none())
+            } else if s.note_bar_open {
+                let txt = s.note_field.value.clone()
+                s.wb.set_note(s.wb.active_sheet, s.active, txt)
+                s.note_bar_open = false
+                update_vis_after_bars(mut s)
+                s.status_msg = "Hücre notu kaydedildi (${core.format_a1(s.active)})"
+                cmds.focus(ui.Id.none())
+            } else if s.filter_bar_open {
+                let raw = s.filter_field.value.trim()
+                let sh = s.wb.active_sheet
+                let col = s.active.col
+                if raw.is_empty() {
+                    s.wb.clear_col_filter(sh, col)
+                    s.status_msg = "${core.col_to_letters(col)} filtresi temizlendi"
+                } else if core.parse_filter_expr(raw) is .Some(kind) {
+                    s.wb.set_col_filter(sh, col, move kind)
+                    let hid = s.wb.hidden_row_count(sh)
+                    s.status_msg = "${core.col_to_letters(col)} filtrelendi (${hid} satır gizli)"
+                }
+                cmds.focus(ui.Id.none())
+            } else if s.val_bar_open {
+                let raw = s.val_field.value.trim()
+                let range = s.selection_range()
+                if core.parse_validation_spec(raw) is .Some(kind) {
+                    s.wb.add_validation(s.wb.active_sheet, core.ValidationRule { range, kind: move kind })
+                    s.status_msg = "Veri doğrulama eklendi"
+                    s.val_bar_open = false
+                    update_vis_after_bars(mut s)
+                } else {
+                    s.status_msg = "Geçersiz doğrulama kuralı"
+                }
+                cmds.focus(ui.Id.none())
+            } else if s.name_bar_open {
+                let nm = s.name_range_field.value.trim()
+                let range = s.selection_range()
+                if s.wb.define_name(nm, s.wb.active_sheet, range) {
+                    let rlbl = core.format_range(range)
+                    s.status_msg = "Ad tanımlandı: ${nm} (${rlbl})"
+                    s.name_bar_open = false
+                    update_vis_after_bars(mut s)
+                } else {
+                    s.status_msg = "Geçersiz aralık adı"
+                }
+                cmds.focus(ui.Id.none())
+            } else if s.renaming_sheet is .Some(sh_idx) {
+                let nm = s.rename_field.value.clone()
+                s.wb.rename_sheet(sh_idx, nm)
+                s.renaming_sheet = .None
+                s.status_msg = "Sayfa adı güncellendi"
+                cmds.focus(ui.Id.none())
+            } else if s.find_open && !s.formula_dirty && s.find_matches.len() > 0u64 {
+                let n = s.find_matches.len()
+                s.find_index = (s.find_index + 1u64) % n
+                jump_to_current_match(mut s)
+            } else if s.math_open && s.math_tab is .Calculus && !s.formula_dirty {
+                if core.parse_f64_strict(s.math_calc_a_field.value.trim()) is .Some(av) { s.math_calc_a = av }
+                if core.parse_f64_strict(s.math_calc_b_field.value.trim()) is .Some(bv) { s.math_calc_b = bv }
+                s.math_calc = core.run_calculus(s.math_calc_field.value, s.math_calc_a, s.math_calc_b)
+                s.status_msg = if s.math_calc.valid {
+                    "Kalkülüs tamamlandı · ∫ = ${core.format_number(std.f64.round(s.math_calc.integral * 1000.0) / 1000.0)}"
+                } else if !s.math_calc.error_msg.is_empty() {
+                    s.math_calc.error_msg.clone()
+                } else {
+                    "Kalkülüs ifadesi ayrıştırılamadı"
+                }
+                cmds.focus(ui.Id.none())
+            } else if s.math_open && s.math_tab is .FftOde && s.math_is_ode && !s.formula_dirty {
+                let expr = s.math_ode_expr_field.value.trim()
+                let y0 = core.parse_f64_strict(s.math_ode_y0_field.value.trim()) ?? 1.0
+                let t1 = core.parse_f64_strict(s.math_ode_t1_field.value.trim()) ?? 10.0
+                s.math_ode = core.run_ode_rk4("Özel ODE", expr, 0.0, t1, y0, 80u32)
+                s.status_msg = if s.math_ode.valid {
+                    "ODE (RK4) çözüldü: y(${core.format_number(t1)}) = ${core.format_number(std.f64.round(s.math_ode.y_end * 10000.0) / 10000.0)}"
+                } else {
+                    "ODE ifadesi çözülemedi"
+                }
+                cmds.focus(ui.Id.none())
+            } else if s.ie_open && s.ie_tab is .Spc && !s.formula_dirty {
+                ie_refresh(mut s)
+                cmds.focus(ui.Id.none())
+            } else {
+                if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
+                    s.status_msg = "Sayfa korumalı! Bu hücre kilitli (Görünüm → Sayfa Koru / Kilidi Aç)"
+                    sync_formula_from_active(mut s)
+                    s.in_cell_edit = false
+                    cmds.focus(ui.Id.none())
+                } else {
+                    let text = s.formula_field.value.clone()
+                    if s.wb.validate_input(s.wb.active_sheet, s.active, text) is .Some(err_msg) {
+                        s.status_msg = "Doğrulama: ${err_msg}"
+                        sync_formula_from_active(mut s)
+                        cmds.focus(ui.Id.none())
+                    } else {
+                        s.wb.set_cell(s.wb.active_sheet, s.active, text)
+                        s.formula_dirty = false
+                        s.in_cell_edit = false
+                        let nr = clamp_u32_delta(s.active.row, 1i32, core.MAX_ROWS)
+                        s.active = core.CellCoord.new(nr, s.active.col)
+                        s.anchor = s.active
+                        ensure_active_visible(mut s)
+                        sync_formula_from_active(mut s)
+                        if s.find_open {
+                            refresh_find_matches(mut s)
+                        }
+                        s.status_msg = "Hücre kaydedildi"
+                        cmds.focus(grid_focus_id())
+                    }
+                }
+            }
+        }
+        .CancelFormula => {
+            if s.has_any_modal_popover() || s.val_dropdown_open {
+                close_all_popovers(mut s)
+                cmds.focus(grid_focus_id())
+            } else if s.in_cell_edit {
+                s.in_cell_edit = false
+                sync_formula_from_active(mut s)
+                s.status_msg = "Hücre düzenleme iptal edildi"
+                cmds.focus(grid_focus_id())
+            } else if s.chart_open {
+                s.chart_open = false
+                s.status_msg = "Grafik paneli kapatıldı"
+                cmds.focus(ui.Id.none())
+            } else if s.has_secondary_bar() {
+                close_all_secondary_bars(mut s)
+                s.find_matches.clear()
+                update_vis_after_bars(mut s)
+                cmds.focus(ui.Id.none())
+            } else if s.renaming_sheet is .Some(_) {
+                s.renaming_sheet = .None
+                cmds.focus(ui.Id.none())
+            } else if s.find_open {
+                s.find_open = false
+                s.find_matches.clear()
+                let (vr, vc) = calc_visible_dims(s.viewport_w, s.viewport_h, false)
+                s.vis_rows = vr
+                s.vis_cols = vc
+                cmds.focus(ui.Id.none())
+            } else {
+                sync_formula_from_active(mut s)
+                s.status_msg = "Düzenleme iptal edildi"
+                cmds.focus(ui.Id.none())
+            }
+        }
+        .FocusFormula => {
+            close_all_popovers(mut s)
+            s.in_cell_edit = true
+            let len = s.formula_field.value.len()
+            s.formula_field.select(len, len)
+            cmds.focus(incell_input_id())
+        }
+        .ClearSelection => {
+            s.context_menu = .None
+            s.formula_dirty = false
+            if s.wb.is_cell_protected(s.wb.active_sheet, s.active) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücre temizlenemez"
+            } else {
+                let range = s.selection_range()
+                s.wb.clear_range(s.wb.active_sheet, range)
+                sync_formula_from_active(mut s)
+                s.status_msg = "Seçim temizlendi"
+            }
+        }
+        .CutSelection => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            let range = s.selection_range()
+            if is_range_protected(s.wb, s.wb.active_sheet, range) {
+                s.status_msg = "Sayfa korumalı! Kilitli hücre kesilemez"
+            } else {
+                let tsv = s.wb.copy_tsv(s.wb.active_sheet, range)
+                let b = std.bytes.Bytes.with_capacity(tsv.len())
+                b.push_str(tsv)
+                s.tsv_cache = move b
+                s.has_cached_tsv = true
+                s.wb.clear_range(s.wb.active_sheet, range)
+                sync_formula_from_active(mut s)
+                s.pending_action = ACTION_COPY_TSV
+                s.status_msg = "Seçim kesildi"
+            }
+        }
+        .OpenContextMenuAtActive => {
+            close_all_popovers(mut s)
+            s.in_cell_edit = false
+            if active_cell_rect(s) is .Some((cx, cy, cw, ch)) {
+                s.open_context_menu_at(cx + cw * 0.5, cy + ch * 0.5)
+            } else {
+                s.open_context_menu_at(120.0, s.grid_top_y() + 40.0)
+            }
+        }
+        .CloseContextMenu => {
+            close_all_popovers(mut s)
+        }
+        .Undo => {
+            let _ = s.perform_undo_host()
+            cmds.focus(ui.Id.none())
+        }
+        .Redo => {
+            let _ = s.perform_redo_host()
+            cmds.focus(ui.Id.none())
+        }
+        .SortCol { ascending } => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            s.wb.sort_by_col(s.wb.active_sheet, s.active.col, core.SortOptions { ascending, has_header: true })
+            sync_formula_from_active(mut s)
+            let col_lbl = core.col_to_letters(s.active.col)
+            s.status_msg = if ascending { "${col_lbl} sütunu A-Z sıralandı" } else { "${col_lbl} sütunu Z-A sıralandı" }
+        }
+        .InsertRow => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            s.wb.insert_row(s.wb.active_sheet, s.active.row)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Satır eklendi (formüller güncellendi)"
+        }
+        .DeleteRow => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            s.wb.delete_row(s.wb.active_sheet, s.active.row)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Satır silindi (formüller güncellendi)"
+        }
+        .InsertCol => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            s.wb.insert_col(s.wb.active_sheet, s.active.col)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Sütun eklendi (formüller güncellendi)"
+        }
+        .DeleteCol => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            s.wb.delete_col(s.wb.active_sheet, s.active.col)
+            sync_formula_from_active(mut s)
+            s.status_msg = "Sütun silindi (formüller güncellendi)"
+        }
+        .AutoFitCol => {
+            s.context_menu = .None
+            let w = s.wb.auto_fit_col(s.wb.active_sheet, s.active.col)
+            let col_lbl = core.col_to_letters(s.active.col)
+            s.status_msg = "${col_lbl} genişliği sığdırıldı (${w.to_u32()} px)"
+        }
+        .HideRow => {
+            s.context_menu = .None
+            s.wb.hide_row(s.wb.active_sheet, s.active.row)
+            s.status_msg = "Satır ${s.active.row + 1u32} gizlendi"
+        }
+        .UnhideRows => {
+            s.context_menu = .None
+            s.wb.unhide_all_rows(s.wb.active_sheet)
+            s.status_msg = "Gizli satırlar gösterildi"
+        }
+        .HideCol => {
+            s.context_menu = .None
+            s.wb.hide_col(s.wb.active_sheet, s.active.col)
+            s.status_msg = "${core.col_to_letters(s.active.col)} sütunu gizlendi"
+        }
+        .RequestCopyTsv => {
+            close_all_popovers(mut s)
+            commit_formula_if_dirty(mut s)
+            s.clip_snap = s.wb.capture_clipboard_snap(s.wb.active_sheet, s.selection_range())
+            s.pending_action = ACTION_COPY_TSV
+        }
+        .RequestPasteTsv => {
+            s.context_menu = .None
+            commit_formula_if_dirty(mut s)
+            s.pending_action = ACTION_PASTE_TSV
+        }
+        other => return .Some(move other),
+    }
+    .None
+}

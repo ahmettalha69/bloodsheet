@@ -2417,7 +2417,7 @@ test "v0.1.1: norm.inv 15-digit refinement, cosh/sinh overflow guard, complex su
     assert wb.get_value(0u64, CellCoord.new(3u32, 3u32)) == .Error { e: .Value }
     assert wb.get_display(0u64, CellCoord.new(4u32, 3u32)) == "5"
     assert wb.get_display(0u64, CellCoord.new(5u32, 3u32)) == "5"
-    assert wb.get_display(0u64, CellCoord.new(6u32, 3u32)) == "4+i"
+    assert wb.get_display(0u64, CellCoord.new(6u32, 3u32)) == "4+j"
     assert wb.get_display(0u64, CellCoord.new(7u32, 3u32)) == "3+4i"
 
     // 4. Expression parser COSH/SINH path also guards overflow

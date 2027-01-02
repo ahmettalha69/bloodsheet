@@ -322,24 +322,10 @@ priv fn pth_parse_page_header(data: [u8], start: u64) -> (PqPageHeader, u64) fai
     }, cur.pos)
 }
 
-@overflow(wrap)
 priv fn rle_read_varint(data: [u8], start: u64) -> (u64, u64) fails { ParquetRowErr } {
-    let result: u64 = 0u64
-    let shift: u64 = 0u64
-    let pos: u64 = start
-    loop {
-        if pos >= data.len() || shift >= 64u64 {
-            fail .Corrupt
-        }
-        let b = data[pos]
-        pos += 1u64
-        result = result | ((b & 0x7fu8).to_u64() << shift)
-        if (b & 0x80u8) == 0u8 {
-            return (result, pos)
-        }
-        shift += 7u64
-    }
-    (0u64, pos)
+    let cur = PqCur { pos: start, end: data.len() }
+    let v = pth_uvarint(data, mut cur)?
+    (v, cur.pos)
 }
 
 priv fn decode_def_levels_rle_1(def_bytes: [u8], count: u64) -> Vec<bool> fails { ParquetRowErr } {

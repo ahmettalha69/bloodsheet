@@ -1,0 +1,386 @@
+namespace core
+
+// --- Unified High-Precision Special Math, Quantile & O(N log N) Sorting (`caps: []`, Pure Blood) ---
+// Single source of truth shared by formulas, statistical distributions, Higher Math Lab,
+// Column Profile, BoxPlot, and Monte Carlo simulation.
+
+/// Complementary error function `erfc(x)` to full IEEE-754 double precision (~1e-15):
+/// uses positive-term confluent hypergeometric Taylor series for `|x| < 2.2` (zero cancellation)
+/// and 60-term Laplace continued fraction for `|x| >= 2.2`.
+pub fn math_erfc(x: f64) -> f64 {
+    if x < 0.0 {
+        return 2.0 - math_erfc(-x)
+    }
+    if x == 0.0 {
+        return 1.0
+    }
+    if x >= 2.2 {
+        let cf: f64 = 0.0
+        let k: i32 = 60i32
+        while k >= 1i32 {
+            cf = (k.to_f64() * 0.5) / (x + cf)
+            k -= 1i32
+        }
+        return (std.f64.exp(-(x * x)) / std.f64.sqrt(std.f64.PI)) / (x + cf)
+    }
+    // erf(x) = (2 / sqrt(pi)) * exp(-x^2) * x * sum_{k>=0} (2*x^2)^k / (2k+1)!!
+    let two_x2 = 2.0 * x * x
+    let term: f64 = 1.0
+    let sum: f64 = 1.0
+    let k: u32 = 1u32
+    while k <= 50u32 {
+        term = term * two_x2 / (2u32 * k + 1u32).to_f64()
+        sum += term
+        if term < 1e-17 * sum {
+            break
+        }
+        k += 1u32
+    }
+    let erf_v = (2.0 / std.f64.sqrt(std.f64.PI)) * std.f64.exp(-(x * x)) * x * sum
+    let res = 1.0 - erf_v
+    if res < 0.0 { 0.0 } else { res }
+}
+
+/// High-precision error function `erf(x)` (no catastrophic `1 - erfc` cancellation near 0).
+pub fn stat_erf(x: f64) -> f64 {
+    if x == 0.0 { return 0.0 }
+    let sign: f64 = if x < 0.0 { -1.0 } else { 1.0 }
+    let ax = std.f64.abs(x)
+    if ax >= 2.2 {
+        return sign * (1.0 - math_erfc(ax))
+    }
+    let two_x2 = 2.0 * ax * ax
+    let term: f64 = 1.0
+    let sum: f64 = 1.0
+    let k: u32 = 1u32
+    while k <= 60u32 {
+        term = term * two_x2 / (2u32 * k + 1u32).to_f64()
+        sum += term
+        if term < 1e-17 * sum {
+            break
+        }
+        k += 1u32
+    }
+    sign * (2.0 / std.f64.sqrt(std.f64.PI)) * std.f64.exp(-(ax * ax)) * ax * sum
+}
+
+pub fn norm_pdf(x: f64, mean: f64, sd: f64) -> f64 {
+    if sd <= 0.0 { return 0.0 }
+    let z = (x - mean) / sd
+    std.f64.exp(-0.5 * z * z) / (sd * std.f64.sqrt(2.0 * std.f64.PI))
+}
+
+pub fn norm_cdf(x: f64, mean: f64, sd: f64) -> f64 {
+    if sd <= 0.0 { return 0.0 }
+    let z = (x - mean) / (sd * std.f64.sqrt(2.0))
+    if z < 0.0 {
+        0.5 * math_erfc(-z)
+    } else {
+        1.0 - 0.5 * math_erfc(z)
+    }
+}
+
+/// Standard normal inverse CDF `Phi^-1(p)` via Peter Acklam's rational approximation refined by
+/// two Halley steps against the full-precision `math_erfc` upper tail (relative error < 1e-13).
+pub fn norm_inv(p: f64, mean: f64, sd: f64) -> Option<f64> {
+    if p <= 0.0 || p >= 1.0 || sd <= 0.0 || !std.f64.is_finite(p) {
+        return .None
+    }
+    if p == 0.5 {
+        return .Some(mean)
+    }
+    let upper = p > 0.5
+    let q: f64 = if upper { 1.0 - p } else { p }
+    let a1 = -39.69683028665376
+    let a2 = 220.9460984245205
+    let a3 = -275.9285104469687
+    let a4 = 138.3577518672690
+    let a5 = -30.66479806614716
+    let a6 = 2.506628277459239
+
+    let b1 = -54.47609879822406
+    let b2 = 161.5858368580409
+    let b3 = -155.6989798598866
+    let b4 = 66.80131188771972
+    let b5 = -13.28068155288572
+
+    let c1 = -0.007784894002430293
+    let c2 = -0.3223964580411365
+    let c3 = -2.400758277161838
+    let c4 = -2.549732539343734
+    let c5 = 4.374664141464968
+    let c6 = 2.938163982698783
+
+    let d1 = 0.007784695709041462
+    let d2 = 0.3224671290700398
+    let d3 = 2.445134137142996
+    let d4 = 3.754408661907416
+
+    let p_low = 0.02425
+    let z: f64 = if q < p_low {
+        let r = std.f64.sqrt(-2.0 * std.f64.ln(q))
+        (((((c1 * r + c2) * r + c3) * r + c4) * r + c5) * r + c6) / ((((d1 * r + d2) * r + d3) * r + d4) * r + 1.0)
+    } else {
+        let r = q - 0.5
+        let s = r * r
+        (((((a1 * s + a2) * s + a3) * s + a4) * s + a5) * s + a6) * r / (((((b1 * s + b2) * s + b3) * s + b4) * s + b5) * s + 1.0)
+    }
+    let t: f64 = -z
+    let inv_sqrt_2pi = 0.3989422804014327
+    let inv_sqrt_2 = 0.7071067811865476
+    let it: u32 = 0u32
+    while it < 2u32 {
+        let phi = inv_sqrt_2pi * std.f64.exp(-0.5 * t * t)
+        if phi > 1e-300 {
+            let err = 0.5 * math_erfc(t * inv_sqrt_2) - q
+            let u = err / phi
+            let denom = 1.0 - 0.5 * t * u
+            if std.f64.abs(denom) > 1e-12 {
+                let tn = t + u / denom
+                if std.f64.is_finite(tn) && tn > 0.0 {
+                    t = tn
+                }
+            }
+        }
+        it += 1u32
+    }
+    let zf: f64 = if upper { t } else { -t }
+    .Some(mean + sd * zf)
+}
+
+/// Lanczos approximation (`g = 7, n = 9`) for `ln(Gamma(z))`.
+pub fn math_ln_gamma(z_in: f64) -> f64 {
+    if z_in <= 0.0 || !std.f64.is_finite(z_in) { return 0.0 }
+    let p: [f64; 9] = [
+        0.99999999999980993,
+        676.5203681218851,
+        -1259.1392167224028,
+        771.32342877765313,
+        -176.61502916214059,
+        12.507343278686905,
+        -0.13857109526572012,
+        9.9843695780195716e-6,
+        1.5056327351493116e-7,
+    ]
+    let z = z_in
+    if z < 0.5 {
+        return std.f64.ln(std.f64.PI / std.f64.sin(std.f64.PI * z)) - math_ln_gamma(1.0 - z)
+    }
+    let zm = z - 1.0
+    let x = p[0u64]
+    let i: u64 = 1u64
+    while i < 9u64 {
+        x += p[i] / (zm + i.to_f64())
+        i += 1u64
+    }
+    let t = zm + 7.5
+    0.5 * std.f64.ln(2.0 * std.f64.PI) + (zm + 0.5) * std.f64.ln(t) - t + std.f64.ln(x)
+}
+
+priv fn betacf_hp(a: f64, b: f64, x: f64) -> f64 {
+    let fpmin = 1e-300
+    let qab = a + b
+    let qap = a + 1.0
+    let qam = a - 1.0
+    let c: f64 = 1.0
+    let d: f64 = 1.0 - qab * x / qap
+    if std.f64.abs(d) < fpmin { d = fpmin }
+    d = 1.0 / d
+    let h = d
+    let m: u32 = 1u32
+    while m <= 500u32 {
+        let mf = m.to_f64()
+        let m2 = 2.0 * mf
+        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if std.f64.abs(d) < fpmin { d = fpmin }
+        c = 1.0 + aa / c
+        if std.f64.abs(c) < fpmin { c = fpmin }
+        d = 1.0 / d
+        h = h * d * c
+        let aa2 = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa2 * d
+        if std.f64.abs(d) < fpmin { d = fpmin }
+        c = 1.0 + aa2 / c
+        if std.f64.abs(c) < fpmin { c = fpmin }
+        d = 1.0 / d
+        let del = d * c
+        h = h * del
+        if std.f64.abs(del - 1.0) < 1e-15 {
+            break
+        }
+        m += 1u32
+    }
+    h
+}
+
+/// Regularized incomplete beta function `I_x(a, b)` (continued fraction to ~1e-15).
+pub fn reg_inc_beta(a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    if x >= 1.0 { return 1.0 }
+    let lbt = math_ln_gamma(a + b) - math_ln_gamma(a) - math_ln_gamma(b)
+        + a * std.f64.ln(x) + b * std.f64.ln(1.0 - x)
+    let bt = std.f64.exp(lbt)
+    let r: f64 = if x < (a + 1.0) / (a + b + 2.0) {
+        bt * betacf_hp(a, b, x) / a
+    } else {
+        1.0 - bt * betacf_hp(b, a, 1.0 - x) / b
+    }
+    if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+}
+
+priv fn gamma_p_series_hp(a: f64, x: f64) -> f64 {
+    let gln = math_ln_gamma(a)
+    let ap = a
+    let sum = 1.0 / a
+    let del = sum
+    let n: u32 = 1u32
+    while n <= 5000u32 {
+        ap += 1.0
+        del = del * x / ap
+        sum += del
+        if std.f64.abs(del) < std.f64.abs(sum) * 1e-16 {
+            break
+        }
+        n += 1u32
+    }
+    let r = sum * std.f64.exp(-x + a * std.f64.ln(x) - gln)
+    if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+}
+
+priv fn gamma_q_cf_hp(a: f64, x: f64) -> f64 {
+    let gln = math_ln_gamma(a)
+    let fpmin = 1e-300
+    let b = x + 1.0 - a
+    let c = 1.0 / fpmin
+    let d = 1.0 / b
+    let h = d
+    let i: u32 = 1u32
+    while i <= 5000u32 {
+        let fi = i.to_f64()
+        let an = -fi * (fi - a)
+        b += 2.0
+        d = an * d + b
+        if std.f64.abs(d) < fpmin { d = fpmin }
+        c = b + an / c
+        if std.f64.abs(c) < fpmin { c = fpmin }
+        d = 1.0 / d
+        let del = d * c
+        h = h * del
+        if std.f64.abs(del - 1.0) < 1e-15 {
+            break
+        }
+        i += 1u32
+    }
+    let q = std.f64.exp(-x + a * std.f64.ln(x) - gln) * h
+    if q < 0.0 { 0.0 } else if q > 1.0 { 1.0 } else { q }
+}
+
+/// Regularized lower incomplete gamma function `P(a, x)` (5000-iter high-precision).
+pub fn reg_inc_gamma_p(a: f64, x: f64) -> f64 {
+    if x <= 0.0 || a <= 0.0 { return 0.0 }
+    if x < a + 1.0 {
+        gamma_p_series_hp(a, x)
+    } else {
+        let q = gamma_q_cf_hp(a, x)
+        let p = 1.0 - q
+        if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
+    }
+}
+
+/// Regularized upper incomplete gamma function `Q(a, x) = 1 - P(a, x)` computed directly via continued fraction
+/// for `x >= a + 1` to eliminate catastrophic `1 - p` cancellation in right-tail Chi-Square and Poisson CDFs.
+pub fn reg_inc_gamma_q(a: f64, x: f64) -> f64 {
+    if a <= 0.0 { return 0.0 }
+    if x <= 0.0 { return 1.0 }
+    if x < a + 1.0 {
+        let p = gamma_p_series_hp(a, x)
+        let q = 1.0 - p
+        if q < 0.0 { 0.0 } else if q > 1.0 { 1.0 } else { q }
+    } else {
+        gamma_q_cf_hp(a, x)
+    }
+}
+
+/// Chi-Square lower-tail CDF `P(X <= x)`.
+pub fn chisq_dist_cdf(x: f64, df: f64) -> f64 {
+    if x <= 0.0 || df < 1.0 { return 0.0 }
+    reg_inc_gamma_p(0.5 * df, 0.5 * x)
+}
+
+/// Chi-Square upper-tail survival `P(X >= x)`.
+pub fn chisq_dist_rt(x: f64, df: f64) -> f64 {
+    if df < 1.0 { return 0.0 }
+    if x <= 0.0 { return 1.0 }
+    reg_inc_gamma_q(0.5 * df, 0.5 * x)
+}
+
+/// F distribution lower-tail CDF `P(F <= x)`.
+pub fn f_dist_cdf(x: f64, d1: f64, d2: f64) -> f64 {
+    if x <= 0.0 || d1 < 1.0 || d2 < 1.0 { return 0.0 }
+    let z = (d1 * x) / (d1 * x + d2)
+    reg_inc_beta(0.5 * d1, 0.5 * d2, z)
+}
+
+/// Direct right-tail F distribution `P(F >= x)` via `I_{d2 / (d1*x + d2)}(d2/2, d1/2)` — zero `1-p` cancellation.
+pub fn f_dist_rt(x: f64, d1: f64, d2: f64) -> f64 {
+    if d1 < 1.0 || d2 < 1.0 { return 0.0 }
+    if x <= 0.0 { return 1.0 }
+    let z = d2 / (d1 * x + d2)
+    reg_inc_beta(0.5 * d2, 0.5 * d1, z)
+}
+
+/// Shared R-7 linear interpolation quantile (`p` in `[0, 1]`) over a pre-sorted non-empty slice.
+/// Matches Excel `PERCENTILE.INC` / `QUARTILE.INC` identically across formulas, Column Profile, BoxPlot & Monte Carlo.
+pub fn quantile_inc(sorted: [f64], p: f64) -> f64 {
+    let n = sorted.len()
+    if n == 0u64 { return 0.0 }
+    if n == 1u64 { return sorted[0u64] }
+    let pc = if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
+    let pos = pc * (n - 1u64).to_f64()
+    let lo = std.f64.floor(pos).to_u64()
+    let hi = std.f64.ceil(pos).to_u64()
+    let frac = pos - lo.to_f64()
+    sorted[lo] + frac * (sorted[hi] - sorted[lo])
+}
+
+/// In-place O(N log N) heapsort for finite `f64` vectors (zero extra allocations, fast at 50k+ rows).
+pub fn sort_f64_vec(mut xs: Vec<f64>) {
+    let n = xs.len()
+    if n < 2u64 { return }
+    let start = n / 2u64
+    let i = start
+    while i > 0u64 {
+        i -= 1u64
+        sift_down_f64(mut xs, i, n)
+    }
+    let end = n - 1u64
+    while end > 0u64 {
+        let tmp = xs[0u64]
+        xs[0u64] = xs[end]
+        xs[end] = tmp
+        sift_down_f64(mut xs, 0u64, end)
+        end -= 1u64
+    }
+}
+
+priv fn sift_down_f64(mut xs: Vec<f64>, start: u64, end: u64) {
+    let root = start
+    loop {
+        let left = 2u64 * root + 1u64
+        if left >= end { break }
+        let swap = root
+        if xs[swap] < xs[left] {
+            swap = left
+        }
+        let right = left + 1u64
+        if right < end && xs[swap] < xs[right] {
+            swap = right
+        }
+        if swap == root { break }
+        let tmp = xs[root]
+        xs[root] = xs[swap]
+        xs[swap] = tmp
+        root = swap
+    }
+}

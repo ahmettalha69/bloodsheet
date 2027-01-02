@@ -1,0 +1,571 @@
+namespace io
+
+// --- OOXML 2.0 .xlsx Writer (Full Styles, Column Widths, Merges, Freeze Panes) ---
+
+priv struct SharedStringTable {
+    items: Vec<str>
+    index: std.SecureMap<str, u64>
+}
+
+priv fn SharedStringTable.new() -> SharedStringTable {
+    SharedStringTable {
+        items: [],
+        index: std.SecureMap.with_key<str, u64>(core.make_sip_key(0x4141u64)),
+    }
+}
+
+priv fn SharedStringTable.intern(mut tbl: SharedStringTable, s: str) -> u64 {
+    if tbl.index.get_cloned_str(s) is .Some(i) {
+        return i
+    }
+    let idx = tbl.items.len()
+    tbl.items.push(s.clone())
+    tbl.index.insert(s.clone(), idx)
+    idx
+}
+
+priv fn write_worksheet_cell(
+    mut out: std.bytes.Bytes,
+    wb: core.Workbook,
+    sheet_idx: u64,
+    coord: core.CellCoord,
+    mut sst: SharedStringTable,
+) {
+    let a1 = core.format_a1(coord)
+    let raw = wb.get_raw(sheet_idx, coord)
+    let val = wb.get_value(sheet_idx, coord)
+    let sid = wb.sheets[sheet_idx].cell_styles.get_cloned(coord.pack()) ?? 0u32
+    let s_attr = if sid > 0u32 { " s=\"${sid}\"" } else { "" }
+
+    if raw.trim().starts_with("=") {
+        let trimmed = raw.trim()
+        let expr = core.to_ooxml_formula(trimmed[1u64..trimmed.len()].clone())
+        let spill_attr = if wb.sheets[sheet_idx].spill_bounds.get_cloned(coord.pack()) is .Some(sb) {
+            " t=\"array\" ref=\"${core.format_range(sb)}\""
+        } else {
+            ""
+        }
+        let cm_attr = if !spill_attr.is_empty() { " cm=\"1\"" } else { "" }
+        match val {
+            .Number { v } => {
+                out.push_str("<c r=\"${a1}\"${s_attr}${cm_attr}><f${spill_attr}>")
+                xml.escape_text(mut out, expr)
+                out.push_str("</f><v>")
+                out.push_str(core.format_number(v))
+                out.push_str("</v></c>")
+            }
+            .Bool { b } => {
+                out.push_str("<c r=\"${a1}\"${s_attr}${cm_attr} t=\"b\"><f${spill_attr}>")
+                xml.escape_text(mut out, expr)
+                out.push_str("</f><v>")
+                out.push_str(if b { "1" } else { "0" })
+                out.push_str("</v></c>")
+            }
+            .Text { s } => {
+                out.push_str("<c r=\"${a1}\"${s_attr}${cm_attr} t=\"str\"><f${spill_attr}>")
+                xml.escape_text(mut out, expr)
+                out.push_str("</f><v>")
+                xml.escape_text(mut out, s)
+                out.push_str("</v></c>")
+            }
+            .Error { e } => {
+                out.push_str("<c r=\"${a1}\"${s_attr}${cm_attr} t=\"e\"><f${spill_attr}>")
+                xml.escape_text(mut out, expr)
+                out.push_str("</f><v>")
+                xml.escape_text(mut out, e.code())
+                out.push_str("</v></c>")
+            }
+            .Empty => {
+                out.push_str("<c r=\"${a1}\"${s_attr}${cm_attr}><f${spill_attr}>")
+                xml.escape_text(mut out, expr)
+                out.push_str("</f></c>")
+            }
+        }
+    } else {
+        match val {
+            .Number { v } => {
+                out.push_str("<c r=\"${a1}\"${s_attr}><v>")
+                out.push_str(core.format_number(v))
+                out.push_str("</v></c>")
+            }
+            .Bool { b } => {
+                out.push_str("<c r=\"${a1}\"${s_attr} t=\"b\"><v>")
+                out.push_str(if b { "1" } else { "0" })
+                out.push_str("</v></c>")
+            }
+            .Text { s } => {
+                let si = sst.intern(s)
+                out.push_str("<c r=\"${a1}\"${s_attr} t=\"s\"><v>")
+                out.push_u64(si)
+                out.push_str("</v></c>")
+            }
+            .Error { e } => {
+                out.push_str("<c r=\"${a1}\"${s_attr} t=\"e\"><v>")
+                xml.escape_text(mut out, e.code())
+                out.push_str("</v></c>")
+            }
+            .Empty => {
+                if sid > 0u32 {
+                    out.push_str("<c r=\"${a1}\"${s_attr}/>")
+                }
+            }
+        }
+    }
+}
+
+priv fn write_worksheet_cond_formats(mut out: std.bytes.Bytes, rules: [core.CondFormatRule], dxfs: [DxfStyle]) {
+    let r_pri: u64 = 1u64
+    for rule in rules {
+        let sq = core.format_range(rule.range.normalized())
+        out.push_str("<conditionalFormatting sqref=\"${sq}\">")
+        let bg_attr = if core.has_rgb(rule.bg_rgb) { " bsBgRgb=\"${format_hex_argb(rule.bg_rgb)}\"" } else { "" }
+        let fg_attr = if core.has_rgb(rule.fg_rgb) { " bsFgRgb=\"${format_hex_argb(rule.fg_rgb)}\"" } else { "" }
+        let dxf_attr = if cf_rule_uses_dxf(rule) && find_dxf_id(dxfs, rule.bg_rgb, rule.fg_rgb) is .Some(di) {
+            " dxfId=\"${di}\""
+        } else { "" }
+        match rule.op {
+            .DataBar => {
+                let bcol = if core.has_rgb(rule.bar_rgb) { format_hex_argb(rule.bar_rgb) } else { "FFE11D48" }
+                out.push_str("<cfRule type=\"dataBar\" priority=\"${r_pri}\" bsBarRgb=\"${bcol}\"><dataBar><cfvo type=\"min\"/><cfvo type=\"max\"/><color rgb=\"${bcol}\"/></dataBar></cfRule>")
+            }
+            .ColorScale => {
+                out.push_str("<cfRule type=\"colorScale\" priority=\"${r_pri}\"><colorScale><cfvo type=\"min\"/><cfvo type=\"percentile\" val=\"50\"/><cfvo type=\"max\"/><color rgb=\"FFF43F5E\"/><color rgb=\"FFF59E0B\"/><color rgb=\"FF10B981\"/></colorScale></cfRule>")
+            }
+            .Contains => {
+                out.push_str("<cfRule type=\"containsText\" operator=\"containsText\" priority=\"${r_pri}\" text=\"")
+                xml.escape_attr(mut out, rule.text_query)
+                out.push_str("\"${bg_attr}${fg_attr}${dxf_attr}/>")
+            }
+            _ => {
+                let op_s = match rule.op {
+                    .Gt => "greaterThan",
+                    .Lt => "lessThan",
+                    .Ge => "greaterThanOrEqual",
+                    .Le => "lessThanOrEqual",
+                    .Between => "between",
+                    _ => "equal",
+                }
+                out.push_str("<cfRule type=\"cellIs\" operator=\"${op_s}\" priority=\"${r_pri}\"${bg_attr}${fg_attr}${dxf_attr}><formula>${core.format_number(rule.threshold1)}</formula>")
+                if rule.op is .Between {
+                    out.push_str("<formula>${core.format_number(rule.threshold2)}</formula>")
+                }
+                out.push_str("</cfRule>")
+            }
+        }
+        out.push_str("</conditionalFormatting>")
+        r_pri += 1u64
+    }
+}
+
+priv fn write_worksheet_validations(mut out: std.bytes.Bytes, vals: [core.ValidationRule]) {
+    if vals.len() == 0u64 {
+        return
+    }
+    out.push_str("<dataValidations count=\"${vals.len()}\">")
+    for vr in vals {
+        let sq = core.format_range(vr.range.normalized())
+        match vr.kind {
+            .List { items } => {
+                let joined = std.bytes.Bytes.new()
+                let li: u64 = 0u64
+                while li < items.len() {
+                    if li > 0u64 { joined.push_byte(44u8) }
+                    joined.push_str(items[li])
+                    li += 1u64
+                }
+                let jstr = joined.to_str() ?? ""
+                out.push_str("<dataValidation type=\"list\" allowBlank=\"1\" sqref=\"${sq}\"><formula1>\"")
+                xml.escape_text(mut out, jstr)
+                out.push_str("\"</formula1></dataValidation>")
+            }
+            .ListRef { ref_str } => {
+                let clean = if ref_str.starts_with("=") { ref_str[1u64..ref_str.len()].clone() } else { ref_str.clone() }
+                out.push_str("<dataValidation type=\"list\" allowBlank=\"1\" sqref=\"${sq}\"><formula1>")
+                xml.escape_text(mut out, clean)
+                out.push_str("</formula1></dataValidation>")
+            }
+            .NumberRange { min, max } => {
+                out.push_str("<dataValidation type=\"decimal\" operator=\"between\" allowBlank=\"1\" sqref=\"${sq}\"><formula1>${core.format_number(min)}</formula1><formula2>${core.format_number(max)}</formula2></dataValidation>")
+            }
+            .NonEmpty => {
+                out.push_str("<dataValidation type=\"custom\" allowBlank=\"0\" bsKind=\"nonEmpty\" sqref=\"${sq}\"><formula1>LEN(TRIM(A1))&gt;0</formula1></dataValidation>")
+            }
+        }
+    }
+    out.push_str("</dataValidations>")
+}
+
+priv fn insert_row_col(
+    packed: u64,
+    mut seen_coords: std.SecureMap<u64, bool>,
+    mut row_cols: std.SecureMap<u32, Vec<u32>>,
+    mut row_nums: Vec<u32>,
+) {
+    if seen_coords.contains(packed) {
+        return
+    }
+    seen_coords.insert(packed, true)
+    let c = core.CellCoord.unpack(packed)
+    if row_cols.remove(c.row) is .Some(cols) {
+        cols.push(c.col)
+        row_cols.insert(c.row, move cols)
+    } else {
+        row_nums.push(c.row)
+        let cols: Vec<u32> = [c.col]
+        row_cols.insert(c.row, move cols)
+    }
+}
+
+priv fn build_worksheet_xml(wb: core.Workbook, sheet_idx: u64, mut sst: SharedStringTable, dxfs: [DxfStyle]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
+
+    // Sheet tab color (<sheetPr><tabColor .../></sheetPr>)
+    if core.has_rgb(wb.sheets[sheet_idx].tab_rgb) {
+        out.push_str("<sheetPr><tabColor rgb=\"${format_hex_argb(wb.sheets[sheet_idx].tab_rgb)}\"/></sheetPr>")
+    }
+
+    // Freeze panes (<sheetViews>)
+    let fr = wb.sheets[sheet_idx].freeze_rows
+    let fc = wb.sheets[sheet_idx].freeze_cols
+    if fr > 0u32 || fc > 0u32 {
+        let tl = core.format_a1(core.CellCoord.new(fr, fc))
+        out.push_str("<sheetViews><sheetView workbookViewId=\"0\"><pane")
+        if fc > 0u32 { out.push_str(" xSplit=\"${fc}\"") }
+        if fr > 0u32 { out.push_str(" ySplit=\"${fr}\"") }
+        out.push_str(" topLeftCell=\"${tl}\" state=\"frozen\"/></sheetView></sheetViews>")
+    }
+
+    // Custom column widths (<cols>)
+    let wkeys = wb.sheets[sheet_idx].col_widths.keys()
+    if wkeys.len() > 0u64 {
+        wkeys.sort()
+        out.push_str("<cols>")
+        for c in wkeys {
+            let px = wb.sheets[sheet_idx].col_widths.get_cloned(c) ?? core.DEFAULT_COL_WIDTH
+            let w_ch = core.format_number(px.to_f64() / 7.5)
+            let c1 = c + 1u32
+            out.push_str("<col min=\"${c1}\" max=\"${c1}\" width=\"${w_ch}\" customWidth=\"1\"/>")
+        }
+        out.push_str("</cols>")
+    }
+
+    out.push_str("<sheetData>")
+
+    let row_cols: std.SecureMap<u32, Vec<u32>> = std.SecureMap.with_key<u32, Vec<u32>>(core.make_sip_key(0x4242u64))
+    let row_nums: Vec<u32> = []
+    let seen_coords: std.SecureMap<u64, bool> = std.SecureMap.with_key<u64, bool>(core.make_sip_key(0x4343u64))
+
+    let cell_keys = wb.sheets[sheet_idx].cells.keys()
+    for packed in cell_keys {
+        insert_row_col(packed, mut seen_coords, mut row_cols, mut row_nums)
+    }
+    // Also include spill shadow cells so Excel shows cached dynamic-array values immediately on open
+    let spill_keys = wb.sheets[sheet_idx].spill_cells.keys()
+    for packed in spill_keys {
+        insert_row_col(packed, mut seen_coords, mut row_cols, mut row_nums)
+    }
+    // Also include styled-but-empty cells so visual formatting persists across round-trips
+    let style_keys = wb.sheets[sheet_idx].cell_styles.keys()
+    for packed in style_keys {
+        insert_row_col(packed, mut seen_coords, mut row_cols, mut row_nums)
+    }
+    // Also include grouped rows so empty outline groups persist across round-trips
+    for rg in wb.sheets[sheet_idx].row_groups {
+        let rr = rg.start_row
+        while rr <= rg.end_row && rr < core.MAX_ROWS {
+            if !row_cols.contains(rr) {
+                row_nums.push(rr)
+                let empty_cols: Vec<u32> = []
+                row_cols.insert(rr, move empty_cols)
+            }
+            rr += 1u32
+        }
+    }
+    row_nums.sort()
+
+    for r in row_nums {
+        if row_cols.remove(r) is .Some(cols) {
+            cols.sort()
+            out.push_str("<row r=\"")
+            out.push_u64(r.to_u64() + 1u64)
+            out.push_str("\"")
+            if wb.sheets[sheet_idx].row_heights.get_cloned(r) is .Some(rh_px) {
+                let ht_pt = core.format_number(rh_px.to_f64() / 1.333)
+                out.push_str(" ht=\"${ht_pt}\" customHeight=\"1\"")
+            }
+            let in_group = false
+            let group_collapsed = false
+            for rg in wb.sheets[sheet_idx].row_groups {
+                if r >= rg.start_row && r <= rg.end_row {
+                    in_group = true
+                    if rg.collapsed { group_collapsed = true }
+                }
+            }
+            if in_group {
+                out.push_str(" outlineLevel=\"1\"")
+            }
+            if group_collapsed || wb.is_row_hidden(sheet_idx, r) {
+                out.push_str(" hidden=\"1\"")
+            }
+            out.push_str(">")
+            for col in cols {
+                write_worksheet_cell(mut out, wb, sheet_idx, core.CellCoord.new(r, col), mut sst)
+            }
+            out.push_str("</row>")
+        }
+    }
+
+    out.push_str("</sheetData>")
+
+    // Sheet protection (<sheetProtection>)
+    if wb.sheets[sheet_idx].protected {
+        out.push_str("<sheetProtection sheet=\"1\" objects=\"1\" scenarios=\"1\"/>")
+    }
+
+    // AutoFilter (<autoFilter>)
+    if wb.sheets[sheet_idx].filters.len() > 0u64 {
+        let (mr, mc) = wb.sheet_bounds(sheet_idx)
+        if mr > 0u32 && mc > 0u32 {
+            let af_rng = core.format_range(core.CellRange {
+                start: core.CellCoord.new(0u32, 0u32),
+                end: core.CellCoord.new(mr - 1u32, mc - 1u32),
+            })
+            out.push_str("<autoFilter ref=\"${af_rng}\"/>")
+        }
+    }
+
+    // Merged cells (<mergeCells>)
+    let merges = wb.sheets[sheet_idx].merges.view_of()
+    if merges.len() > 0u64 {
+        out.push_str("<mergeCells count=\"${merges.len()}\">")
+        for m in merges {
+            let norm = m.normalized()
+            let r_str = core.format_range(norm)
+            out.push_str("<mergeCell ref=\"${r_str}\"/>")
+        }
+        out.push_str("</mergeCells>")
+    }
+
+    // Conditional formatting (<conditionalFormatting>)
+    write_worksheet_cond_formats(mut out, wb.sheets[sheet_idx].cond_rules.view_of(), dxfs)
+
+    // Data validations (<dataValidations>)
+    write_worksheet_validations(mut out, wb.sheets[sheet_idx].validations.view_of())
+
+    out.push_str("</worksheet>")
+    out
+}
+
+priv fn build_shared_strings_xml(sst: SharedStringTable) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let count = sst.items.len()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" count=\"")
+    out.push_u64(count)
+    out.push_str("\" uniqueCount=\"")
+    out.push_u64(count)
+    out.push_str("\">")
+    for s in sst.items {
+        out.push_str("<si><t xml:space=\"preserve\">")
+        xml.escape_text(mut out, s)
+        out.push_str("</t></si>")
+    }
+    out.push_str("</sst>")
+    out
+}
+
+priv fn build_comments_xml(wb: core.Workbook, sheet_idx: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><authors><author>BloodSheet</author></authors><commentList>")
+    let keys = wb.sheets[sheet_idx].notes.keys()
+    keys.sort()
+    for packed in keys {
+        let coord = core.CellCoord.unpack(packed)
+        let a1 = core.format_a1(coord)
+        let text = wb.sheets[sheet_idx].notes.get_cloned(packed) ?? ""
+        out.push_str("<comment ref=\"${a1}\" authorId=\"0\"><text><t xml:space=\"preserve\">")
+        xml.escape_text(mut out, text)
+        out.push_str("</t></text></comment>")
+    }
+    out.push_str("</commentList></comments>")
+    out
+}
+
+priv fn build_sheet_rels_xml(num: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+    out.push_str("<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"../comments${num}.xml\"/>")
+    out.push_str("</Relationships>")
+    out
+}
+
+priv fn workbook_has_dynamic_arrays(wb: core.Workbook) -> bool {
+    let i: u64 = 0u64
+    while i < wb.sheets.len() {
+        if wb.sheets[i].spill_bounds.len() > 0u64 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn build_metadata_xml() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<metadata xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:xda=\"http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray\">")
+    out.push_str("<metadataTypes count=\"1\"><metadataType name=\"XLDAPR\" minSupportedVersion=\"120000\" copy=\"1\" pasteAll=\"1\" pasteValues=\"1\" merge=\"1\" splitFirst=\"1\" rowColShift=\"1\" clearFormats=\"1\" clearComments=\"1\" assign=\"1\" coerce=\"1\" cellMeta=\"1\"/></metadataTypes>")
+    out.push_str("<futureMetadata name=\"XLDAPR\" count=\"1\"><bk><extLst><ext uri=\"{BDBB8CDC-FA1E-496e-A857-3C3F30C029C3}\"><xda:dynamicArrayProperties fDynamic=\"1\" fCollapsed=\"0\"/></ext></extLst></bk></futureMetadata>")
+    out.push_str("<cellMetadata count=\"1\"><bk><rc t=\"1\" v=\"0\"/></bk></cellMetadata>")
+    out.push_str("</metadata>")
+    out
+}
+
+priv fn build_content_types_xml(wb: core.Workbook, has_da: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">")
+    out.push_str("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>")
+    out.push_str("<Default Extension=\"xml\" ContentType=\"application/xml\"/>")
+    out.push_str("<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>")
+    out.push_str("<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>")
+    out.push_str("<Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml\"/>")
+    if has_da {
+        out.push_str("<Override PartName=\"/xl/metadata.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml\"/>")
+    }
+    let sheet_count = wb.sheets.len()
+    let i: u64 = 1u64
+    while i <= sheet_count {
+        out.push_str("<Override PartName=\"/xl/worksheets/sheet${i}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>")
+        if wb.sheets[i - 1u64].notes.len() > 0u64 {
+            out.push_str("<Override PartName=\"/xl/comments${i}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml\"/>")
+        }
+        i += 1u64
+    }
+    out.push_str("</Types>")
+    out
+}
+
+priv fn build_root_rels_xml() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+    out.push_str("<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>")
+    out.push_str("</Relationships>")
+    out
+}
+
+priv fn build_workbook_xml(wb: core.Workbook) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">")
+    if wb.date1904 {
+        out.push_str("<workbookPr date1904=\"1\"/>")
+    }
+    out.push_str("<sheets>")
+    let i: u64 = 0u64
+    while i < wb.sheets.len() {
+        let num = i + 1u64
+        out.push_str("<sheet name=\"")
+        xml.escape_attr(mut out, wb.sheets[i].name)
+        out.push_str("\" sheetId=\"${num}\" r:id=\"rId${num}\"/>")
+        i += 1u64
+    }
+    out.push_str("</sheets>")
+    let nkeys = wb.named_ranges.keys()
+    if nkeys.len() > 0u64 {
+        out.push_str("<definedNames>")
+        for k in nkeys {
+            if wb.named_ranges.get_view(k) is .Some(nt) {
+                if nt.sheet_idx < wb.sheets.len() {
+                    let sh_n = wb.sheets[nt.sheet_idx].name.clone()
+                    let norm = nt.range.normalized()
+                    let s_ref = core.format_a1_ref(core.ParsedA1Ref { coord: norm.start, abs_col: true, abs_row: true })
+                    let e_ref = core.format_a1_ref(core.ParsedA1Ref { coord: norm.end, abs_col: true, abs_row: true })
+                    let rng_s = if norm.start == norm.end { s_ref } else { "${s_ref}:${e_ref}" }
+                    out.push_str("<definedName name=\"")
+                    xml.escape_attr(mut out, nt.display_name)
+                    out.push_str("\">'")
+                    xml.escape_text(mut out, sh_n)
+                    out.push_str("'!${rng_s}</definedName>")
+                }
+            }
+        }
+        out.push_str("</definedNames>")
+    }
+    out.push_str("<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/>")
+    out.push_str("</workbook>")
+    out
+}
+
+priv fn build_workbook_rels_xml(sheet_count: u64, has_da: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    out.push_str("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+    let i: u64 = 1u64
+    while i <= sheet_count {
+        out.push_str("<Relationship Id=\"rId${i}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet${i}.xml\"/>")
+        i += 1u64
+    }
+    let style_id = sheet_count + 1u64
+    let ss_id = sheet_count + 2u64
+    out.push_str("<Relationship Id=\"rId${style_id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>")
+    out.push_str("<Relationship Id=\"rId${ss_id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" Target=\"sharedStrings.xml\"/>")
+    if has_da {
+        let meta_id = sheet_count + 3u64
+        out.push_str("<Relationship Id=\"rId${meta_id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata\" Target=\"metadata.xml\"/>")
+    }
+    out.push_str("</Relationships>")
+    out
+}
+
+/// Serializes the entire multi-sheet `Workbook` into a standard OOXML 2.0 `.xlsx` ZIP archive
+/// preserving styles, number formats, column widths, merged cells, freeze panes, `date1904`, `<calcPr>`, and dynamic array metadata.
+pub fn export_xlsx_bytes(wb: core.Workbook) -> Vec<u8> fails { IoCodecError } {
+    let archive = zip.Archive.new()
+    let sst = SharedStringTable.new()
+    let sheet_count = wb.sheets.len()
+    let has_da = workbook_has_dynamic_arrays(wb)
+    let dxfs = collect_cf_dxfs(wb)
+
+    let i: u64 = 0u64
+    while i < sheet_count {
+        let sh_xml = build_worksheet_xml(wb, i, mut sst, dxfs.view_of())
+        let num = i + 1u64
+        let path = "xl/worksheets/sheet${num}.xml"
+        try { archive.put(path, sh_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+        if wb.sheets[i].notes.len() > 0u64 {
+            let comments_xml = build_comments_xml(wb, i)
+            let comments_path = "xl/comments${num}.xml"
+            try { archive.put(comments_path, comments_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+            let srels_xml = build_sheet_rels_xml(num)
+            let srels_path = "xl/worksheets/_rels/sheet${num}.xml.rels"
+            try { archive.put(srels_path, srels_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+        }
+        i += 1u64
+    }
+
+    let ct = build_content_types_xml(wb, has_da)
+    let rrels = build_root_rels_xml()
+    let wbx = build_workbook_xml(wb)
+    let wrels = build_workbook_rels_xml(sheet_count, has_da)
+    let styles = build_styles_xml(wb.styles, dxfs.view_of())
+    let ss_xml = build_shared_strings_xml(sst)
+
+    try { archive.put("[Content_Types].xml", ct.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("_rels/.rels", rrels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/workbook.xml", wbx.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/_rels/workbook.xml.rels", wrels.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/styles.xml", styles.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    try { archive.put("xl/sharedStrings.xml", ss_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    if has_da {
+        let meta_xml = build_metadata_xml()
+        try { archive.put("xl/metadata.xml", meta_xml.view_of(), .Deflated)? } catch { _ => fail IoCodecError.InvalidCsv }
+    }
+
+    zip.Archive.to_bytes(archive)
+}

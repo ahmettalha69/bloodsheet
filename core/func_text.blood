@@ -1,0 +1,409 @@
+namespace core
+
+priv fn chars_slice_to_str(chars: [u32], lo: u64, hi: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = lo
+    while i < hi && i < chars.len() {
+        push_utf8_codepoint(mut out, chars[i])
+        i += 1u64
+    }
+    out.to_str() ?? ""
+}
+
+priv fn to_proper_case(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let new_word = true
+    for ch: u32 in s.chars() {
+        let is_sep = ch == 32u32 || ch == 9u32 || ch == 10u32 || ch == 45u32 || ch == 47u32 || ch == 95u32 || ch == 46u32
+        if is_sep {
+            new_word = true
+            out.push_byte(ch.to_u8())
+        } else if ch >= 65u32 && ch <= 90u32 {
+            let b = if new_word { ch.to_u8() } else { (ch + 32u32).to_u8() }
+            out.push_byte(b)
+            new_word = false
+        } else if ch >= 97u32 && ch <= 122u32 {
+            let b = if new_word { (ch - 32u32).to_u8() } else { ch.to_u8() }
+            out.push_byte(b)
+            new_word = false
+        } else if ch < 128u32 {
+            out.push_byte(ch.to_u8())
+            new_word = false
+        } else {
+            let single = chars_slice_to_str([ch], 0u64, 1u64)
+            out.push_str(single)
+            new_word = false
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+priv fn eval_text_format(v: f64, fmt_raw: str, date1904: bool) -> str {
+    let f = ascii_lower(fmt_raw.trim())
+    if f == "dd.mm.yyyy" || f == "gg.aa.yyyy" {
+        return format_excel_date_tr_ex(v, date1904)
+    }
+    if f == "yyyy-mm-dd" || f == "yyyy-aa-gg" {
+        return format_excel_date_iso_ex(v, date1904)
+    }
+    if f == "0%" {
+        return format_value_with_fmt(.Number { v }, .Percent { decimals: 0u8 })
+    }
+    if f == "0.0%" {
+        return format_value_with_fmt(.Number { v }, .Percent { decimals: 1u8 })
+    }
+    if f == "0.00%" {
+        return format_value_with_fmt(.Number { v }, .Percent { decimals: 2u8 })
+    }
+    if f == "#,##0" {
+        return format_value_with_fmt(.Number { v }, .Number { decimals: 0u8, thousands: true })
+    }
+    if f == "#,##0.00" {
+        return format_value_with_fmt(.Number { v }, .Number { decimals: 2u8, thousands: true })
+    }
+    if f == "0" {
+        return format_value_with_fmt(.Number { v }, .Number { decimals: 0u8, thousands: false })
+    }
+    if f == "0.0" {
+        return format_value_with_fmt(.Number { v }, .Number { decimals: 1u8, thousands: false })
+    }
+    if f == "0.00" {
+        return format_value_with_fmt(.Number { v }, .Number { decimals: 2u8, thousands: false })
+    }
+    if f.contains("₺") {
+        return format_value_with_fmt(.Number { v }, .CurrencyTry { decimals: 2u8 })
+    }
+    if f.contains("$$") {
+        return format_value_with_fmt(.Number { v }, .CurrencyUsd { decimals: 2u8 })
+    }
+    if f.contains("€") {
+        return format_value_with_fmt(.Number { v }, .CurrencyEur { decimals: 2u8 })
+    }
+    format_number(v)
+}
+
+/// Evaluates text and linear-time regex spreadsheet functions (`pkg/regex`).
+fn eval_text_ext(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    fn_name: str,
+    args: [u32],
+    depth: u32,
+) -> Option<CellValue> {
+    if fn_name == "LEFT" || fn_name == "RIGHT" {
+        if args.len() < 1u64 || args.len() > 2u64 { return .Some(.Error { e: .Value }) }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if sv is .Error { e } { return .Some(.Error { e }) }
+        let n_i: i64 = if args.len() == 2u64 {
+            let nv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+            try { std.f64.trunc(nv.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+        } else {
+            1i64
+        }
+        if n_i < 0i64 { return .Some(.Error { e: .Value }) }
+        let chars = str_to_chars(sv.to_text())
+        let cnt = n_i.to_u64()
+        let clen = chars.len()
+        if fn_name == "LEFT" {
+            let hi = if cnt > clen { clen } else { cnt }
+            return .Some(.Text { s: chars_slice_to_str(chars.view_of(), 0u64, hi) })
+        }
+        let lo = if cnt >= clen { 0u64 } else { clen - cnt }
+        return .Some(.Text { s: chars_slice_to_str(chars.view_of(), lo, clen) })
+    }
+    if fn_name == "MID" {
+        if args.len() != 3u64 { return .Some(.Error { e: .Value }) }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if sv is .Error { e } { return .Some(.Error { e }) }
+        let st_v = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let ln_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        let start_i = try { std.f64.trunc(st_v.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+        let len_i = try { std.f64.trunc(ln_v.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+        if start_i < 1i64 || len_i < 0i64 { return .Some(.Error { e: .Value }) }
+        let chars = str_to_chars(sv.to_text())
+        let lo = (start_i - 1i64).to_u64()
+        if lo >= chars.len() || len_i == 0i64 {
+            return .Some(.Text { s: "" })
+        }
+        let hi = lo + len_i.to_u64()
+        let hi_c = if hi > chars.len() { chars.len() } else { hi }
+        return .Some(.Text { s: chars_slice_to_str(chars.view_of(), lo, hi_c) })
+    }
+    if fn_name == "FIND" || fn_name == "SEARCH" {
+        if args.len() < 2u64 || args.len() > 3u64 { return .Some(.Error { e: .Value }) }
+        let nv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let hv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if nv is .Error { e } { return .Some(.Error { e }) }
+        if hv is .Error { e } { return .Some(.Error { e }) }
+        let start_i: i64 = if args.len() == 3u64 {
+            let st_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+            try { std.f64.trunc(st_v.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+        } else {
+            1i64
+        }
+        if start_i < 1i64 { return .Some(.Error { e: .Value }) }
+        let n_txt = if fn_name == "SEARCH" { fold_lower_tr(nv.to_text()) } else { nv.to_text() }
+        let h_txt = if fn_name == "SEARCH" { fold_lower_tr(hv.to_text()) } else { hv.to_text() }
+        let nc = str_to_chars(n_txt)
+        let hc = str_to_chars(h_txt)
+        let start_u = (start_i - 1i64).to_u64()
+        if start_u > hc.len() { return .Some(.Error { e: .Value }) }
+        if nc.len() == 0u64 { return .Some(.Number { v: start_i.to_f64() }) }
+        if nc.len() > hc.len() { return .Some(.Error { e: .Value }) }
+        let pos = start_u
+        while pos + nc.len() <= hc.len() {
+            let ok = true
+            let k: u64 = 0u64
+            while k < nc.len() {
+                if hc[pos + k] != nc[k] {
+                    ok = false
+                    break
+                }
+                k += 1u64
+            }
+            if ok {
+                return .Some(.Number { v: (pos + 1u64).to_f64() })
+            }
+            pos += 1u64
+        }
+        return .Some(.Error { e: .Value })
+    }
+    if fn_name == "SUBSTITUTE" {
+        if args.len() < 3u64 || args.len() > 4u64 { return .Some(.Error { e: .Value }) }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let ov = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let nv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        if sv is .Error { e } { return .Some(.Error { e }) }
+        if ov is .Error { e } { return .Some(.Error { e }) }
+        if nv is .Error { e } { return .Some(.Error { e }) }
+        let text = sv.to_text()
+        let old_s = ov.to_text()
+        let new_s = nv.to_text()
+        if old_s.is_empty() { return .Some(.Text { s: text }) }
+        if args.len() == 3u64 {
+            return .Some(.Text { s: text.replace(old_s, new_s) })
+        }
+        let iv = eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32)
+        let inst = try { std.f64.trunc(iv.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+        if inst < 1i64 { return .Some(.Error { e: .Value }) }
+        let out = std.bytes.Bytes.new()
+        let pos: u64 = 0u64
+        let occ: i64 = 0i64
+        while pos < text.len() {
+            let hit = try { text.find_from(old_s, pos)? } catch { std.NotFound { .. } => text.len() }
+            if hit >= text.len() {
+                out.push_str(text[pos..text.len()].clone())
+                break
+            }
+            occ += 1i64
+            out.push_str(text[pos..hit].clone())
+            if occ == inst {
+                out.push_str(new_s)
+                out.push_str(text[(hit + old_s.len())..text.len()].clone())
+                break
+            } else {
+                out.push_str(old_s)
+                pos = hit + old_s.len()
+            }
+        }
+        return .Some(.Text { s: out.to_str() ?? text })
+    }
+    if fn_name == "REPLACE" {
+        if args.len() != 4u64 { return .Some(.Error { e: .Value }) }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let st_v = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let ln_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        let nv = eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32)
+        if sv is .Error { e } { return .Some(.Error { e }) }
+        if nv is .Error { e } { return .Some(.Error { e }) }
+        let start_i = try { std.f64.trunc(st_v.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+        let num_i = try { std.f64.trunc(ln_v.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+        if start_i < 1i64 || num_i < 0i64 { return .Some(.Error { e: .Value }) }
+        let chars = str_to_chars(sv.to_text())
+        let lo = (start_i - 1i64).to_u64()
+        let lo_c = if lo > chars.len() { chars.len() } else { lo }
+        let hi = lo_c + num_i.to_u64()
+        let hi_c = if hi > chars.len() { chars.len() } else { hi }
+        let left_p = chars_slice_to_str(chars.view_of(), 0u64, lo_c)
+        let right_p = chars_slice_to_str(chars.view_of(), hi_c, chars.len())
+        let mid_p = nv.to_text()
+        return .Some(.Text { s: "${left_p}${mid_p}${right_p}" })
+    }
+    if fn_name == "TEXTJOIN" {
+        if args.len() < 3u64 { return .Some(.Error { e: .Value }) }
+        let dv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let igv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if dv is .Error { e } { return .Some(.Error { e }) }
+        let delim = dv.to_text()
+        let ignore_empty = try { igv.to_bool()? } catch { e => return .Some(.Error { e }) }
+        let rest_args: Vec<u32> = []
+        let ai: u64 = 2u64
+        while ai < args.len() {
+            rest_args.push(args[ai])
+            ai += 1u64
+        }
+        let vals = try { collect_arg_values(wb, sheet_idx, eval_coord, ast, rest_args.view_of(), depth)? } catch { e => return .Some(.Error { e }) }
+        let out = std.bytes.Bytes.new()
+        let first = true
+        for v in vals {
+            if v is .Error { e } { return .Some(.Error { e }) }
+            let t = v.to_text()
+            if ignore_empty && t.is_empty() {
+                continue
+            }
+            if !first {
+                out.push_str(delim)
+            }
+            out.push_str(t)
+            first = false
+        }
+        return .Some(.Text { s: out.to_str() ?? "" })
+    }
+    if fn_name == "SPLIT" {
+        if args.len() < 2u64 || args.len() > 3u64 { return .Some(.Error { e: .Value }) }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let dv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if sv is .Error { e } { return .Some(.Error { e }) }
+        if dv is .Error { e } { return .Some(.Error { e }) }
+        let idx_i: i64 = if args.len() == 3u64 {
+            let iv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+            try { std.f64.trunc(iv.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+        } else {
+            1i64
+        }
+        let delim = dv.to_text()
+        if delim.is_empty() || idx_i < 1i64 { return .Some(.Error { e: .Value }) }
+        let parts = sv.to_text().split(delim)
+        let want = (idx_i - 1i64).to_u64()
+        if want >= parts.len() { return .Some(.Error { e: .Na }) }
+        return .Some(.Text { s: parts[want].clone() })
+    }
+    if fn_name == "VALUE" {
+        if args.len() != 1u64 { return .Some(.Error { e: .Value }) }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if v is .Number { v: x } { return .Some(.Number { v: x }) }
+        if v is .Error { e } { return .Some(.Error { e }) }
+        let s = v.to_text().trim()
+        if parse_f64_strict(s) is .Some(x) { return .Some(.Number { v: x }) }
+        if parse_date_string(s) is .Some(d) {
+            return .Some(match try date_out(d, wb.date1904) {
+                .Ok(dout) => .Number { v: dout },
+                .Err(e) => .Error { e },
+            })
+        }
+        return .Some(.Error { e: .Value })
+    }
+    if fn_name == "TEXT" {
+        if args.len() != 2u64 { return .Some(.Error { e: .Value }) }
+        let vv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let fv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if vv is .Error { e } { return .Some(.Error { e }) }
+        if fv is .Error { e } { return .Some(.Error { e }) }
+        let num = match try vv.to_number() {
+            .Ok(x) => x,
+            .Err(_) => return .Some(.Text { s: vv.to_text() }),
+        }
+        return .Some(.Text { s: eval_text_format(num, fv.to_text(), wb.date1904) })
+    }
+    if fn_name == "REPT" {
+        if args.len() != 2u64 { return .Some(.Error { e: .Value }) }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let nv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if sv is .Error { e } { return .Some(.Error { e }) }
+        let cnt = try { std.f64.trunc(nv.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+        if cnt < 0i64 || cnt > 4096i64 { return .Some(.Error { e: .Value }) }
+        let s = sv.to_text()
+        if s.len() * cnt.to_u64() > 32_768u64 { return .Some(.Error { e: .Value }) }
+        let out = std.bytes.Bytes.with_capacity(s.len() * cnt.to_u64())
+        let k: i64 = 0i64
+        while k < cnt {
+            out.push_str(s)
+            k += 1i64
+        }
+        return .Some(.Text { s: out.to_str() ?? "" })
+    }
+    if fn_name == "PROPER" {
+        if args.len() != 1u64 { return .Some(.Error { e: .Value }) }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if sv is .Error { e } { return .Some(.Error { e }) }
+        return .Some(.Text { s: to_proper_case(sv.to_text()) })
+    }
+    if fn_name == "REGEXMATCH" {
+        if args.len() != 2u64 { return .Some(.Error { e: .Value }) }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let pv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if sv is .Error { e } { return .Some(.Error { e }) }
+        if pv is .Error { e } { return .Some(.Error { e }) }
+        let pat = pv.to_text()
+        let m = match try regex.Matcher.compile(pat, regex.CompileOptions {}) {
+            .Ok(m) => move m,
+            .Err(_) => return .Some(.Error { e: .Value }),
+        }
+        return .Some(.Bool { b: regex.is_match(m, sv.to_text()) })
+    }
+    if fn_name == "REGEXEXTRACT" {
+        if args.len() != 2u64 { return .Some(.Error { e: .Value }) }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let pv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        if sv is .Error { e } { return .Some(.Error { e }) }
+        if pv is .Error { e } { return .Some(.Error { e }) }
+        let hay = sv.to_text()
+        let pat = pv.to_text()
+        let m = match try regex.Matcher.compile(pat, regex.CompileOptions {}) {
+            .Ok(m) => move m,
+            .Err(_) => return .Some(.Error { e: .Value }),
+        }
+        if m.captures(hay) is .Some(caps) {
+            // Return capture group 1 if present (Google Sheets behavior), else full match (group 0)
+            let grp: u64 = if caps.len() > 1u64 { 1u64 } else { 0u64 }
+            if caps.text(hay, grp) is .Some(extracted) {
+                return .Some(.Text { s: extracted })
+            }
+            if caps.text(hay, 0u64) is .Some(full) {
+                return .Some(.Text { s: full })
+            }
+        }
+        return .Some(.Error { e: .Na })
+    }
+    if fn_name == "REGEXREPLACE" {
+        if args.len() != 3u64 { return .Some(.Error { e: .Value }) }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let pv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+        let rv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        if sv is .Error { e } { return .Some(.Error { e }) }
+        if pv is .Error { e } { return .Some(.Error { e }) }
+        if rv is .Error { e } { return .Some(.Error { e }) }
+        let hay = sv.to_text()
+        let pat = pv.to_text()
+        let tpl = rv.to_text()
+        let m = match try regex.Matcher.compile(pat, regex.CompileOptions {}) {
+            .Ok(m) => move m,
+            .Err(_) => return .Some(.Error { e: .Value }),
+        }
+        let all_caps = m.captures_all(hay)
+        if all_caps.len() == 0u64 {
+            return .Some(.Text { s: hay })
+        }
+        let hay_vec = std.bytes.of_str(hay)
+        let hay_bytes = hay_vec.view_of()
+        let out = std.bytes.Bytes.with_capacity(hay.len() + 16u64)
+        let last_hi: u64 = 0u64
+        for caps in all_caps {
+            if caps.get(0u64) is .Some(sp) {
+                if sp.lo >= last_hi && sp.hi <= hay.len() {
+                    out.push_str(hay[last_hi..sp.lo].clone())
+                    regex.expand_template_into(tpl, hay_bytes, caps, mut out)
+                    last_hi = sp.hi
+                }
+            }
+        }
+        if last_hi <= hay.len() {
+            out.push_str(hay[last_hi..hay.len()].clone())
+        }
+        return .Some(.Text { s: out.to_str() ?? hay })
+    }
+
+    .None
+}

@@ -1,0 +1,1820 @@
+namespace io
+
+priv fn parse_shared_strings(xml_bytes: [u8]) -> (Vec<str>, u32) {
+    let strings: Vec<str> = []
+    let rich_count: u32 = 0u32
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+
+    let in_si = false
+    let in_t = false
+    let si_has_rich = false
+    let cur = std.bytes.Bytes.new()
+
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof | .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag => {
+                        if token.named(buf, "si") {
+                            in_si = true
+                            si_has_rich = false
+                            cur.clear()
+                        } else if in_si && token.named(buf, "rPr") {
+                            si_has_rich = true
+                        } else if in_si && token.named(buf, "t") {
+                            in_t = true
+                        }
+                    }
+                    .EmptyTag => {
+                        if token.named(buf, "si") {
+                            strings.push("")
+                        } else if in_si && token.named(buf, "rPr") {
+                            si_has_rich = true
+                        }
+                    }
+                    .EndTag => {
+                        if token.named(buf, "t") {
+                            in_t = false
+                        } else if token.named(buf, "si") {
+                            if in_si {
+                                strings.push(cur.to_str() ?? "")
+                                if si_has_rich { rich_count += 1u32 }
+                                cur.clear()
+                            }
+                            in_si = false
+                            in_t = false
+                            si_has_rich = false
+                        }
+                    }
+                    .Text => {
+                        if in_si && in_t {
+                            let decoded = xml.decode(token.content(buf))
+                            cur.push_str(decoded)
+                        }
+                    }
+                    .Cdata => {
+                        if in_si && in_t {
+                            cur.push_bytes(token.content(buf))
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    (move strings, rich_count)
+}
+
+priv fn parse_comments_xml(xml_bytes: [u8]) -> Vec<(core.CellCoord, str)> {
+    let notes: Vec<(core.CellCoord, str)> = []
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+
+    let in_comment = false
+    let in_text = false
+    let in_t = false
+    let cur_coord: Option<core.CellCoord> = .None
+    let cur = std.bytes.Bytes.new()
+
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof | .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag => {
+                        if token.named(buf, "comment") {
+                            in_comment = true
+                            in_text = false
+                            in_t = false
+                            cur.clear()
+                            cur_coord = if token.attr(buf, "ref") is .Some(ra) {
+                                core.parse_a1(ra.value(buf))
+                            } else {
+                                .None
+                            }
+                        } else if in_comment && token.named(buf, "text") {
+                            in_text = true
+                        } else if in_comment && in_text && token.named(buf, "t") {
+                            in_t = true
+                        }
+                    }
+                    .EmptyTag => {
+                        if in_comment && in_text && token.named(buf, "t") {
+                            in_t = false
+                        }
+                    }
+                    .EndTag => {
+                        if token.named(buf, "t") {
+                            in_t = false
+                        } else if token.named(buf, "text") {
+                            in_text = false
+                        } else if token.named(buf, "comment") {
+                            if in_comment {
+                                if cur_coord is .Some(cc) {
+                                    notes.push((cc, cur.to_str() ?? ""))
+                                }
+                                cur.clear()
+                            }
+                            in_comment = false
+                            in_text = false
+                            in_t = false
+                        }
+                    }
+                    .Text => {
+                        if in_comment && in_text && in_t {
+                            let decoded = xml.decode(token.content(buf))
+                            cur.push_str(decoded)
+                        }
+                    }
+                    .Cdata => {
+                        if in_comment && in_text && in_t {
+                            cur.push_bytes(token.content(buf))
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    notes
+}
+
+priv fn last_slash_index(path: str) -> Option<u64> {
+    let i: u64 = 0u64
+    let found: Option<u64> = .None
+    while i < path.len() {
+        if path.byte(i) == 47u8 {
+            found = .Some(i)
+        }
+        i += 1u64
+    }
+    found
+}
+
+priv fn worksheet_rels_path(sheet_path: str) -> str {
+    let clean = normalize_zip_path(sheet_path)
+    if last_slash_index(clean) is .Some(pos) {
+        let dir = clean[0u64..pos].clone()
+        let file = clean[(pos + 1u64)..clean.len()].clone()
+        "${dir}/_rels/${file}.rels"
+    } else {
+        "_rels/${clean}.rels"
+    }
+}
+
+priv fn resolve_sheet_target(sheet_path: str, target_raw: str) -> str {
+    let raw_trim = target_raw.trim()
+    if raw_trim.starts_with("/") {
+        return normalize_zip_path(raw_trim)
+    }
+    let clean_sheet = normalize_zip_path(sheet_path)
+    let dir = if last_slash_index(clean_sheet) is .Some(pos) {
+        clean_sheet[0u64..pos].clone()
+    } else {
+        ""
+    }
+    let target = normalize_zip_path(raw_trim)
+    let parts: Vec<str> = []
+    let sp: u64 = 0u64
+    if !dir.is_empty() {
+        for seg in dir.split("/") {
+            if !seg.is_empty() && seg != "." {
+                if sp < parts.len() {
+                    parts[sp] = seg.clone()
+                } else {
+                    parts.push(seg.clone())
+                }
+                sp += 1u64
+            }
+        }
+    }
+    for seg in target.split("/") {
+        if seg.is_empty() || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if sp > 0u64 {
+                sp -= 1u64
+            }
+        } else {
+            if sp < parts.len() {
+                parts[sp] = seg.clone()
+            } else {
+                parts.push(seg.clone())
+            }
+            sp += 1u64
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    let pi: u64 = 0u64
+    while pi < sp {
+        if pi > 0u64 {
+            out.push_byte(47u8)
+        }
+        out.push_str(parts[pi])
+        pi += 1u64
+    }
+    out.to_str() ?? ""
+}
+
+priv fn find_comments_rel_target(rels_bytes: [u8]) -> Option<str> {
+    let sc = xml.Scanner.new()
+    sc.push(rels_bytes)
+    sc.finish()
+    let found: Option<str> = .None
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof | .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                if (token.kind is .StartTag || token.kind is .EmptyTag) && token.named(buf, "Relationship") {
+                    if found is .None {
+                        if token.attr(buf, "Type") is .Some(ta) {
+                            if core.ascii_lower(ta.value(buf)).contains("comments") {
+                                if token.attr(buf, "Target") is .Some(tga) {
+                                    found = .Some(tga.value(buf).clone())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+priv fn parse_workbook_rels(xml_bytes: [u8]) -> std.SecureMap<str, str> {
+    let map: std.SecureMap<str, str> = std.SecureMap.with_key<str, str>(core.make_sip_key(0x3131u64))
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof | .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                if (token.kind is .StartTag || token.kind is .EmptyTag) && token.named(buf, "Relationship") {
+                    if token.attr(buf, "Id") is .Some(id_attr) {
+                        if token.attr(buf, "Target") is .Some(tgt_attr) {
+                            let rid = id_attr.value(buf)
+                            let raw_target = normalize_zip_path(tgt_attr.value(buf))
+                            let full_target = if raw_target.starts_with("xl/") {
+                                raw_target
+                            } else {
+                                "xl/${raw_target}"
+                            }
+                            map.insert(move rid, move full_target)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+priv struct SheetSpec {
+    name: str
+    path: str
+}
+
+priv struct ParsedDefinedName {
+    name: str
+    formula: str
+    is_local: bool = false
+}
+
+priv struct WorkbookMeta {
+    sheets: Vec<SheetSpec>
+    defined_names: Vec<ParsedDefinedName>
+    date1904: bool = false
+    iterative_calc: bool = false
+    hidden_sheets_shown: u32 = 0u32
+    sheets_truncated: u32 = 0u32
+}
+
+priv fn scan_archive_parts(archive: zip.Archive, mut rep: XlsxImportReport) {
+    let entries = archive.entries()
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let p = core.ascii_lower(normalize_zip_path(entries[i].path))
+        let is_rel = p.contains("/_rels/") || p.ends_with(".rels")
+        if !is_rel {
+            if p.starts_with("xl/charts/chart") && p.ends_with(".xml") {
+                rep.charts += 1u32
+                rep.dropped_parts |= XLSX_PART_CHARTS
+            } else if p.starts_with("xl/chartsheets/") {
+                rep.chartsheets += 1u32
+                rep.dropped_parts |= XLSX_PART_CHARTS
+            } else if p.starts_with("xl/drawings/") {
+                rep.dropped_parts |= XLSX_PART_DRAWINGS
+            } else if p.starts_with("xl/media/") {
+                rep.dropped_parts |= XLSX_PART_IMAGES
+            } else if p.starts_with("xl/pivottables/") {
+                rep.pivots += 1u32
+                rep.dropped_parts |= XLSX_PART_PIVOTS
+            } else if p.starts_with("xl/pivotcache/") {
+                rep.dropped_parts |= XLSX_PART_PIVOTS
+            } else if p == "xl/vbaproject.bin" || p.starts_with("xl/macrosheets/") {
+                rep.dropped_parts |= XLSX_PART_VBA
+            } else if p.starts_with("xl/externallinks/") {
+                rep.external_links += 1u32
+                rep.dropped_parts |= XLSX_PART_EXTERNAL
+            } else if p.starts_with("xl/tables/") {
+                rep.tables += 1u32
+                rep.dropped_parts |= XLSX_PART_TABLES
+            } else if p.starts_with("xl/slicers") || p.starts_with("xl/timelines/") {
+                rep.dropped_parts |= XLSX_PART_SLICERS
+            } else if p == "xl/connections.xml" || p.starts_with("xl/querytables/") {
+                rep.dropped_parts |= XLSX_PART_CONNECTIONS
+            } else if p.starts_with("xl/threadedcomments/") {
+                rep.dropped_parts |= XLSX_PART_THREADED
+            } else if p.starts_with("xl/richdata/") {
+                rep.dropped_parts |= XLSX_PART_RICHDATA
+            } else if p.starts_with("xl/embeddings/") {
+                rep.dropped_parts |= XLSX_PART_EMBEDDINGS
+            } else if p.starts_with("xl/activex/") || p.starts_with("xl/ctrlprops/") {
+                rep.dropped_parts |= XLSX_PART_CONTROLS
+            } else if p.starts_with("xl/model/") {
+                rep.dropped_parts |= XLSX_PART_DATAMODEL
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn parse_workbook_meta(xml_bytes: [u8], rels: std.SecureMap<str, str>) -> WorkbookMeta {
+    let out: Vec<SheetSpec> = []
+    let names: Vec<ParsedDefinedName> = []
+    let date1904 = false
+    let iterative_calc = false
+    let hidden_sheets_shown: u32 = 0u32
+    let sheets_truncated: u32 = 0u32
+
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+
+    let idx: u64 = 0u64
+    let in_dn = false
+    let cur_dn_name = ""
+    let cur_dn_local = false
+    let dn_buf = std.bytes.Bytes.new()
+
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof | .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag | .EmptyTag => {
+                        let is_empty = token.kind is .EmptyTag
+                        if token.named(buf, "workbookPr") {
+                            if token.attr(buf, "date1904") is .Some(da) {
+                                let dv = core.ascii_lower(da.value(buf).trim())
+                                if dv == "1" || dv == "true" {
+                                    date1904 = true
+                                }
+                            }
+                        } else if token.named(buf, "calcPr") {
+                            if token.attr(buf, "iterate") is .Some(ia) {
+                                let iv = core.ascii_lower(ia.value(buf).trim())
+                                if iv == "1" || iv == "true" {
+                                    iterative_calc = true
+                                }
+                            }
+                        } else if token.named(buf, "sheet") {
+                            if out.len() < MAX_XLSX_SHEETS {
+                                idx += 1u64
+                                let name = if token.attr(buf, "name") is .Some(na) { na.value(buf) } else { "Sayfa${idx}" }
+                                if token.attr(buf, "state") is .Some(sa) {
+                                    let st = core.ascii_lower(sa.value(buf).trim())
+                                    if st == "hidden" || st == "veryhidden" {
+                                        hidden_sheets_shown += 1u32
+                                    }
+                                }
+                                let rid_opt: Option<str> = if token.attr_qualified(buf, "r:id") is .Some(ra) {
+                                    .Some(ra.value(buf))
+                                } else if token.attr(buf, "id") is .Some(ia) {
+                                    .Some(ia.value(buf))
+                                } else {
+                                    .None
+                                }
+                                let path = if rid_opt is .Some(rid) {
+                                    rels.get_cloned_str(rid) ?? "xl/worksheets/sheet${idx}.xml"
+                                } else {
+                                    "xl/worksheets/sheet${idx}.xml"
+                                }
+                                out.push(SheetSpec { name, path })
+                            } else {
+                                sheets_truncated += 1u32
+                            }
+                        } else if !is_empty && token.named(buf, "definedName") {
+                            if token.attr(buf, "name") is .Some(na) {
+                                cur_dn_name = na.value(buf)
+                                cur_dn_local = token.attr(buf, "localSheetId") is .Some(_)
+                                dn_buf.clear()
+                                in_dn = true
+                            }
+                        }
+                    }
+                    .EndTag => {
+                        if in_dn && token.named(buf, "definedName") {
+                            let f = (dn_buf.to_str() ?? "").trim()
+                            if !cur_dn_name.is_empty() && !f.is_empty() {
+                                names.push(ParsedDefinedName { name: cur_dn_name.clone(), formula: f, is_local: cur_dn_local })
+                            }
+                            in_dn = false
+                        }
+                    }
+                    .Text => {
+                        if in_dn {
+                            dn_buf.push_str(xml.decode(token.content(buf)))
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    WorkbookMeta {
+        sheets: move out,
+        defined_names: move names,
+        date1904,
+        iterative_calc,
+        hidden_sheets_shown,
+        sheets_truncated,
+    }
+}
+
+priv fn escape_text_if_formula(s: str) -> str {
+    if !s.is_empty() && s.trim().starts_with("=") {
+        "'${s}"
+    } else {
+        s.clone()
+    }
+}
+
+priv struct SharedMaster {
+    si: u64
+    coord: core.CellCoord
+    ref_range: Option<core.CellRange>
+    formula: str
+}
+
+priv struct SharedChild {
+    coord: core.CellCoord
+    si: u64
+    cached_raw: str
+    cached_type: str
+    cached_v: str
+}
+
+priv struct CachedFormulaVal {
+    coord: core.CellCoord
+    cell_type: str
+    cached_v: str
+}
+
+priv struct ParsedSheetData {
+    cells: Vec<(core.CellCoord, str)>
+    styles: Vec<(core.CellCoord, u64)>
+    col_widths: Vec<(u32, f32)>
+    row_heights: Vec<(u32, f32)>
+    merges: Vec<core.CellRange>
+    cond_rules: Vec<core.CondFormatRule>
+    validations: Vec<core.ValidationRule>
+    row_groups: Vec<core.RowGroup>
+    cached_formula_vals: Vec<CachedFormulaVal>
+    tab_rgb: u32 = core.COLOR_UNSET
+    protected: bool = false
+    freeze_rows: u32 = 0u32
+    freeze_cols: u32 = 0u32
+    max_row: u32 = 0u32
+    formulas_total: u32 = 0u32
+    shared_expanded: u32 = 0u32
+    shared_orphans: u32 = 0u32
+    dynamic_arrays: u32 = 0u32
+    spill_children_skipped: u32 = 0u32
+    array_formulas_frozen: u32 = 0u32
+    data_tables_frozen: u32 = 0u32
+    external_ref_formulas: u32 = 0u32
+    structured_ref_formulas: u32 = 0u32
+    hyperlinks_dropped: u32 = 0u32
+    cf_rules_dropped: u32 = 0u32
+    dv_rules_dropped: u32 = 0u32
+    cells_truncated: u32 = 0u32
+}
+
+priv struct SheetCellAcc {
+    items: Vec<(core.CellCoord, str)> = []
+    style_refs: Vec<(core.CellCoord, u64)> = []
+    shared_masters: Vec<SharedMaster> = []
+    shared_children: Vec<SharedChild> = []
+    spill_skip_ranges: Vec<(core.CellCoord, core.CellRange)> = []
+    cached_formula_vals: Vec<CachedFormulaVal> = []
+    max_row_seen: u32 = 0u32
+    formulas_total: u32 = 0u32
+    shared_orphans: u32 = 0u32
+    dynamic_arrays: u32 = 0u32
+    array_formulas_frozen: u32 = 0u32
+    data_tables_frozen: u32 = 0u32
+    external_ref_formulas: u32 = 0u32
+    structured_ref_formulas: u32 = 0u32
+    cells_truncated: u32 = 0u32
+}
+
+priv fn parse_a1_range_ref(raw: str) -> Option<core.CellRange> {
+    core.parse_range(raw.trim())
+}
+
+/// Parses space-separated OOXML `sqref` lists (e.g., `"A1:A5 C1:C5"` or `"A:A"`).
+priv fn parse_sqref_ranges(raw: str) -> Vec<core.CellRange> {
+    let out: Vec<core.CellRange> = []
+    for part in raw.trim().split(" ") {
+        let pt = part.trim()
+        if !pt.is_empty() {
+            if core.parse_range(pt) is .Some(rng) {
+                out.push(rng)
+            }
+        }
+    }
+    out
+}
+
+/// Classifies external workbook `[1]Sheet!` and structured table `Table[Col]` references outside quotes.
+/// Returns `(has_external_ref, has_structured_ref)`.
+priv fn classify_bracket_refs(expr: str) -> (bool, bool) {
+    let has_ext = false
+    let has_struct = false
+    let n = expr.len()
+    let i: u64 = 0u64
+    let in_dq = false
+    while i < n {
+        let b = expr.byte(i)
+        if b == 34u8 {
+            in_dq = !in_dq
+            i += 1u64
+            continue
+        }
+        if !in_dq && b == 91u8 { // '['
+            let prev_is_ident = i > 0u64 && (
+                (expr.byte(i - 1u64) >= 65u8 && expr.byte(i - 1u64) <= 90u8)
+                || (expr.byte(i - 1u64) >= 97u8 && expr.byte(i - 1u64) <= 122u8)
+                || expr.byte(i - 1u64) == 95u8
+                || (expr.byte(i - 1u64) >= 48u8 && expr.byte(i - 1u64) <= 57u8)
+            )
+            let next_is_digit = i + 1u64 < n && expr.byte(i + 1u64) >= 48u8 && expr.byte(i + 1u64) <= 57u8
+            if !prev_is_ident && next_is_digit {
+                has_ext = true
+            } else {
+                has_struct = true
+            }
+        }
+        i += 1u64
+    }
+    (has_ext, has_struct)
+}
+
+priv fn resolve_cached_raw_val(cell_type: str, v_str: str, is_str: str, shared: [str], date1904: bool) -> str {
+    if cell_type == "s" {
+        let idx_res = parse_u64_safe(v_str, shared.len())
+        if idx_res < shared.len() {
+            escape_text_if_formula(shared[idx_res])
+        } else {
+            ""
+        }
+    } else if cell_type == "inlineStr" {
+        escape_text_if_formula(is_str)
+    } else if cell_type == "b" {
+        let bs = v_str.trim()
+        if bs == "1" || core.ascii_upper(bs) == "TRUE" { "TRUE" } else { "FALSE" }
+    } else if cell_type == "str" {
+        escape_text_if_formula(v_str)
+    } else if cell_type == "e" {
+        v_str.trim()
+    } else if cell_type == "d" {
+        let ds = v_str.trim()
+        // ISO 8601 date e.g. "2025-12-31" or "2025-12-31T00:00:00"
+        let date_part = if ds.len() >= 10u64 { ds[0u64..10u64].clone() } else { ds.clone() }
+        if core.parse_date_string(date_part) is .Some(s1900) {
+            match try core.date_out(s1900, date1904) {
+                .Ok(ser) => core.format_number(ser),
+                .Err(_) => escape_text_if_formula(ds),
+            }
+        } else {
+            escape_text_if_formula(ds)
+        }
+    } else {
+        v_str.clone()
+    }
+}
+
+priv fn parse_col_widths_tag(token: xml.Token, buf: [u8], mut col_widths: Vec<(u32, f32)>) {
+    if token.attr(buf, "min") is .Some(mina) {
+        if token.attr(buf, "width") is .Some(wa) {
+            let min_c = parse_u64_safe(mina.value(buf), 1u64)
+            let max_c = if token.attr(buf, "max") is .Some(maxa) { parse_u64_safe(maxa.value(buf), min_c) } else { min_c }
+            if core.parse_f64_strict(wa.value(buf)) is .Some(w_ch) {
+                let px = (w_ch * 7.5).to_f32()
+                let c = min_c
+                let lim = if max_c > min_c + 64u64 { min_c + 64u64 } else { max_c }
+                while c >= 1u64 && c <= lim && c <= core.MAX_COLS.to_u64() {
+                    col_widths.push(((c - 1u64).to_u32(), px))
+                    c += 1u64
+                }
+            }
+        }
+    }
+}
+
+priv fn parse_pane_freeze_tag(token: xml.Token, buf: [u8], mut freeze_rows: u32, mut freeze_cols: u32) {
+    let state = if token.attr(buf, "state") is .Some(a) { core.ascii_lower(a.value(buf)) } else { "" }
+    if state == "frozen" || state == "frozensplit" {
+        if token.attr(buf, "ySplit") is .Some(ya) {
+            freeze_rows = parse_u64_safe(ya.value(buf), 0u64).to_u32()
+        }
+        if token.attr(buf, "xSplit") is .Some(xa) {
+            freeze_cols = parse_u64_safe(xa.value(buf), 0u64).to_u32()
+        }
+    }
+}
+
+priv fn parse_row_outline_tag(token: xml.Token, buf: [u8], cur_row: u32, mut outline_rows: Vec<(u32, bool)>) {
+    if token.attr(buf, "outlineLevel") is .Some(ola) {
+        if parse_u64_safe(ola.value(buf), 0u64) > 0u64 {
+            let is_hid = if token.attr(buf, "hidden") is .Some(ha) {
+                let hv = ha.value(buf)
+                hv == "1" || core.ascii_lower(hv) == "true"
+            } else { false }
+            outline_rows.push((cur_row, is_hid))
+        }
+    }
+}
+
+priv fn resolve_dxf_colors(token: xml.Token, buf: [u8], dxfs: [DxfStyle]) -> (u32, u32) {
+    let bg = if token.attr(buf, "bsBgRgb") is .Some(a) { parse_hex_rgb(a.value(buf)) } else { core.COLOR_UNSET }
+    let fg = if token.attr(buf, "bsFgRgb") is .Some(a) { parse_hex_rgb(a.value(buf)) } else { core.COLOR_UNSET }
+    if token.attr(buf, "dxfId") is .Some(a) {
+        let di = parse_u64_safe(a.value(buf), 0u64)
+        if di < dxfs.len() {
+            if !core.has_rgb(bg) { bg = dxfs[di].bg_rgb }
+            if !core.has_rgb(fg) { fg = dxfs[di].fg_rgb }
+        }
+    }
+    (bg, fg)
+}
+
+priv struct DataValidationSpec {
+    sqref: str
+    dv_type: str
+    bskind: str
+    f1: str = ""
+    f2: str = ""
+}
+
+priv fn push_data_validation(
+    spec: DataValidationSpec,
+    mut validations: Vec<core.ValidationRule>,
+    mut dv_rules_dropped: u32,
+) {
+    let rngs = parse_sqref_ranges(spec.sqref)
+    let applied = false
+    if rngs.len() > 0u64 {
+        if spec.bskind == "nonEmpty" {
+            for rng in rngs {
+                validations.push(core.ValidationRule { range: rng, kind: .NonEmpty })
+            }
+            applied = true
+        } else if spec.dv_type == "list" && !spec.f1.is_empty() {
+            if spec.f1.starts_with("\"") && spec.f1.ends_with("\"") && spec.f1.len() >= 2u64 {
+                let inner = spec.f1[1u64..spec.f1.len() - 1u64].clone()
+                let parts = inner.split(",")
+                for rng in rngs {
+                    let litems: Vec<str> = []
+                    for p in parts {
+                        let pt = p.trim()
+                        if !pt.is_empty() { litems.push(pt) }
+                    }
+                    if litems.len() > 0u64 {
+                        validations.push(core.ValidationRule { range: rng, kind: .List { items: move litems } })
+                        applied = true
+                    }
+                }
+            } else {
+                let ref_clean = if spec.f1.starts_with("=") { spec.f1[1u64..spec.f1.len()].trim() } else { spec.f1.clone() }
+                if !ref_clean.is_empty() {
+                    for rng in rngs {
+                        validations.push(core.ValidationRule { range: rng, kind: .ListRef { ref_str: ref_clean.clone() } })
+                    }
+                    applied = true
+                }
+            }
+        } else if spec.dv_type == "decimal" || spec.dv_type == "whole" {
+            if core.parse_f64_strict(spec.f1) is .Some(mn) {
+                let mx = core.parse_f64_strict(spec.f2) ?? mn
+                for rng in rngs {
+                    validations.push(core.ValidationRule { range: rng, kind: .NumberRange { min: mn, max: mx } })
+                }
+                applied = true
+            }
+        } else if spec.dv_type == "custom" {
+            for rng in rngs {
+                validations.push(core.ValidationRule { range: rng, kind: .NonEmpty })
+            }
+            applied = true
+        }
+    }
+    if !applied && !spec.dv_type.is_empty() && spec.dv_type != "none" {
+        dv_rules_dropped += 1u32
+    }
+}
+
+priv fn push_cf_rule(
+    ranges: [core.CellRange],
+    cf_type: str,
+    cf_op: str,
+    cf_text: str,
+    bar_rgb: u32,
+    bg_rgb: u32,
+    fg_rgb: u32,
+    f1: str,
+    f2: str,
+    mut cond_rules: Vec<core.CondFormatRule>,
+    mut cf_rules_dropped: u32,
+) {
+    if ranges.len() == 0u64 {
+        return
+    }
+    if cf_type == "dataBar" {
+        for rng in ranges {
+            cond_rules.push(core.CondFormatRule { range: rng, op: .DataBar, bar_rgb })
+        }
+    } else if cf_type == "colorScale" {
+        for rng in ranges {
+            cond_rules.push(core.CondFormatRule { range: rng, op: .ColorScale })
+        }
+    } else if cf_type == "containsText" && !cf_text.is_empty() {
+        for rng in ranges {
+            cond_rules.push(core.CondFormatRule { range: rng, op: .Contains, text_query: cf_text.clone(), bg_rgb, fg_rgb })
+        }
+    } else if cf_type == "cellIs" {
+        let t1 = core.parse_f64_strict(f1) ?? 0.0
+        let t2 = core.parse_f64_strict(f2) ?? 0.0
+        let op: core.CondOp = if cf_op == "greaterThan" { .Gt }
+            else if cf_op == "lessThan" { .Lt }
+            else if cf_op == "greaterThanOrEqual" { .Ge }
+            else if cf_op == "lessThanOrEqual" { .Le }
+            else if cf_op == "between" { .Between }
+            else { .Eq }
+        for rng in ranges {
+            cond_rules.push(core.CondFormatRule { range: rng, op, threshold1: t1, threshold2: t2, bg_rgb, fg_rgb })
+        }
+    } else if !cf_type.is_empty() {
+        cf_rules_dropped += 1u32
+    }
+}
+
+priv fn push_formula_item(
+    mut acc: SheetCellAcc,
+    coord: core.CellCoord,
+    in_bounds: bool,
+    f_clean: str,
+    cell_type: str,
+    v_str: str,
+) {
+    let (has_ext, has_st) = classify_bracket_refs(f_clean)
+    if has_ext { acc.external_ref_formulas += 1u32 }
+    if has_st { acc.structured_ref_formulas += 1u32 }
+    if in_bounds {
+        acc.items.push((coord, "=${f_clean}"))
+        if !v_str.is_empty() {
+            acc.cached_formula_vals.push(CachedFormulaVal {
+                coord,
+                cell_type: cell_type.clone(),
+                cached_v: v_str.clone(),
+            })
+        }
+        if coord.row + 1u32 > acc.max_row_seen {
+            acc.max_row_seen = coord.row + 1u32
+        }
+    } else {
+        acc.cells_truncated += 1u32
+    }
+}
+
+priv fn push_value_item(mut acc: SheetCellAcc, coord: core.CellCoord, in_bounds: bool, move raw: str) {
+    if raw.is_empty() {
+        return
+    }
+    if in_bounds {
+        acc.items.push((coord, move raw))
+        if coord.row + 1u32 > acc.max_row_seen {
+            acc.max_row_seen = coord.row + 1u32
+        }
+    } else {
+        acc.cells_truncated += 1u32
+    }
+}
+
+priv fn finalize_worksheet_cell(
+    mut acc: SheetCellAcc,
+    coord: core.CellCoord,
+    style_idx: Option<u64>,
+    cm: u64,
+    cell_type: str,
+    has_f_tag: bool,
+    f_type: str,
+    f_si: Option<u64>,
+    f_ref: Option<core.CellRange>,
+    f_raw_str: str,
+    v_str: str,
+    is_str: str,
+    shared: [str],
+    date1904: bool,
+) {
+    let in_bounds = coord.row < MAX_IMPORT_ROWS && coord.col < MAX_IMPORT_COLS
+    if style_idx is .Some(si) && in_bounds {
+        acc.style_refs.push((coord, si))
+    }
+    let cached_raw = resolve_cached_raw_val(cell_type, v_str, is_str, shared, date1904)
+
+    if !has_f_tag {
+        push_value_item(mut acc, coord, in_bounds, move cached_raw)
+        return
+    }
+
+    acc.formulas_total += 1u32
+    let f_raw = f_raw_str.trim()
+    let f_body = if f_raw.starts_with("=") { f_raw[1u64..f_raw.len()].clone() } else { f_raw.clone() }
+    let f_clean = if !f_body.is_empty() { core.from_ooxml_formula(f_body) } else { "" }
+
+    if f_type == "datatable" {
+        acc.data_tables_frozen += 1u32
+        push_value_item(mut acc, coord, in_bounds, move cached_raw)
+    } else if f_type == "shared" {
+        if !f_clean.is_empty() {
+            if f_si is .Some(si_id) {
+                acc.shared_masters.push(SharedMaster {
+                    si: si_id,
+                    coord,
+                    ref_range: f_ref,
+                    formula: f_clean.clone(),
+                })
+            }
+            push_formula_item(mut acc, coord, in_bounds, f_clean, cell_type, v_str)
+        } else if f_si is .Some(si_id) {
+            if in_bounds {
+                acc.shared_children.push(SharedChild {
+                    coord,
+                    si: si_id,
+                    cached_raw: move cached_raw,
+                    cached_type: cell_type.clone(),
+                    cached_v: v_str.clone(),
+                })
+                if coord.row + 1u32 > acc.max_row_seen {
+                    acc.max_row_seen = coord.row + 1u32
+                }
+            } else {
+                acc.cells_truncated += 1u32
+            }
+        } else {
+            acc.shared_orphans += 1u32
+            if !cached_raw.is_empty() && in_bounds {
+                acc.items.push((coord, move cached_raw))
+                if coord.row + 1u32 > acc.max_row_seen {
+                    acc.max_row_seen = coord.row + 1u32
+                }
+            }
+        }
+    } else if f_type == "array" {
+        let is_da = if !f_clean.is_empty() {
+            match try core.parse_formula("=${f_clean}") {
+                .Ok(ast) => core.is_dynamic_array_ast(ast) || cm > 0u64,
+                .Err(_) => cm > 0u64,
+            }
+        } else {
+            false
+        }
+        let is_single_cell = match f_ref {
+            .None => true,
+            .Some(rf) => rf.start == rf.end,
+        }
+        if is_da && !f_clean.is_empty() {
+            acc.dynamic_arrays += 1u32
+            if f_ref is .Some(rf) {
+                acc.spill_skip_ranges.push((coord, rf.normalized()))
+            }
+            push_formula_item(mut acc, coord, in_bounds, f_clean, cell_type, v_str)
+        } else if is_single_cell && !f_clean.is_empty() {
+            push_formula_item(mut acc, coord, in_bounds, f_clean, cell_type, v_str)
+        } else {
+            acc.array_formulas_frozen += 1u32
+            push_value_item(mut acc, coord, in_bounds, move cached_raw)
+        }
+    } else if !f_clean.is_empty() {
+        push_formula_item(mut acc, coord, in_bounds, f_clean, cell_type, v_str)
+    } else {
+        push_value_item(mut acc, coord, in_bounds, move cached_raw)
+    }
+}
+
+priv fn resolve_shared_formulas(mut acc: SheetCellAcc) -> u32 {
+    let shared_expanded: u32 = 0u32
+    for sc_item in acc.shared_children {
+        let matched: Option<SharedMaster> = .None
+        for m in acc.shared_masters {
+            if m.si == sc_item.si {
+                let in_ref = match m.ref_range {
+                    .None => true,
+                    .Some(rf) => rf.contains(sc_item.coord),
+                }
+                if in_ref {
+                    matched = .Some(SharedMaster {
+                        si: m.si,
+                        coord: m.coord,
+                        ref_range: m.ref_range,
+                        formula: m.formula.clone(),
+                    })
+                    break
+                }
+            }
+        }
+        if matched is .Some(m) {
+            let dr = sc_item.coord.row.to_i32() - m.coord.row.to_i32()
+            let dc = sc_item.coord.col.to_i32() - m.coord.col.to_i32()
+            let expanded = core.shift_formula_relative("=${m.formula}", dr, dc)
+            acc.items.push((sc_item.coord, move expanded))
+            if !sc_item.cached_v.is_empty() {
+                acc.cached_formula_vals.push(CachedFormulaVal {
+                    coord: sc_item.coord,
+                    cell_type: sc_item.cached_type.clone(),
+                    cached_v: sc_item.cached_v.clone(),
+                })
+            }
+            shared_expanded += 1u32
+        } else {
+            acc.shared_orphans += 1u32
+            if !sc_item.cached_raw.is_empty() {
+                acc.items.push((sc_item.coord, sc_item.cached_raw.clone()))
+            }
+        }
+    }
+    shared_expanded
+}
+
+priv fn filter_spill_children(
+    move items: Vec<(core.CellCoord, str)>,
+    spill_skip_ranges: [(core.CellCoord, core.CellRange)],
+) -> (Vec<(core.CellCoord, str)>, u32) {
+    if spill_skip_ranges.len() == 0u64 {
+        return (move items, 0u32)
+    }
+    let skipped: u32 = 0u32
+    let filtered: Vec<(core.CellCoord, str)> = []
+    for pair in move items {
+        let is_spill_child = for sr in spill_skip_ranges {
+            if pair.0 != sr.0 && sr.1.contains(pair.0) && !pair.1.starts_with("=") {
+                break true
+            }
+        } else {
+            false
+        }
+        if is_spill_child {
+            skipped += 1u32
+        } else {
+            filtered.push(move pair)
+        }
+    }
+    (move filtered, skipped)
+}
+
+priv fn build_row_groups(outline_rows: [(u32, bool)]) -> Vec<core.RowGroup> {
+    let row_groups: Vec<core.RowGroup> = []
+    if outline_rows.len() == 0u64 {
+        return row_groups
+    }
+    let g_start = outline_rows[0u64].0
+    let g_end = g_start
+    let g_col = outline_rows[0u64].1
+    let oi: u64 = 1u64
+    while oi < outline_rows.len() {
+        let (rr, hid) = outline_rows[oi]
+        if rr == g_end + 1u32 && hid == g_col {
+            g_end = rr
+        } else {
+            row_groups.push(core.RowGroup { start_row: g_start, end_row: g_end, collapsed: g_col })
+            g_start = rr
+            g_end = rr
+            g_col = hid
+        }
+        oi += 1u64
+    }
+    row_groups.push(core.RowGroup { start_row: g_start, end_row: g_end, collapsed: g_col })
+    row_groups
+}
+
+priv fn parse_worksheet_full(
+    xml_bytes: [u8],
+    shared: [str],
+    date1904: bool,
+    dxfs: [DxfStyle],
+) -> ParsedSheetData {
+    let acc = SheetCellAcc {}
+    let col_widths: Vec<(u32, f32)> = []
+    let row_heights: Vec<(u32, f32)> = []
+    let merges: Vec<core.CellRange> = []
+    let cond_rules: Vec<core.CondFormatRule> = []
+    let validations: Vec<core.ValidationRule> = []
+    let outline_rows: Vec<(u32, bool)> = []
+
+    let hyperlinks_dropped: u32 = 0u32
+    let cf_rules_dropped: u32 = 0u32
+    let dv_rules_dropped: u32 = 0u32
+
+    let tab_rgb: u32 = core.COLOR_UNSET
+    let sheet_protected = false
+    let freeze_rows: u32 = 0u32
+    let freeze_cols: u32 = 0u32
+    let cur_cf_ranges: Vec<core.CellRange> = []
+    let cur_cf_type = ""
+    let cur_cf_op = ""
+    let cur_cf_text = ""
+    let cur_cf_bar_rgb: u32 = core.COLOR_UNSET
+    let cur_cf_bg_rgb: u32 = core.COLOR_UNSET
+    let cur_cf_fg_rgb: u32 = core.COLOR_UNSET
+    let cur_cf_f1 = ""
+    let cur_cf_f2 = ""
+    let in_cf_formula = false
+    let cf_formula_idx: u32 = 0u32
+    let cf_f_buf = std.bytes.Bytes.new()
+
+    let in_dv = false
+    let cur_dv_type = ""
+    let cur_dv_sqref = ""
+    let cur_dv_bskind = ""
+    let cur_dv_f1 = ""
+    let cur_dv_f2 = ""
+    let in_dv_f1 = false
+    let in_dv_f2 = false
+    let dv_buf = std.bytes.Bytes.new()
+
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+
+    let cur_row: u32 = 0u32
+    let next_col: u32 = 0u32
+
+    let in_c = false
+    let cur_coord = core.CellCoord.new(0u32, 0u32)
+    let cur_style_idx: Option<u64> = .None
+    let cur_cm: u64 = 0u64
+    let cell_type = ""
+    let has_f_tag = false
+    let cur_f_type = ""
+    let cur_f_si: Option<u64> = .None
+    let cur_f_ref: Option<core.CellRange> = .None
+    let in_f = false
+    let in_v = false
+    let in_is = false
+    let in_t = false
+    let f_buf = std.bytes.Bytes.new()
+    let v_buf = std.bytes.Bytes.new()
+    let is_buf = std.bytes.Bytes.new()
+
+    while true {
+        let step = match try sc.next() {
+            .Ok(st) => st
+            .Err(_) => break
+        }
+        match step {
+            .Eof | .NeedMore => break,
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag => {
+                        if token.named(buf, "tabColor") {
+                            if token.attr(buf, "rgb") is .Some(a) {
+                                tab_rgb = parse_hex_rgb(a.value(buf))
+                            }
+                        } else if token.named(buf, "hyperlink") {
+                            hyperlinks_dropped += 1u32
+                        } else if token.named(buf, "sheetProtection") {
+                            let sh_flag = if token.attr(buf, "sheet") is .Some(a) { a.value(buf) } else { "1" }
+                            if sh_flag != "0" && core.ascii_lower(sh_flag) != "false" {
+                                sheet_protected = true
+                            }
+                        } else if token.named(buf, "dataValidation") {
+                            in_dv = true
+                            cur_dv_type = if token.attr(buf, "type") is .Some(a) { core.ascii_lower(a.value(buf)) } else { "" }
+                            cur_dv_sqref = if token.attr(buf, "sqref") is .Some(a) { a.value(buf) } else { "" }
+                            cur_dv_bskind = if token.attr(buf, "bsKind") is .Some(a) { a.value(buf) } else { "" }
+                            cur_dv_f1 = ""
+                            cur_dv_f2 = ""
+                        } else if in_dv && token.named(buf, "formula1") {
+                            in_dv_f1 = true
+                            dv_buf.clear()
+                        } else if in_dv && token.named(buf, "formula2") {
+                            in_dv_f2 = true
+                            dv_buf.clear()
+                        } else if token.named(buf, "pane") {
+                            parse_pane_freeze_tag(token, buf, mut freeze_rows, mut freeze_cols)
+                        } else if token.named(buf, "col") {
+                            parse_col_widths_tag(token, buf, mut col_widths)
+                        } else if token.named(buf, "mergeCell") {
+                            if token.attr(buf, "ref") is .Some(ra) {
+                                if parse_a1_range_ref(ra.value(buf)) is .Some(mr) {
+                                    merges.push(mr)
+                                }
+                            }
+                        } else if token.named(buf, "conditionalFormatting") {
+                            cur_cf_ranges = if token.attr(buf, "sqref") is .Some(sq) {
+                                parse_sqref_ranges(sq.value(buf))
+                            } else { [] }
+                        } else if token.named(buf, "cfRule") {
+                            cur_cf_type = if token.attr(buf, "type") is .Some(a) { a.value(buf) } else { "" }
+                            cur_cf_op = if token.attr(buf, "operator") is .Some(a) { a.value(buf) } else { "" }
+                            cur_cf_text = if token.attr(buf, "text") is .Some(a) { a.value(buf) } else { "" }
+                            cur_cf_bar_rgb = if token.attr(buf, "bsBarRgb") is .Some(a) { parse_hex_rgb(a.value(buf)) } else { core.COLOR_UNSET }
+                            let (bg, fg) = resolve_dxf_colors(token, buf, dxfs)
+                            cur_cf_bg_rgb = bg
+                            cur_cf_fg_rgb = fg
+                            cur_cf_f1 = ""
+                            cur_cf_f2 = ""
+                            cf_formula_idx = 0u32
+                        } else if token.named(buf, "color") && cur_cf_type == "dataBar" {
+                            if token.attr(buf, "rgb") is .Some(a) {
+                                cur_cf_bar_rgb = parse_hex_rgb(a.value(buf))
+                            }
+                        } else if token.named(buf, "formula") && cur_cf_ranges.len() > 0u64 {
+                            in_cf_formula = true
+                            cf_f_buf.clear()
+                        } else if token.named(buf, "row") {
+                            if token.attr(buf, "r") is .Some(ra) {
+                                let parsed_r = parse_u64_safe(ra.value(buf), cur_row.to_u64() + 1u64)
+                                if parsed_r > 0u64 && parsed_r <= core.MAX_ROWS.to_u64() {
+                                    cur_row = (parsed_r - 1u64).to_u32()
+                                }
+                            }
+                            if token.attr(buf, "ht") is .Some(hta) {
+                                if core.parse_f64_strict(hta.value(buf)) is .Some(ht_pt) {
+                                    row_heights.push((cur_row, (ht_pt * 1.333).to_f32()))
+                                }
+                            }
+                            parse_row_outline_tag(token, buf, cur_row, mut outline_rows)
+                            next_col = 0u32
+                        } else if token.named(buf, "c") {
+                            in_c = true
+                            f_buf.clear()
+                            v_buf.clear()
+                            is_buf.clear()
+                            has_f_tag = false
+                            cur_f_type = ""
+                            cur_f_si = .None
+                            cur_f_ref = .None
+                            cur_cm = if token.attr(buf, "cm") is .Some(cma) { parse_u64_safe(cma.value(buf), 0u64) } else { 0u64 }
+                            in_f = false
+                            in_v = false
+                            in_is = false
+                            in_t = false
+                            cell_type = if token.attr(buf, "t") is .Some(ta) { ta.value(buf) } else { "" }
+                            cur_style_idx = if token.attr(buf, "s") is .Some(sa) {
+                                let si = parse_u64_safe(sa.value(buf), 0u64)
+                                if si > 0u64 { .Some(si) } else { .None }
+                            } else {
+                                .None
+                            }
+                            if token.attr(buf, "r") is .Some(ra) {
+                                if core.parse_a1(ra.value(buf)) is .Some(cc) {
+                                    cur_coord = cc
+                                    next_col = cc.col + 1u32
+                                } else {
+                                    cur_coord = core.CellCoord.new(cur_row, next_col)
+                                    next_col += 1u32
+                                }
+                            } else {
+                                cur_coord = core.CellCoord.new(cur_row, next_col)
+                                next_col += 1u32
+                            }
+                        } else if in_c && token.named(buf, "f") {
+                            has_f_tag = true
+                            in_f = true
+                            cur_f_type = if token.attr(buf, "t") is .Some(fta) { core.ascii_lower(fta.value(buf)) } else { "" }
+                            cur_f_si = if token.attr(buf, "si") is .Some(sia) { .Some(parse_u64_safe(sia.value(buf), 0u64)) } else { .None }
+                            cur_f_ref = if token.attr(buf, "ref") is .Some(rfa) { parse_a1_range_ref(rfa.value(buf)) } else { .None }
+                        } else if in_c && token.named(buf, "v") {
+                            in_v = true
+                        } else if in_c && token.named(buf, "is") {
+                            in_is = true
+                        } else if in_c && in_is && token.named(buf, "t") {
+                            in_t = true
+                        }
+                    }
+                    .EmptyTag => {
+                        if token.named(buf, "tabColor") {
+                            if token.attr(buf, "rgb") is .Some(a) {
+                                tab_rgb = parse_hex_rgb(a.value(buf))
+                            }
+                        } else if token.named(buf, "hyperlink") {
+                            hyperlinks_dropped += 1u32
+                        } else if in_c && token.named(buf, "f") {
+                            has_f_tag = true
+                            cur_f_type = if token.attr(buf, "t") is .Some(fta) { core.ascii_lower(fta.value(buf)) } else { "" }
+                            cur_f_si = if token.attr(buf, "si") is .Some(sia) { .Some(parse_u64_safe(sia.value(buf), 0u64)) } else { .None }
+                            cur_f_ref = if token.attr(buf, "ref") is .Some(rfa) { parse_a1_range_ref(rfa.value(buf)) } else { .None }
+                        } else if token.named(buf, "sheetProtection") {
+                            let sh_flag = if token.attr(buf, "sheet") is .Some(a) { a.value(buf) } else { "1" }
+                            if sh_flag != "0" && core.ascii_lower(sh_flag) != "false" {
+                                sheet_protected = true
+                            }
+                        } else if token.named(buf, "dataValidation") {
+                            let dvt = if token.attr(buf, "type") is .Some(a) { core.ascii_lower(a.value(buf)) } else { "" }
+                            let sq = if token.attr(buf, "sqref") is .Some(a) { a.value(buf) } else { "" }
+                            let bsk = if token.attr(buf, "bsKind") is .Some(a) { a.value(buf) } else { "" }
+                            push_data_validation(
+                                DataValidationSpec { sqref: sq, dv_type: dvt, bskind: bsk },
+                                mut validations,
+                                mut dv_rules_dropped,
+                            )
+                        } else if token.named(buf, "pane") {
+                            parse_pane_freeze_tag(token, buf, mut freeze_rows, mut freeze_cols)
+                        } else if token.named(buf, "col") {
+                            parse_col_widths_tag(token, buf, mut col_widths)
+                        } else if token.named(buf, "mergeCell") {
+                            if token.attr(buf, "ref") is .Some(ra) {
+                                if parse_a1_range_ref(ra.value(buf)) is .Some(mr) {
+                                    merges.push(mr)
+                                }
+                            }
+                        } else if token.named(buf, "color") && cur_cf_type == "dataBar" {
+                            if token.attr(buf, "rgb") is .Some(a) {
+                                cur_cf_bar_rgb = parse_hex_rgb(a.value(buf))
+                            }
+                        } else if token.named(buf, "cfRule") {
+                            if cur_cf_ranges.len() > 0u64 {
+                                let t = if token.attr(buf, "type") is .Some(a) { a.value(buf) } else { "" }
+                                let txt = if token.attr(buf, "text") is .Some(a) { a.value(buf) } else { "" }
+                                let (out_bg, out_fg) = resolve_dxf_colors(token, buf, dxfs)
+                                if t == "containsText" && !txt.is_empty() {
+                                    for rng in cur_cf_ranges {
+                                        cond_rules.push(core.CondFormatRule { range: rng, op: .Contains, text_query: txt.clone(), bg_rgb: out_bg, fg_rgb: out_fg })
+                                    }
+                                } else if t == "colorScale" {
+                                    for rng in cur_cf_ranges {
+                                        cond_rules.push(core.CondFormatRule { range: rng, op: .ColorScale })
+                                    }
+                                } else if !t.is_empty() {
+                                    cf_rules_dropped += 1u32
+                                }
+                            }
+                        } else if token.named(buf, "row") {
+                            if token.attr(buf, "r") is .Some(ra) {
+                                let parsed_r = parse_u64_safe(ra.value(buf), cur_row.to_u64() + 1u64)
+                                if parsed_r > 0u64 && parsed_r <= core.MAX_ROWS.to_u64() {
+                                    cur_row = (parsed_r - 1u64).to_u32()
+                                }
+                            }
+                            parse_row_outline_tag(token, buf, cur_row, mut outline_rows)
+                            cur_row += 1u32
+                            next_col = 0u32
+                        } else if token.named(buf, "c") {
+                            let cc = if token.attr(buf, "r") is .Some(ra) {
+                                core.parse_a1(ra.value(buf)) ?? core.CellCoord.new(cur_row, next_col)
+                            } else {
+                                core.CellCoord.new(cur_row, next_col)
+                            }
+                            if token.attr(buf, "s") is .Some(sa) {
+                                let si = parse_u64_safe(sa.value(buf), 0u64)
+                                if si > 0u64 {
+                                    acc.style_refs.push((cc, si))
+                                }
+                            }
+                            next_col = cc.col + 1u32
+                        }
+                    }
+                    .EndTag => {
+                        if in_dv && token.named(buf, "formula1") {
+                            cur_dv_f1 = (dv_buf.to_str() ?? "").trim()
+                            in_dv_f1 = false
+                        } else if in_dv && token.named(buf, "formula2") {
+                            cur_dv_f2 = (dv_buf.to_str() ?? "").trim()
+                            in_dv_f2 = false
+                        } else if in_dv && token.named(buf, "dataValidation") {
+                            push_data_validation(
+                                DataValidationSpec {
+                                    sqref: cur_dv_sqref.clone(),
+                                    dv_type: cur_dv_type.clone(),
+                                    bskind: cur_dv_bskind.clone(),
+                                    f1: cur_dv_f1.clone(),
+                                    f2: cur_dv_f2.clone(),
+                                },
+                                mut validations,
+                                mut dv_rules_dropped,
+                            )
+                            in_dv = false
+                            in_dv_f1 = false
+                            in_dv_f2 = false
+                        } else if token.named(buf, "formula") && in_cf_formula {
+                            let fs = (cf_f_buf.to_str() ?? "").trim()
+                            if cf_formula_idx == 0u32 { cur_cf_f1 = fs } else { cur_cf_f2 = fs }
+                            cf_formula_idx += 1u32
+                            in_cf_formula = false
+                        } else if token.named(buf, "cfRule") {
+                            push_cf_rule(
+                                cur_cf_ranges.view_of(),
+                                cur_cf_type,
+                                cur_cf_op,
+                                cur_cf_text,
+                                cur_cf_bar_rgb,
+                                cur_cf_bg_rgb,
+                                cur_cf_fg_rgb,
+                                cur_cf_f1,
+                                cur_cf_f2,
+                                mut cond_rules,
+                                mut cf_rules_dropped,
+                            )
+                            cur_cf_type = ""
+                        } else if token.named(buf, "conditionalFormatting") {
+                            cur_cf_ranges.clear()
+                        } else if token.named(buf, "row") {
+                            cur_row += 1u32
+                        } else if token.named(buf, "f") {
+                            in_f = false
+                        } else if token.named(buf, "v") {
+                            in_v = false
+                        } else if token.named(buf, "t") {
+                            in_t = false
+                        } else if token.named(buf, "is") {
+                            in_is = false
+                        } else if token.named(buf, "c") {
+                            if in_c {
+                                finalize_worksheet_cell(
+                                    mut acc,
+                                    cur_coord,
+                                    cur_style_idx,
+                                    cur_cm,
+                                    cell_type,
+                                    has_f_tag,
+                                    cur_f_type,
+                                    cur_f_si,
+                                    cur_f_ref,
+                                    f_buf.to_str() ?? "",
+                                    v_buf.to_str() ?? "",
+                                    is_buf.to_str() ?? "",
+                                    shared,
+                                    date1904,
+                                )
+                            }
+                            in_c = false
+                            has_f_tag = false
+                            in_f = false
+                            in_v = false
+                            in_is = false
+                            in_t = false
+                            cur_style_idx = .None
+                            cur_cm = 0u64
+                        }
+                    }
+                    .Text => {
+                        if in_dv_f1 || in_dv_f2 {
+                            dv_buf.push_str(xml.decode(token.content(buf)))
+                        } else if in_cf_formula {
+                            cf_f_buf.push_str(xml.decode(token.content(buf)))
+                        } else if in_c {
+                            if in_f {
+                                f_buf.push_str(xml.decode(token.content(buf)))
+                            } else if in_v {
+                                v_buf.push_str(xml.decode(token.content(buf)))
+                            } else if in_is && in_t {
+                                is_buf.push_str(xml.decode(token.content(buf)))
+                            }
+                        }
+                    }
+                    .Cdata => {
+                        if in_c {
+                            if in_f {
+                                f_buf.push_bytes(token.content(buf))
+                            } else if in_v {
+                                v_buf.push_bytes(token.content(buf))
+                            } else if in_is && in_t {
+                                is_buf.push_bytes(token.content(buf))
+                            }
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+
+    let shared_expanded = resolve_shared_formulas(mut acc)
+    let (final_items, spill_children_skipped) = filter_spill_children(move acc.items, acc.spill_skip_ranges.view_of())
+    let row_groups = build_row_groups(outline_rows.view_of())
+
+    ParsedSheetData {
+        cells: move final_items,
+        styles: move acc.style_refs,
+        col_widths: move col_widths,
+        row_heights: move row_heights,
+        merges: move merges,
+        cond_rules: move cond_rules,
+        validations: move validations,
+        row_groups: move row_groups,
+        cached_formula_vals: move acc.cached_formula_vals,
+        tab_rgb,
+        protected: sheet_protected,
+        freeze_rows,
+        freeze_cols,
+        max_row: acc.max_row_seen,
+        formulas_total: acc.formulas_total,
+        shared_expanded,
+        shared_orphans: acc.shared_orphans,
+        dynamic_arrays: acc.dynamic_arrays,
+        spill_children_skipped,
+        array_formulas_frozen: acc.array_formulas_frozen,
+        data_tables_frozen: acc.data_tables_frozen,
+        external_ref_formulas: acc.external_ref_formulas,
+        structured_ref_formulas: acc.structured_ref_formulas,
+        hyperlinks_dropped,
+        cf_rules_dropped,
+        dv_rules_dropped,
+        cells_truncated: acc.cells_truncated,
+    }
+}
+
+priv fn is_volatile_ast(ast: core.FormulaAst) -> bool {
+    for nd in ast.nodes {
+        if nd is .Call { name, .. } {
+            let fn_name = core.normalize_fn_name(name)
+            if fn_name == "TODAY" || fn_name == "NOW" || fn_name == "RAND"
+                || fn_name == "RANDBETWEEN" || fn_name == "OFFSET" || fn_name == "INDIRECT" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn cached_matches_val(cell_type: str, cached_v: str, actual: core.CellValue) -> bool {
+    let ct = cell_type.trim()
+    let cv = cached_v.trim()
+    if ct == "b" {
+        let want = cv == "1" || core.ascii_upper(cv) == "TRUE"
+        return match actual {
+            .Bool { b } => b == want,
+            _ => false,
+        }
+    }
+    if ct == "str" || ct == "inlineStr" {
+        return match actual {
+            .Text { s } => s == cached_v,
+            _ => false,
+        }
+    }
+    if ct == "e" {
+        return match actual {
+            .Error { e } => core.ascii_upper(e.code()) == core.ascii_upper(cv),
+            _ => false,
+        }
+    }
+    if core.parse_f64_strict(cv) is .Some(want_f) {
+        return match actual {
+            .Number { v } => {
+                let diff = std.f64.abs(v - want_f)
+                let scale = std.f64.abs(want_f)
+                let tol = if scale > 1.0 { scale * 1e-9 } else { 1e-9 }
+                diff <= tol
+            }
+            _ => false,
+        }
+    }
+    true
+}
+
+priv fn apply_parsed_sheet(
+    mut next_wb: core.Workbook,
+    idx: u64,
+    move parsed: ParsedSheetData,
+    style_xfs: [core.CellStyle],
+    mut rep: XlsxImportReport,
+    mut all_cached: Vec<(u64, Vec<CachedFormulaVal>)>,
+    mut total_rows: u32,
+    mut total_cells: u32,
+) {
+    total_cells += parsed.cells.len().to_u32()
+    if parsed.max_row > total_rows {
+        total_rows = parsed.max_row
+    }
+    rep.formulas_total += parsed.formulas_total
+    rep.shared_expanded += parsed.shared_expanded
+    rep.shared_orphans += parsed.shared_orphans
+    rep.dynamic_arrays += parsed.dynamic_arrays
+    rep.spill_children_skipped += parsed.spill_children_skipped
+    rep.array_formulas_frozen += parsed.array_formulas_frozen
+    rep.data_tables_frozen += parsed.data_tables_frozen
+    rep.external_ref_formulas += parsed.external_ref_formulas
+    rep.structured_ref_formulas += parsed.structured_ref_formulas
+    rep.hyperlinks_dropped += parsed.hyperlinks_dropped
+    rep.cf_rules_dropped += parsed.cf_rules_dropped
+    rep.dv_rules_dropped += parsed.dv_rules_dropped
+    rep.cells_truncated += parsed.cells_truncated
+    if parsed.cached_formula_vals.len() > 0u64 {
+        all_cached.push((idx, move parsed.cached_formula_vals))
+    }
+
+    if parsed.cells.len() > 0u64 {
+        next_wb.set_cells_batch(idx, parsed.cells.view_of())
+    }
+    for sp in parsed.styles {
+        if sp.1 < style_xfs.len() {
+            let st = style_xfs[sp.1]
+            if st != (core.CellStyle {}) {
+                next_wb.set_cell_style(idx, sp.0, st)
+            }
+        }
+    }
+    for wp in parsed.col_widths {
+        next_wb.set_col_width(idx, wp.0, wp.1)
+    }
+    for hp in parsed.row_heights {
+        next_wb.set_row_height(idx, hp.0, hp.1)
+    }
+    for mr in parsed.merges {
+        let _ = next_wb.toggle_merge_range(idx, mr)
+    }
+    for cr in move parsed.cond_rules {
+        next_wb.add_cond_rule(idx, move cr)
+    }
+    for vr in move parsed.validations {
+        next_wb.add_validation(idx, move vr)
+    }
+    if parsed.row_groups.len() > 0u64 {
+        next_wb.sheets[idx].row_groups = move parsed.row_groups
+    }
+    if core.has_rgb(parsed.tab_rgb) {
+        next_wb.set_sheet_tab_color(idx, parsed.tab_rgb)
+    }
+    if parsed.protected {
+        next_wb.sheets[idx].protected = true
+    }
+    if parsed.freeze_rows > 0u32 || parsed.freeze_cols > 0u32 {
+        next_wb.set_freeze(idx, parsed.freeze_rows, parsed.freeze_cols)
+    }
+}
+
+priv fn restore_defined_names(
+    mut next_wb: core.Workbook,
+    defined_names: [ParsedDefinedName],
+    mut rep: XlsxImportReport,
+) {
+    for dn in defined_names {
+        let lower_dn = core.ascii_lower(dn.name)
+        if lower_dn == "_xlnm._filterdatabase" {
+            continue
+        }
+        if dn.is_local || lower_dn.starts_with("_xlnm.") {
+            rep.defined_names_dropped += 1u32
+            continue
+        }
+        let f = dn.formula.trim()
+        let bang = try { f.find("!")? } catch { std.NotFound { .. } => f.len() }
+        let ok_dn = false
+        if bang < f.len() {
+            let sh_part = f[0u64..bang].trim()
+            let clean_sh = if sh_part.starts_with("'") && sh_part.ends_with("'") && sh_part.len() >= 2u64 {
+                sh_part[1u64..(sh_part.len() - 1u64)].clone()
+            } else { sh_part }
+            let ref_part = f[(bang + 1u64)..f.len()].trim()
+            if next_wb.find_sheet(clean_sh) is .Some(sh_i) {
+                if parse_a1_range_ref(ref_part) is .Some(rng) {
+                    ok_dn = next_wb.define_name(dn.name, sh_i, rng)
+                }
+            }
+        }
+        if !ok_dn {
+            rep.defined_names_dropped += 1u32
+        }
+    }
+}
+
+priv fn audit_formula_fidelity(
+    next_wb: core.Workbook,
+    all_cached: [(u64, Vec<CachedFormulaVal>)],
+    mut rep: XlsxImportReport,
+) {
+    let sh_k: u64 = 0u64
+    while sh_k < next_wb.sheets.len() {
+        let ckeys = next_wb.sheets[sh_k].cells.keys_view()
+        for pk in ckeys {
+            if next_wb.sheets[sh_k].cells.get_view(pk) is .Some(cell) {
+                if cell.raw.trim().starts_with("=") && cell.ast is .None {
+                    rep.formulas_unparsed += 1u32
+                }
+            }
+        }
+        sh_k += 1u64
+    }
+    for sh_entry in all_cached {
+        let sh_i = sh_entry.0
+        let sh_name = next_wb.sheets[sh_i].name.clone()
+        for cf in sh_entry.1 {
+            let pk = cf.coord.pack()
+            let skip_volatile = false
+            if next_wb.sheets[sh_i].cells.get_view(pk) is .Some(cell) {
+                if cell.ast is .Some(ast) {
+                    if is_volatile_ast(ast) {
+                        skip_volatile = true
+                    }
+                }
+            }
+            if skip_volatile {
+                continue
+            }
+            let actual = next_wb.get_value(sh_i, cf.coord)
+            if !cached_matches_val(cf.cell_type, cf.cached_v, actual) {
+                rep.formula_value_mismatches += 1u32
+                if rep.mismatch_samples.len() < 5u64 {
+                    rep.mismatch_samples.push("${sh_name}!${core.format_a1(cf.coord)}")
+                }
+            }
+        }
+    }
+}
+
+/// Imports an OOXML `.xlsx` archive into `wb` and populates `rep` with a full fidelity/loss report.
+/// Pure Blood (`caps: []`), bounded against zip bombs, and XXE-free (`pkg/xml` never loads external entities).
+pub fn import_xlsx_bytes_ex(mut wb: core.Workbook, data: [u8], mut rep: XlsxImportReport) -> XlsxImportStats fails { IoCodecError } {
+    rep = XlsxImportReport.new()
+    if is_ole_cfb_magic(data) {
+        rep.is_encrypted_or_xls = true
+        fail IoCodecError.WrongPassword
+    }
+    if !is_xlsx_magic(data) {
+        fail IoCodecError.InvalidCsv
+    }
+    let opts = xlsx_zip_options()
+    let archive = try { zip.Archive.from_bytes_with(data, opts)? } catch { _ => fail IoCodecError.InvalidCsv }
+    scan_archive_parts(archive, mut rep)
+
+    let (shared, rich_count) = if read_zip_entry_opt(archive, "xl/sharedStrings.xml", opts) is .Some(ss_bytes) {
+        parse_shared_strings(ss_bytes.view_of())
+    } else {
+        let empty_s: Vec<str> = []
+        (move empty_s, 0u32)
+    }
+    rep.rich_text_flattened = rich_count
+
+    let style_xfs: Vec<core.CellStyle> = []
+    let dxfs: Vec<DxfStyle> = []
+    if read_zip_entry_opt(archive, "xl/styles.xml", opts) is .Some(st_bytes) {
+        style_xfs = parse_styles_xml(st_bytes.view_of())
+        dxfs = parse_dxfs_xml(st_bytes.view_of())
+    }
+
+    let rels: std.SecureMap<str, str> = if read_zip_entry_opt(archive, "xl/_rels/workbook.xml.rels", opts) is .Some(rel_bytes) {
+        parse_workbook_rels(rel_bytes.view_of())
+    } else {
+        std.SecureMap.with_key<str, str>(core.make_sip_key(0x3232u64))
+    }
+
+    let meta = if read_zip_entry_opt(archive, "xl/workbook.xml", opts) is .Some(wb_bytes) {
+        parse_workbook_meta(wb_bytes.view_of(), rels)
+    } else {
+        let def_specs: Vec<SheetSpec> = [SheetSpec { name: "Sayfa1", path: "xl/worksheets/sheet1.xml" }]
+        let empty_names: Vec<ParsedDefinedName> = []
+        WorkbookMeta { sheets: move def_specs, defined_names: move empty_names }
+    }
+
+    if meta.sheets.len() == 0u64 {
+        fail IoCodecError.InvalidCsv
+    }
+
+    rep.date1904 = meta.date1904
+    rep.iterative_calc = meta.iterative_calc
+    rep.hidden_sheets_shown = meta.hidden_sheets_shown
+    rep.sheets_truncated = meta.sheets_truncated
+
+    let next_wb = core.Workbook.new()
+    next_wb.date1904 = meta.date1904
+    next_wb.rename_sheet(0u64, meta.sheets[0u64].name)
+    let si: u64 = 1u64
+    while si < meta.sheets.len() {
+        let _ = next_wb.add_sheet(meta.sheets[si].name)
+        si += 1u64
+    }
+
+    // Pre-resolve explicit worksheet comments relationships so a commented sheet's
+    // xl/comments1.xml is never stolen by an earlier uncommented sheet's fallback lookup.
+    let rel_comment_paths: Vec<str> = []
+    let claimed_comments: std.SecureMap<str, bool> = std.SecureMap.with_key<str, bool>(core.make_sip_key(0x6363u64))
+    let ri: u64 = 0u64
+    while ri < meta.sheets.len() {
+        let rp = worksheet_rels_path(meta.sheets[ri].path)
+        let resolved = if read_zip_entry_opt(archive, rp, opts) is .Some(srels_bytes) {
+            if find_comments_rel_target(srels_bytes.view_of()) is .Some(target) {
+                resolve_sheet_target(meta.sheets[ri].path, target)
+            } else {
+                ""
+            }
+        } else {
+            ""
+        }
+        if !resolved.is_empty() {
+            claimed_comments.insert(core.ascii_lower(normalize_zip_path(resolved)), true)
+        }
+        rel_comment_paths.push(resolved)
+        ri += 1u64
+    }
+
+    let all_cached: Vec<(u64, Vec<CachedFormulaVal>)> = []
+    let total_rows: u32 = 0u32
+    let total_cells: u32 = 0u32
+    let idx: u64 = 0u64
+    while idx < meta.sheets.len() {
+        if read_zip_entry_opt(archive, meta.sheets[idx].path, opts) is .Some(sh_bytes) {
+            let parsed = parse_worksheet_full(sh_bytes.view_of(), shared.view_of(), meta.date1904, dxfs.view_of())
+            apply_parsed_sheet(
+                mut next_wb,
+                idx,
+                move parsed,
+                style_xfs.view_of(),
+                mut rep,
+                mut all_cached,
+                mut total_rows,
+                mut total_cells,
+            )
+        }
+        // Restore cell notes/comments via explicit worksheet rels, or unclaimed conventional fallback
+        let comments_path = if !rel_comment_paths[idx].is_empty() {
+            rel_comment_paths[idx].clone()
+        } else {
+            let fallback = "xl/comments${idx + 1u64}.xml"
+            if claimed_comments.get_cloned_str(core.ascii_lower(fallback)) is .Some(_) {
+                ""
+            } else {
+                fallback
+            }
+        }
+        if !comments_path.is_empty() {
+            if read_zip_entry_opt(archive, comments_path, opts) is .Some(c_bytes) {
+                let parsed_notes = parse_comments_xml(c_bytes.view_of())
+                for note in parsed_notes {
+                    next_wb.set_note(idx, note.0, note.1)
+                }
+            }
+        }
+        idx += 1u64
+    }
+
+    restore_defined_names(mut next_wb, meta.defined_names.view_of(), mut rep)
+
+    next_wb.undo_stack.clear()
+    next_wb.redo_stack.clear()
+    next_wb.rebuild_graph_and_recalc()
+
+    audit_formula_fidelity(next_wb, all_cached.view_of(), mut rep)
+
+    let sheet_cnt = meta.sheets.len().to_u32()
+    wb = move next_wb
+
+    XlsxImportStats {
+        sheets: sheet_cnt,
+        rows: total_rows,
+        cells: total_cells,
+    }
+}
+
+/// Imports an OOXML `.xlsx` archive into `wb` (backwards-compatible wrapper over `import_xlsx_bytes_ex`).
+pub fn import_xlsx_bytes(mut wb: core.Workbook, data: [u8]) -> XlsxImportStats fails { IoCodecError } {
+    let rep = XlsxImportReport.new()
+    import_xlsx_bytes_ex(mut wb, data, mut rep)?
+}

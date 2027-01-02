@@ -222,7 +222,7 @@ pub fn draw_ie_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
     v.col("ie-layer", ui.Box { w: .Fill, h: .Fill, pad: pos_pad }) { mut v =>
         v.col("ie-card", ui.Box { w: .Fixed(IE_CARD_W), h: .Hug, gap: 8.0, style: card_st }) { mut v =>
             v.row("ie-hdr", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                v.row("ie-drag", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                v.row("ie-drag", ui.Box { w: .Fill, h: .Fixed(24.0), gap: 5.0, align: .Center }) { mut v =>
                     v.on_drag(|ev| match ev.kind {
                         .Start => .Some(.DragFloatingPanel { is_chart: false, card_w: IE_CARD_W, dx: 0.0, dy: 0.0, phase: 0u8 }),
                         .Move => .Some(.DragFloatingPanel { is_chart: false, card_w: IE_CARD_W, dx: ev.dx, dy: ev.dy, phase: 1u8 }),

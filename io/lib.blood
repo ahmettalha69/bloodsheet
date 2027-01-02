@@ -1,5 +1,14 @@
 namespace io
 
-pub fn codec_ready() -> bool {
-    core.version().len() > 0u64
+pub const MAX_IMPORT_ROWS: u32 = 200_000u32
+pub const MAX_IMPORT_COLS: u32 = 1_024u32
+
+@derive(Copy, Eq, Show)
+pub enum IoCodecError {
+    InvalidCsv,
+    InvalidUtf8,
+    WrongPassword,
+    InvalidFormat,
+    CryptoError,
+    InvalidParameter,
 }

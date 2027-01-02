@@ -5,160 +5,7 @@ namespace core
 // Student-t / Chi-Square / Binomial / Poisson distributions,
 // Irregular cash-flow XNPV & XIRR, and Complex number arithmetic.
 
-// --- 1. Special Functions (Lanczos lnGamma, Incomplete Beta, Incomplete Gamma) ---
-
-pub fn math_ln_gamma(z_in: f64) -> f64 {
-    if z_in <= 0.0 || !std.f64.is_finite(z_in) { return 0.0 }
-    // Lanczos approximation (g = 7, n = 9)
-    let p: [f64; 9] = [
-        0.99999999999980993,
-        676.5203681218851,
-        -1259.1392167224028,
-        771.32342877765313,
-        -176.61502916214059,
-        12.507343278686905,
-        -0.13857109526572012,
-        9.9843695780195716e-6,
-        1.5056327351493116e-7,
-    ]
-    let z = z_in
-    if z < 0.5 {
-        return std.f64.ln(std.f64.PI / std.f64.sin(std.f64.PI * z)) - math_ln_gamma(1.0 - z)
-    }
-    let zm = z - 1.0
-    let x = p[0u64]
-    let i: u64 = 1u64
-    while i < 9u64 {
-        x += p[i] / (zm + i.to_f64())
-        i += 1u64
-    }
-    let t = zm + 7.5
-    0.5 * std.f64.ln(2.0 * std.f64.PI) + (zm + 0.5) * std.f64.ln(t) - t + std.f64.ln(x)
-}
-
-priv fn betacf(a: f64, b: f64, x: f64) -> f64 {
-    let fpmin = 1e-30
-    let qab = a + b
-    let qap = a + 1.0
-    let qam = a - 1.0
-    let c: f64 = 1.0
-    let d: f64 = 1.0 - qab * x / qap
-    if std.f64.abs(d) < fpmin { d = fpmin }
-    d = 1.0 / d
-    let h = d
-    let m: u32 = 1u32
-    while m <= 200u32 {
-        let mf = m.to_f64()
-        let m2 = 2.0 * mf
-        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2))
-        d = 1.0 + aa * d
-        if std.f64.abs(d) < fpmin { d = fpmin }
-        c = 1.0 + aa / c
-        if std.f64.abs(c) < fpmin { c = fpmin }
-        d = 1.0 / d
-        h = h * d * c
-        let aa2 = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2))
-        d = 1.0 + aa2 * d
-        if std.f64.abs(d) < fpmin { d = fpmin }
-        c = 1.0 + aa2 / c
-        if std.f64.abs(c) < fpmin { c = fpmin }
-        d = 1.0 / d
-        let del = d * c
-        h = h * del
-        if std.f64.abs(del - 1.0) < 3e-10 {
-            break
-        }
-        m += 1u32
-    }
-    h
-}
-
-/// Regularized incomplete beta function `I_x(a, b)`.
-pub fn reg_inc_beta(a: f64, b: f64, x: f64) -> f64 {
-    if x <= 0.0 { return 0.0 }
-    if x >= 1.0 { return 1.0 }
-    let bt = std.f64.exp(math_ln_gamma(a + b) - math_ln_gamma(a) - math_ln_gamma(b) + a * std.f64.ln(x) + b * std.f64.ln(1.0 - x))
-    if x < (a + 1.0) / (a + b + 2.0) {
-        bt * betacf(a, b, x) / a
-    } else {
-        1.0 - bt * betacf(b, a, 1.0 - x) / b
-    }
-}
-
-/// Shared R-7 linear interpolation quantile (`p` in `[0, 1]`) over a pre-sorted non-empty slice.
-/// Matches Excel `PERCENTILE.INC` / `QUARTILE.INC` identically across formulas, Column Profile, BoxPlot & Monte Carlo.
-pub fn quantile_inc(sorted: [f64], p: f64) -> f64 {
-    let n = sorted.len()
-    if n == 0u64 { return 0.0 }
-    if n == 1u64 { return sorted[0u64] }
-    let pc = if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
-    let pos = pc * (n - 1u64).to_f64()
-    let lo = std.f64.floor(pos).to_u64()
-    let hi = std.f64.ceil(pos).to_u64()
-    let frac = pos - lo.to_f64()
-    sorted[lo] + frac * (sorted[hi] - sorted[lo])
-}
-
-/// Regularized lower incomplete gamma function `P(a, x)` (1000-iter safe for large `df`).
-pub fn reg_inc_gamma_p(a: f64, x: f64) -> f64 {
-    if x <= 0.0 || a <= 0.0 { return 0.0 }
-    let gln = math_ln_gamma(a)
-    if x < a + 1.0 {
-        let ap = a
-        let sum = 1.0 / a
-        let del = sum
-        let n: u32 = 1u32
-        while n <= 1000u32 {
-            ap += 1.0
-            del = del * x / ap
-            sum += del
-            if std.f64.abs(del) < std.f64.abs(sum) * 3e-12 { break }
-            n += 1u32
-        }
-        let r = sum * std.f64.exp(-x + a * std.f64.ln(x) - gln)
-        if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
-    } else {
-        let q = reg_inc_gamma_q(a, x)
-        let p = 1.0 - q
-        if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
-    }
-}
-
-/// Regularized upper incomplete gamma function `Q(a, x) = 1 - P(a, x)` computed directly via continued fraction
-/// for `x >= a + 1` to eliminate catastrophic `1 - p` cancellation in right-tail Chi-Square and Poisson CDFs.
-pub fn reg_inc_gamma_q(a: f64, x: f64) -> f64 {
-    if a <= 0.0 { return 0.0 }
-    if x <= 0.0 { return 1.0 }
-    if x < a + 1.0 {
-        let p = reg_inc_gamma_p(a, x)
-        let q = 1.0 - p
-        if q < 0.0 { 0.0 } else if q > 1.0 { 1.0 } else { q }
-    } else {
-        let gln = math_ln_gamma(a)
-        let fpmin = 1e-300
-        let b = x + 1.0 - a
-        let c = 1.0 / fpmin
-        let d = 1.0 / b
-        let h = d
-        let i: u32 = 1u32
-        while i <= 1000u32 {
-            let fi = i.to_f64()
-            let an = -fi * (fi - a)
-            b += 2.0
-            d = an * d + b
-            if std.f64.abs(d) < fpmin { d = fpmin }
-            c = b + an / c
-            if std.f64.abs(c) < fpmin { c = fpmin }
-            d = 1.0 / d
-            let del = d * c
-            h = h * del
-            if std.f64.abs(del - 1.0) < 3e-12 { break }
-            i += 1u32
-        }
-        let q = std.f64.exp(-x + a * std.f64.ln(x) - gln) * h
-        if q < 0.0 { 0.0 } else if q > 1.0 { 1.0 } else { q }
-    }
-}
+// --- 1. Student-t, Chi-Square, Binomial, Poisson & F Distribution Helpers ---
 
 pub fn t_dist_pdf(x: f64, df: f64) -> f64 {
     if df < 1.0 { return 0.0 }
@@ -213,11 +60,6 @@ pub fn chisq_dist_pdf(x: f64, df: f64) -> f64 {
     std.f64.exp((k - 1.0) * std.f64.ln(x) - 0.5 * x - k * std.f64.ln(2.0) - math_ln_gamma(k))
 }
 
-pub fn chisq_dist_cdf(x: f64, df: f64) -> f64 {
-    if x <= 0.0 || df < 1.0 { return 0.0 }
-    reg_inc_gamma_p(0.5 * df, 0.5 * x)
-}
-
 pub fn binom_pmf(k: u64, n: u64, p: f64) -> f64 {
     if k > n || p < 0.0 || p > 1.0 { return 0.0 }
     if p == 0.0 { return if k == 0u64 { 1.0 } else { 0.0 } }
@@ -228,15 +70,12 @@ pub fn binom_pmf(k: u64, n: u64, p: f64) -> f64 {
     std.f64.exp(log_c + kf * std.f64.ln(p) + (nf - kf) * std.f64.ln(1.0 - p))
 }
 
+/// Exact O(1) binomial CDF `P(X <= k) = I_{1-p}(n - k, k + 1)` — fast and accurate for any `n`.
 pub fn binom_cdf(k: u64, n: u64, p: f64) -> f64 {
-    let lim = if k > n { n } else { k }
-    let sum: f64 = 0.0
-    let i: u64 = 0u64
-    while i <= lim {
-        sum += binom_pmf(i, n, p)
-        i += 1u64
-    }
-    if sum > 1.0 { 1.0 } else { sum }
+    if p < 0.0 || p > 1.0 { return 0.0 }
+    if k >= n || p == 0.0 { return 1.0 }
+    if p == 1.0 { return 0.0 }
+    reg_inc_beta((n - k).to_f64(), (k + 1u64).to_f64(), 1.0 - p)
 }
 
 pub fn poisson_pmf(k: u64, lam: f64) -> f64 {
@@ -244,12 +83,6 @@ pub fn poisson_pmf(k: u64, lam: f64) -> f64 {
     if lam == 0.0 { return if k == 0u64 { 1.0 } else { 0.0 } }
     let kf = k.to_f64()
     std.f64.exp(kf * std.f64.ln(lam) - lam - math_ln_gamma(kf + 1.0))
-}
-
-pub fn chisq_dist_rt(x: f64, df: f64) -> f64 {
-    if df < 1.0 { return 0.0 }
-    if x <= 0.0 { return 1.0 }
-    reg_inc_gamma_q(0.5 * df, 0.5 * x)
 }
 
 pub fn poisson_cdf(k: u64, lam: f64) -> f64 {
@@ -273,20 +106,6 @@ pub fn f_dist_pdf(x: f64, d1: f64, d2: f64) -> f64 {
         + (a - 1.0) * std.f64.ln(x)
     let log_den = (a + b) * std.f64.ln(d1 * x + d2)
     std.f64.exp(log_num - log_den)
-}
-
-pub fn f_dist_cdf(x: f64, d1: f64, d2: f64) -> f64 {
-    if x <= 0.0 || d1 < 1.0 || d2 < 1.0 { return 0.0 }
-    let z = (d1 * x) / (d1 * x + d2)
-    reg_inc_beta(0.5 * d1, 0.5 * d2, z)
-}
-
-/// Direct right-tail F distribution `P(F >= x)` via `I_{d2 / (d1*x + d2)}(d2/2, d1/2)` — zero `1-p` cancellation.
-pub fn f_dist_rt(x: f64, d1: f64, d2: f64) -> f64 {
-    if d1 < 1.0 || d2 < 1.0 { return 0.0 }
-    if x <= 0.0 { return 1.0 }
-    let z = d2 / (d1 * x + d2)
-    reg_inc_beta(0.5 * d2, 0.5 * d1, z)
 }
 
 /// Inverse right-tail F distribution: finds `x >= 0` with `P(F >= x) == p`.

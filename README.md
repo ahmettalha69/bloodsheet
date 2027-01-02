@@ -49,9 +49,9 @@ tablo servisine yüklemek istemiyorsunuz; öte yandan tarayıcıda anında açı
 `.parquet` dosyalarını tek yerde işleyebilen hızlı ve güvenli bir araç arıyorsunuz.
 
 **BloodSheet**'in çekirdek formül motoru, dosya çözücüleri, SQL/Pivot/Matematik/IE motorları ve arayüz düzeni
-**saf Blood** (53 dosya · 45.000+ satır) ile yazılmıştır; tarayıcı tarafında WebGPU/Canvas 2D, WebCrypto ve
+**saf Blood** (73 dosya · 42.000+ satır) ile yazılmıştır; tarayıcı tarafında WebGPU/Canvas 2D, WebCrypto ve
 IndexedDB erişimi için ince bir JavaScript köprüsü (`host/`), Windows masaüstünde ise yerel dosya diyaloğu için
-tek bir C köprüsü (`desktop/win_bridge.c`) kullanılır. Aynı Blood kod tabanı hem çevrimdışı WebAssembly PWA
+tek bir C köprüsü (`desktop/win_dialog.c`) kullanılır. Aynı Blood kod tabanı hem çevrimdışı WebAssembly PWA
 (`surface.wasm`) hem de sıfır harici DLL'li yerel Windows GPU uygulaması (`bloodsheet.exe`) olarak derlenir.
 
 - **Sıfır ağ, sıfır makro, sıfır npm.** Çekirdek, dosya çözücüler ve web paketi `caps: []` yetki izolasyonuyla derlenir; VBA/`eval` bulunmaz.
@@ -174,7 +174,7 @@ node .\scripts\bench-wasm.mjs
              CSP connect-src 'self' · 0 ağ       Doğrudan yerel dosya aç/kaydet
 ```
 
-> **Dil notu:** Çekirdek motor, dosya çözücüler ve kullanıcı arayüzü **53 `.blood` dosyası (`1,85 MB`, 45.000+ satır)** ile saf Blood dilinde yazılmıştır; `host/` yalnızca ince WebGPU/Canvas 2D tarayıcı köprüsünü, `desktop/` ise Win32 dosya diyaloğu köprüsünü içerir. GitHub Linguist `.blood` uzantısını henüz resmî dil listesine eklemediği için yardımcı betikler ve köprü dosyaları `.gitattributes` üzerinden ayrılmıştır.
+> **Dil notu:** Çekirdek motor, dosya çözücüler ve kullanıcı arayüzü **73 `.blood` dosyası (`1,80 MB`, 42.000+ satır)** ile saf Blood dilinde yazılmıştır; `host/` yalnızca ince WebGPU/Canvas 2D tarayıcı köprüsünü, `desktop/` ise Win32 dosya diyaloğu köprüsünü içerir. GitHub Linguist `.blood` uzantısını henüz resmî dil listesine eklemediği için yardımcı betikler ve köprü dosyaları `.gitattributes` üzerinden ayrılmıştır.
 
 ---
 
@@ -255,13 +255,12 @@ Doğrulanmış `dist/surface.wasm` (`wasm32-unknown-unknown`, `caps: []`, `0` im
 - **İnternet tabanlı fonksiyonlar:** `WEBSERVICE`, `STOCKHISTORY` veya haricî URL çeken fonksiyonlar sıfır-ağ ilkesi gereği yoktur.
 - **Tek cihaz / yerel depolama:** Gerçek zamanlı çoklu kullanıcı eşzamanlaması yoktur; dosyalar yerel diskinizde ve tarayıcı `IndexedDB` deposunda kalır.
 - **Pre-alpha dil ve araç zinciri:** Blood `0.0.23` geliştirme aşamasındadır; kritik finansal veya resmî raporlarda çıktıları her zaman kontrol edin.
-- **Kod modülerliği (süren çalışma):** Finans (`core/finance_funcs.blood`), istatistik (`core/stat_funcs.blood`) ve formül kataloğu (`core/func_catalog.blood`) ayrıştırıldı; büyük arayüz dağıtıcılarının (`web/update.blood`, `web/view.blood`) daha da bölünmesi sonraki sürümlerin yol haritasındadır.
 
 ---
 
 ## English
 
-**BloodSheet** is a local-first, offline-capable spreadsheet and data analysis suite whose core formula engine, file codecs, SQL/Pivot/IE/Math engines, and UI layout are written in pure **Blood** (53 files, 45,000+ lines, `caps: []`), paired with a thin WebGPU/Canvas 2D browser host (`host/`) and a Win32 C file-dialog bridge (`desktop/win_bridge.c`). It compiles to both a zero-import WebAssembly PWA (`surface.wasm`, zero external network requests verified in CI) and a standalone zero-DLL native Windows GPU desktop app (`bloodsheet.exe`, D3D12 + DirectWrite). It includes 190+ spreadsheet functions with scalar array broadcasting, dynamic arrays up to 50,000 spill cells (`LET`, `FILTER`, `SORT`, `SORTBY`, `UNIQUE`, `SEQUENCE`, `RANDARRAY`, `VSTACK`/`HSTACK`, `A1#`, `SPARKLINE`), full corporate finance (`RATE`/`NPER`/`IPMT`/`PPMT`/`CUMIPMT`/`CUMPRINC`/`EFFECT`/`NOMINAL`/`MIRR`/`SLN`/`DB`/`DDB`/`YEARFRAC`/`DAYS360`) and statistical distributions (`F.INV`/`CHISQ.INV`/`LOGNORM`/`EXPON`/`WEIBULL`/`GAMMA`/`BETA`/`BINOM.INV`/`HYPGEOM`/`NEGBINOM`/`ERF`), an in-memory multi-table SQL 2.0 engine (`WITH` CTE, `CASE WHEN`, `INNER`/`LEFT JOIN`, `GROUP BY`, `HAVING`, multi-column `ORDER BY` with `NULLS FIRST/LAST`), live-refresh 2D Pivot Tables, What-If 2.0 (sliders, Tornado, Monte Carlo, scenarios, 2D sensitivity heatmap, cross-sheet Goal Seek), an Industrial Engineering pack (Pareto 80/20 + ABC, SPC I-MR & `Xbar-R` with `Cp`/`Cpk`/`Pp`/`Ppk`, general 2-Phase Simplex LP Solver with `<=`/`>=`/`=`, Max/Min, and sheet-table reading), a Higher Math Lab (Schur complex eigenvalues, Calculus, Multi-OLS, Radix-2 FFT, RK4 ODE), and pure-Blood codecs for `.xlsx` (with `XlsxImportReport`), `.ods`, OWASP-safe `.csv`, `.pdf`, `.sqlite`, row-level + summary `.parquet`, `.json`, Zero-Data schema export, and WebCrypto PBKDF2 + ChaCha20-Poly1305 `.bsheet` encryption. Licensed under **GNU AGPL-3.0**.
+**BloodSheet** is a local-first, offline-capable spreadsheet and data analysis suite whose core formula engine, file codecs, SQL/Pivot/IE/Math engines, and UI layout are written in pure **Blood** (73 files, 42,000+ lines, `caps: []`), paired with a thin WebGPU/Canvas 2D browser host (`host/`) and a Win32 C file-dialog bridge (`desktop/win_dialog.c`). It compiles to both a zero-import WebAssembly PWA (`surface.wasm`, zero external network requests verified in CI) and a standalone zero-DLL native Windows GPU desktop app (`bloodsheet.exe`, D3D12 + DirectWrite). It includes 190+ spreadsheet functions with scalar array broadcasting, dynamic arrays up to 50,000 spill cells (`LET`, `FILTER`, `SORT`, `SORTBY`, `UNIQUE`, `SEQUENCE`, `RANDARRAY`, `VSTACK`/`HSTACK`, `A1#`, `SPARKLINE`), full corporate finance (`RATE`/`NPER`/`IPMT`/`PPMT`/`CUMIPMT`/`CUMPRINC`/`EFFECT`/`NOMINAL`/`MIRR`/`SLN`/`DB`/`DDB`/`YEARFRAC`/`DAYS360`) and statistical distributions (`F.INV`/`CHISQ.INV`/`LOGNORM`/`EXPON`/`WEIBULL`/`GAMMA`/`BETA`/`BINOM.INV`/`HYPGEOM`/`NEGBINOM`/`ERF`), an in-memory multi-table SQL 2.0 engine (`WITH` CTE, `CASE WHEN`, `INNER`/`LEFT JOIN`, `GROUP BY`, `HAVING`, multi-column `ORDER BY` with `NULLS FIRST/LAST`), live-refresh 2D Pivot Tables, What-If 2.0 (sliders, Tornado, Monte Carlo, scenarios, 2D sensitivity heatmap, cross-sheet Goal Seek), an Industrial Engineering pack (Pareto 80/20 + ABC, SPC I-MR & `Xbar-R` with `Cp`/`Cpk`/`Pp`/`Ppk`, general 2-Phase Simplex LP Solver with `<=`/`>=`/`=`, Max/Min, and sheet-table reading), a Higher Math Lab (Schur complex eigenvalues, Calculus, Multi-OLS, Radix-2 FFT, RK4 ODE), and pure-Blood codecs for `.xlsx` (with `XlsxImportReport`), `.ods`, OWASP-safe `.csv`, `.pdf`, `.sqlite`, row-level + summary `.parquet`, `.json`, Zero-Data schema export, and WebCrypto PBKDF2 + ChaCha20-Poly1305 `.bsheet` encryption. Licensed under **GNU AGPL-3.0**.
 
 ---
 

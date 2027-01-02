@@ -445,25 +445,17 @@ priv fn eval_sortby_matrix(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, 
 }
 
 @overflow(wrap)
-priv fn spill_splitmix64(x: u64) -> u64 {
-    let z = x + 0x9e37_79b9_7f4a_7c15u64
-    z = (z ^ (z >> 30u64)) * 0xbf58_476d_1ce4_e5b9u64
-    z = (z ^ (z >> 27u64)) * 0x94d0_49bb_1331_11ebu64
-    z ^ (z >> 31u64)
-}
-
-@overflow(wrap)
 priv fn spill_rand_seed(sheet_idx: u64, eval_coord: CellCoord) -> u64 {
-    let s = spill_splitmix64(sheet_idx ^ 0x243f_6a88_85a3_08d3u64)
-    s = spill_splitmix64(s ^ ((eval_coord.row.to_u64() + 1u64) * 0xbf58_476d_1ce4_e5b9u64))
-    s = spill_splitmix64(s ^ ((eval_coord.col.to_u64() + 1u64) * 0x94d0_49bb_1331_11ebu64))
+    let s = splitmix64(sheet_idx ^ 0x243f_6a88_85a3_08d3u64)
+    s = splitmix64(s ^ ((eval_coord.row.to_u64() + 1u64) * 0xbf58_476d_1ce4_e5b9u64))
+    s = splitmix64(s ^ ((eval_coord.col.to_u64() + 1u64) * 0x94d0_49bb_1331_11ebu64))
     s
 }
 
 @overflow(wrap)
 priv fn spill_rand_unit(seed: u64, idx: u64) -> f64 {
     let x = seed + (idx + 1u64) * 0x9e37_79b9_7f4a_7c15u64
-    let z = spill_splitmix64(x)
+    let z = splitmix64(x)
     (z >> 11u64).to_f64() * (1.0 / 9007199254740992.0)
 }
 
@@ -1270,12 +1262,6 @@ pub fn eval_dynamic_array(wb: Workbook, sheet_idx: u64, eval_coord: CellCoord, a
     eval_matrix_node(wb, sheet_idx, eval_coord, ast, ast.root, 0u32)?
 }
 
-priv fn spill_ranges_overlap(a: CellRange, b: CellRange) -> bool {
-    let na = a.normalized()
-    let nb = b.normalized()
-    na.start.row <= nb.end.row && na.end.row >= nb.start.row && na.start.col <= nb.end.col && na.end.col >= nb.start.col
-}
-
 /// Recomputes all Dynamic Array (Spill) formulas across all sheets in topological dependency order,
 /// checking for `#SPILL!` collisions and recording exact `spill_bounds` (including 1x1 dynamic arrays) for `A1#`.
 /// Returns `true` if any anchor's `spill_bounds` changed compared to the previous pass.
@@ -1406,14 +1392,14 @@ pub fn Workbook.recalc_all_spills(mut wb: Workbook) -> bool {
                             }
                             .Range { target } => {
                                 if resolve_sheet_idx(wb, x_sh, target.sheet) is .Some(dsh) {
-                                    if dsh == y_sh && spill_ranges_overlap(target.range, y_fp) {
+                                    if dsh == y_sh && target.range.overlaps(y_fp) {
                                         break true
                                     }
                                 }
                             }
                             .Named { name } => {
                                 if wb.resolve_name(name) is .Some(nt) {
-                                    if nt.sheet_idx == y_sh && spill_ranges_overlap(nt.range, y_fp) {
+                                    if nt.sheet_idx == y_sh && nt.range.overlaps(y_fp) {
                                         break true
                                     }
                                 }

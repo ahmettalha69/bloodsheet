@@ -389,7 +389,7 @@ priv fn fin_cum(
     if start < 1.0 || end < 1.0 || start > end { return .Error { e: .Num } }
     let si = std.f64.trunc(start).to_i64()
     let ei = std.f64.trunc(end).to_i64()
-    if si < 1i64 || ei < 1i64 || si > ei { return .Error { e: .Num } }
+    if si < 1i64 || ei < 1i64 || si > ei || (ei - si) > 100_000i64 { return .Error { e: .Num } }
     if ei.to_f64() > nper + 1e-9 { return .Error { e: .Num } }
     let .Some(pmt) = fin_pmt_calc(rate, nper, pv, 0.0, typ) else { return .Error { e: .Num } }
     let total: f64 = 0.0
@@ -540,7 +540,7 @@ priv fn fin_db(
     }
     let life_i = std.f64.trunc(life).to_i64()
     let period_i = std.f64.trunc(period).to_i64()
-    if life_i < 1i64 || period_i < 1i64 || period_i > life_i + 1i64 {
+    if life_i < 1i64 || period_i < 1i64 || period_i > life_i + 1i64 || period_i > 100_000i64 {
         return .Error { e: .Num }
     }
     // Excel rejects periods beyond life when month=12 (no partial final year).
@@ -594,7 +594,7 @@ priv fn fin_ddb(
     }
     if period > life + 1e-12 { return .Error { e: .Num } }
     let period_i = std.f64.trunc(period).to_i64()
-    if period_i < 1i64 { return .Error { e: .Num } }
+    if period_i < 1i64 || period_i > 100_000i64 { return .Error { e: .Num } }
     let total: f64 = 0.0
     let dep: f64 = 0.0
     let i: i64 = 1i64

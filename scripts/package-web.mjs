@@ -7,7 +7,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 const DIST = path.join(ROOT, 'dist')
 
-const VENDOR_FILES = ['abi.js', 'trap.js', 'window.js', 'render.js', 'editor.js', 'ui.wgsl']
+const VENDOR_FILES = ['abi.js', 'trap.js', 'render.js', 'editor.js', 'ui.wgsl']
 const HOST_FILES = ['index.html', 'app_host.js', 'manifest.webmanifest', 'icon.svg']
 
 fs.mkdirSync(DIST, { recursive: true })

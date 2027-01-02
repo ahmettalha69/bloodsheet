@@ -33,21 +33,7 @@ priv fn truncate_utf8_chars(s: str, max_chars: u64) -> str {
         if count >= max_chars {
             break
         }
-        if ch < 0x80u32 {
-            out.push_byte(ch.to_u8())
-        } else if ch < 0x800u32 {
-            out.push_byte((0xc0u32 | (ch >> 6u32)).to_u8())
-            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
-        } else if ch < 0x10000u32 {
-            out.push_byte((0xe0u32 | (ch >> 12u32)).to_u8())
-            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
-            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
-        } else {
-            out.push_byte((0xf0u32 | (ch >> 18u32)).to_u8())
-            out.push_byte((0x80u32 | ((ch >> 12u32) & 0x3fu32)).to_u8())
-            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
-            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
-        }
+        push_utf8_codepoint(mut out, ch)
         count += 1u64
     }
     out.to_str() ?? ""

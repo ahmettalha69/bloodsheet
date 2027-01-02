@@ -1,0 +1,205 @@
+namespace core
+
+// --- Single Source of Truth for Turkish & Legacy Spreadsheet Function Aliases (`caps: []`) ---
+// Uses `fold_fn_name` (ASCII uppercase + Turkish diacritic folding) so lowercase Turkish formulas
+// such as `=eğer(...)`, `=düşeyara(...)`, `=çaprazara(...)`, `=gün(...)` work seamlessly in both
+// evaluation and OOXML `.xlsx` export without table drift.
+
+/// Maps folded Turkish function aliases to canonical Excel OOXML English names.
+/// Preserves distinct legacy English names (`CEILING`, `CONCATENATE`, `TDIST`, etc.) so `.xlsx`
+/// export keeps original English spellings while translating every Turkish alias accurately.
+pub fn export_fn_name_tr_to_en(raw_upper_or_tr: str) -> str {
+    let name = strip_fn_prefixes(fold_fn_name(raw_upper_or_tr))
+    // Core aggregates & logic
+    if name == "TOPLA" { return "SUM" }
+    if name == "AVG" || name == "ORTALAMA" { return "AVERAGE" }
+    if name == "MAK" { return "MAX" }
+    if name == "SAY" { return "COUNT" }
+    if name == "BAG_DEG_DOLU_SAY" { return "COUNTA" }
+    if name == "BOSLUKSAY" { return "COUNTBLANK" }
+    if name == "EGER" { return "IF" }
+    if name == "VE" { return "AND" }
+    if name == "VEYA" { return "OR" }
+    if name == "DEGIL" { return "NOT" }
+    if name == "EGERHATA" { return "IFERROR" }
+    if name == "EGERYOKSA" { return "IFNA" }
+    if name == "COKEGER" { return "IFS" }
+    if name == "YUVARLA" { return "ROUND" }
+    if name == "MUTLAK" { return "ABS" }
+    if name == "TABANAYUVARLA" { return "FLOOR" }
+    if name == "TAVANAYUVARLA" { return "CEILING" }
+    if name == "KAREKOK" { return "SQRT" }
+    if name == "KUVVET" { return "POWER" }
+    if name == "UZUNLUK" { return "LEN" }
+    if name == "BIRLESTIR" { return "CONCAT" }
+    if name == "BUYUKHARF" { return "UPPER" }
+    if name == "KUCUKHARF" { return "LOWER" }
+    if name == "KIRP" { return "TRIM" }
+    if name == "DUSEYARA" { return "VLOOKUP" }
+    if name == "YATAYARA" { return "HLOOKUP" }
+    if name == "CAPRAZARA" { return "XLOOKUP" }
+    if name == "INDIS" { return "INDEX" }
+    if name == "KACINCI" { return "MATCH" }
+    if name == "ELEMAN" { return "CHOOSE" }
+
+    // Conditional aggregates
+    if name == "ETOPLA" { return "SUMIF" }
+    if name == "COKETOPLA" { return "SUMIFS" }
+    if name == "EGERSAY" { return "COUNTIF" }
+    if name == "COKEGERSAY" { return "COUNTIFS" }
+    if name == "EGERORTALAMA" { return "AVERAGEIF" }
+    if name == "COKEGERORTALAMA" { return "AVERAGEIFS" }
+    if name == "COKMAK" { return "MAXIFS" }
+    if name == "COKMIN" { return "MINIFS" }
+
+    // Date & Time
+    if name == "TARIH" { return "DATE" }
+    if name == "ZAMAN" { return "TIME" }
+    if name == "BUGUN" { return "TODAY" }
+    if name == "SIMDI" { return "NOW" }
+    if name == "YIL" { return "YEAR" }
+    if name == "AY" { return "MONTH" }
+    if name == "GUN" { return "DAY" }
+    if name == "HAFTANINGUNU" { return "WEEKDAY" }
+    if name == "SERITARIH" { return "EDATE" }
+    if name == "SERIAY" { return "EOMONTH" }
+    if name == "TAMISGUNU" { return "NETWORKDAYS" }
+    if name == "TARIHSAYISI" { return "DATEVALUE" }
+
+    // Info & ref
+    if name == "EBOSSA" { return "ISBLANK" }
+    if name == "EHATALIYSA" { return "ISERROR" }
+    if name == "ESAYIYSA" { return "ISNUMBER" }
+    if name == "EMETINSE" { return "ISTEXT" }
+    if name == "SATIR" { return "ROW" }
+    if name == "SUTUN" { return "COLUMN" }
+    if name == "SATIRSAY" { return "ROWS" }
+    if name == "SUTUNSAY" { return "COLUMNS" }
+
+    // Text
+    if name == "SOLDAN" { return "LEFT" }
+    if name == "SAGDAN" { return "RIGHT" }
+    if name == "PARCAAL" { return "MID" }
+    if name == "BUL" { return "FIND" }
+    if name == "MBUL" { return "SEARCH" }
+    if name == "YERINEKOY" { return "SUBSTITUTE" }
+    if name == "DEGISTIR" { return "REPLACE" }
+    if name == "METINBIRLESTIR" { return "TEXTJOIN" }
+    if name == "BOL" { return "SPLIT" }
+    if name == "SAYIYACEVIR" { return "VALUE" }
+    if name == "METNECEVIR" { return "TEXT" }
+    if name == "YINELE" { return "REPT" }
+    if name == "YAZIM.DUZENI" { return "PROPER" }
+
+    // Stats, Math & Finance
+    if name == "ORTANCA" { return "MEDIAN" }
+    if name == "ENCOK_OLAN" { return "MODE.SNGL" }
+    if name == "STDSAPMA" { return "STDEV.S" }
+    if name == "TOPLA.CARPIM" { return "SUMPRODUCT" }
+    if name == "ALTTOPLAM" { return "SUBTOTAL" }
+    if name == "TAMSAYI" { return "INT" }
+    if name == "ISARET" { return "SIGN" }
+    if name == "DEVRESEL_ODEME" { return "PMT" }
+    if name == "GD" { return "FV" }
+    if name == "BD" { return "PV" }
+    if name == "NBD" { return "NPV" }
+    if name == "IC_VERIM_ORANI" { return "IRR" }
+    if name == "FAIZORANI" { return "RATE" }
+    if name == "DONEM_SAYISI" || name == "TAKSITSAYISI" { return "NPER" }
+    if name == "FAIZTUTARI" { return "IPMT" }
+    if name == "ANA_PARA_ODEMESI" || name == "ANAPARAODEMESI" { return "PPMT" }
+    if name == "TOPFAIZODEME" { return "CUMIPMT" }
+    if name == "TOPANAPARA" { return "CUMPRINC" }
+    if name == "ETKIN" { return "EFFECT" }
+    if name == "D_IC_VERIM_ORANI" || name == "DICVERIMORANI" { return "MIRR" }
+    if name == "DA" { return "SLN" }
+    if name == "AZALANBAKIYE" { return "DB" }
+    if name == "CIFTAZALANBAKIYE" { return "DDB" }
+    if name == "YILORAN" { return "YEARFRAC" }
+    if name == "GUN360" { return "DAYS360" }
+
+    // Dynamic Arrays & Sparkline
+    if name == "FILTRE" { return "FILTER" }
+    if name == "BENZERSIZ" { return "UNIQUE" }
+    if name == "SIRALA" { return "SORT" }
+    if name == "SIRA" { return "SEQUENCE" }
+    if name == "MINIGRAFIK" { return "SPARKLINE" }
+
+    // Higher Math, Linear Algebra, Regression & Distributions
+    if name == "NORM.DAG" || name == "NORMDAG" { return "NORM.DIST" }
+    if name == "NORM.TERS" || name == "NORMTERS" { return "NORM.INV" }
+    if name == "NORM.S.DAG" { return "NORM.S.DIST" }
+    if name == "NORM.S.TERS" { return "NORM.S.INV" }
+    if name == "T.DAG.SAG" { return "T.DIST.RT" }
+    if name == "RADYAN" { return "RADIANS" }
+    if name == "DERECE" { return "DEGREES" }
+    if name == "KARE.TOPLAM" || name == "KARETOPLAM" { return "SUMSQ" }
+    if name == "TAHMIN" { return "FORECAST.LINEAR" }
+    if name == "KORELASYON" { return "CORREL" }
+    if name == "EGIM" { return "SLOPE" }
+    if name == "KESME" { return "INTERCEPT" }
+    if name == "RKARE" { return "RSQ" }
+    if name == "DETERMINANT" { return "MDETERM" }
+    if name == "DIZI_TERS" { return "MINVERSE" }
+    if name == "DCARP" { return "MMULT" }
+    if name == "DEVRIK_DONUSUM" { return "TRANSPOSE" }
+
+    // Excel 365 Dynamic Arrays, References, Distributions & Complex
+    if name == "BUYUK" { return "LARGE" }
+    if name == "KUCUK" { return "SMALL" }
+    if name == "DORTTEBIR" { return "QUARTILE.INC" }
+    if name == "DOLAYLI" { return "INDIRECT" }
+    if name == "KAYDIR" { return "OFFSET" }
+    if name == "DUSEYYIG" { return "VSTACK" }
+    if name == "YATAYYIG" { return "HSTACK" }
+    if name == "SUTUNA" { return "TOCOL" }
+    if name == "SATIRA" { return "TOROW" }
+    if name == "AL" { return "TAKE" }
+    if name == "BIRAK" { return "DROP" }
+    if name == "SUTUNSEC" { return "CHOOSECOLS" }
+    if name == "SATIRSEC" { return "CHOOSEROWS" }
+    if name == "T.TESTI" { return "T.TEST" }
+    if name == "GUVENILIRLIK.NORM" { return "CONFIDENCE.NORM" }
+    if name == "GUVENILIRLIK.T" { return "CONFIDENCE.T" }
+    if name == "CARPIKLIK" { return "SKEW" }
+    if name == "BASIKLIK" { return "KURT" }
+    if name == "KOVARYANS.P" { return "COVARIANCE.P" }
+    if name == "KOVARYANS.S" { return "COVARIANCE.S" }
+    if name == "STHYX" { return "STEYX" }
+    if name == "KARMASIK" { return "COMPLEX" }
+
+    name
+}
+
+/// Normalizes English, OOXML `_xlfn.`/`_xlws.`-prefixed, legacy Excel, and Turkish function names
+/// to BloodSheet's canonical internal uppercase dispatch names.
+pub fn normalize_fn_name(raw_name: str) -> str {
+    let en = export_fn_name_tr_to_en(raw_name)
+    if en == "CEILING" { return "CEIL" }
+    if en == "CONCATENATE" { return "CONCAT" }
+    if en == "MODE.SNGL" { return "MODE" }
+    if en == "STDEV.S" { return "STDEV" }
+    if en == "STDEV.P" { return "STDEVP" }
+    if en == "VAR.S" { return "VAR" }
+    if en == "VAR.P" { return "VARP" }
+    if en == "PERCENTILE.INC" { return "PERCENTILE" }
+    if en == "QUARTILE.INC" { return "QUARTILE" }
+    if en == "RANK.EQ" { return "RANK" }
+    if en == "NORMDIST" { return "NORM.DIST" }
+    if en == "NORMINV" { return "NORM.INV" }
+    if en == "NORMSDIST" { return "NORM.S.DIST" }
+    if en == "NORMSINV" { return "NORM.S.INV" }
+    if en == "FORECAST.LINEAR" { return "FORECAST" }
+    if en == "TDIST" { return "T.DIST.2T" }
+    if en == "TINV" { return "T.INV.2T" }
+    if en == "BINOMDIST" { return "BINOM.DIST" }
+    if en == "POISSON" { return "POISSON.DIST" }
+    if en == "CHIDIST" { return "CHISQ.DIST.RT" }
+    if en == "CHIINV" { return "CHISQ.INV.RT" }
+    if en == "TTEST" { return "T.TEST" }
+    if en == "FDIST" { return "F.DIST.RT" }
+    if en == "FINV" { return "F.INV.RT" }
+    if en == "CONFIDENCE" { return "CONFIDENCE.NORM" }
+    if en == "COVAR" { return "COVARIANCE.P" }
+    en
+}

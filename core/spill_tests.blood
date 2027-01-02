@@ -1,0 +1,235 @@
+namespace core
+
+priv fn spill_test_num(wb: Workbook, sh: u64, r: u32, c: u32) -> f64 {
+    match wb.get_value(sh, CellCoord.new(r, c)) {
+        .Number { v } => v,
+        _ => -9.87e307,
+    }
+}
+
+test "spill v0.2.0 sortby randarray index matrix and 5000-cell sequence" {
+    let wb = Workbook.new()
+    // A=label, B=value, C=primary key, D=secondary key
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "urun1")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "30")
+    wb.set_cell(0u64, CellCoord.new(0u32, 2u32), "2")
+    wb.set_cell(0u64, CellCoord.new(0u32, 3u32), "20")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "urun2")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "10")
+    wb.set_cell(0u64, CellCoord.new(1u32, 2u32), "1")
+    wb.set_cell(0u64, CellCoord.new(1u32, 3u32), "30")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "urun3")
+    wb.set_cell(0u64, CellCoord.new(2u32, 1u32), "20")
+    // C3 intentionally blank (blank key must sort last in both directions)
+    wb.set_cell(0u64, CellCoord.new(3u32, 0u32), "urun4")
+    wb.set_cell(0u64, CellCoord.new(3u32, 1u32), "40")
+    wb.set_cell(0u64, CellCoord.new(3u32, 2u32), "2")
+    wb.set_cell(0u64, CellCoord.new(3u32, 3u32), "10")
+
+    // Ascending by C (stable ties, blank last): urun2(1), urun1(2), urun4(2), urun3(blank)
+    wb.set_cell(0u64, CellCoord.new(0u32, 5u32), "=SORTBY(A1:B4,C1:C4,1)")
+    assert wb.get_display(0u64, CellCoord.new(0u32, 5u32)) == "urun2"
+    assert wb.get_display(0u64, CellCoord.new(1u32, 5u32)) == "urun1"
+    assert wb.get_display(0u64, CellCoord.new(2u32, 5u32)) == "urun4"
+    assert wb.get_display(0u64, CellCoord.new(3u32, 5u32)) == "urun3"
+    assert wb.get_display(0u64, CellCoord.new(3u32, 6u32)) == "20"
+
+    // Descending by C (blank still last): urun1(2), urun4(2), urun2(1), urun3(blank)
+    wb.set_cell(0u64, CellCoord.new(5u32, 5u32), "=SORTBY(A1:B4,C1:C4,-1)")
+    assert wb.get_display(0u64, CellCoord.new(5u32, 5u32)) == "urun1"
+    assert wb.get_display(0u64, CellCoord.new(6u32, 5u32)) == "urun4"
+    assert wb.get_display(0u64, CellCoord.new(7u32, 5u32)) == "urun2"
+    assert wb.get_display(0u64, CellCoord.new(8u32, 5u32)) == "urun3"
+
+    // Multi-key: C asc, D desc -> urun2(C1,D30), urun1(C2,D20), urun4(C2,D10), urun3(blank)
+    wb.set_cell(0u64, CellCoord.new(10u32, 5u32), "=SORTBY(A1:B4,C1:C4,1,D1:D4,-1)")
+    assert wb.get_display(0u64, CellCoord.new(10u32, 5u32)) == "urun2"
+    assert wb.get_display(0u64, CellCoord.new(11u32, 5u32)) == "urun1"
+    assert wb.get_display(0u64, CellCoord.new(12u32, 5u32)) == "urun4"
+    assert wb.get_display(0u64, CellCoord.new(13u32, 5u32)) == "urun3"
+
+    // Invalid order / mismatched by_array
+    wb.set_cell(0u64, CellCoord.new(15u32, 5u32), "=SORTBY(A1:B4,C1:C4,0)")
+    wb.set_cell(0u64, CellCoord.new(16u32, 5u32), "=SORTBY(A1:B4,C1:C3,1)")
+    assert wb.get_value(0u64, CellCoord.new(15u32, 5u32)) == .Error { e: .Value }
+    assert wb.get_value(0u64, CellCoord.new(16u32, 5u32)) == .Error { e: .Value }
+
+    // RANDARRAY shape, determinism, bounds, whole numbers and errors
+    let rsh = wb.add_sheet("Rastgele")
+    wb.set_cell(rsh, CellCoord.new(0u32, 0u32), "=RANDARRAY(3,4)")
+    let first_val = spill_test_num(wb, rsh, 0u32, 0u32)
+    assert wb.is_spilled_cell(rsh, CellCoord.new(2u32, 3u32))
+    let r: u32 = 0u32
+    let all_in_range = true
+    let distinct: std.SecureMap<str, bool> = std.SecureMap.with_key<str, bool>(make_sip_key(0x51a7u64))
+    while r < 3u32 {
+        let c: u32 = 0u32
+        while c < 4u32 {
+            let v = spill_test_num(wb, rsh, r, c)
+            if v < 0.0 || v >= 1.0 { all_in_range = false }
+            distinct.insert(format_number(v), true)
+            c += 1u32
+        }
+        r += 1u32
+    }
+    assert all_in_range
+    assert distinct.len() >= 10u64
+    // Deterministic seed: unrelated edit/recalc keeps the same value at the same cell
+    wb.set_cell(rsh, CellCoord.new(30u32, 8u32), "42")
+    assert spill_test_num(wb, rsh, 0u32, 0u32) == first_val
+
+    wb.set_cell(rsh, CellCoord.new(5u32, 0u32), "=RANDARRAY(2,2,5,10,TRUE)")
+    let r2: u32 = 0u32
+    let whole_ok = true
+    while r2 < 2u32 {
+        let c2: u32 = 0u32
+        while c2 < 2u32 {
+            let v = spill_test_num(wb, rsh, 5u32 + r2, c2)
+            if v < 5.0 || v > 10.0 || v != std.f64.floor(v) { whole_ok = false }
+            c2 += 1u32
+        }
+        r2 += 1u32
+    }
+    assert whole_ok
+    wb.set_cell(rsh, CellCoord.new(9u32, 0u32), "=RANDARRAY(1,1,10,5)")
+    wb.set_cell(rsh, CellCoord.new(10u32, 0u32), "=RANDARRAY(0,1)")
+    wb.set_cell(rsh, CellCoord.new(11u32, 0u32), "=RANDARRAY(100,1000)")
+    assert wb.get_value(rsh, CellCoord.new(9u32, 0u32)) == .Error { e: .Value }
+    assert wb.get_value(rsh, CellCoord.new(10u32, 0u32)) == .Error { e: .Value }
+    assert wb.get_value(rsh, CellCoord.new(11u32, 0u32)) == .Error { e: .Num }
+
+    // INDEX on dynamic array expressions
+    let ish = wb.add_sheet("Indeksle")
+    wb.set_cell(ish, CellCoord.new(0u32, 0u32), "=INDEX(SEQUENCE(10),3)")
+    wb.set_cell(ish, CellCoord.new(1u32, 0u32), "=INDEX(SEQUENCE(3,3),2,3)")
+    wb.set_cell(ish, CellCoord.new(2u32, 0u32), "=INDEX(SEQUENCE(1,5),4)")
+    wb.set_cell(ish, CellCoord.new(3u32, 0u32), "=INDEX(SEQUENCE(10),11)")
+    wb.set_cell(0u64, CellCoord.new(20u32, 5u32), "=INDEX(SORTBY(A1:B4,C1:C4,-1),2,1)")
+    assert wb.get_display(ish, CellCoord.new(0u32, 0u32)) == "3"
+    assert wb.get_display(ish, CellCoord.new(1u32, 0u32)) == "6"
+    assert wb.get_display(ish, CellCoord.new(2u32, 0u32)) == "4"
+    assert wb.get_display(0u64, CellCoord.new(20u32, 5u32)) == "urun4"
+    assert wb.get_value(ish, CellCoord.new(3u32, 0u32)) == .Error { e: .Ref }
+
+    // Bonus: zero-index full column / row slices spill
+    wb.set_cell(ish, CellCoord.new(10u32, 0u32), "=INDEX(SEQUENCE(3,3),0,2)")
+    assert wb.get_display(ish, CellCoord.new(10u32, 0u32)) == "2"
+    assert wb.get_display(ish, CellCoord.new(11u32, 0u32)) == "5"
+    assert wb.get_display(ish, CellCoord.new(12u32, 0u32)) == "8"
+    wb.set_cell(ish, CellCoord.new(15u32, 0u32), "=INDEX(SEQUENCE(3,3),2,0)")
+    assert wb.get_display(ish, CellCoord.new(15u32, 0u32)) == "4"
+    assert wb.get_display(ish, CellCoord.new(15u32, 1u32)) == "5"
+    assert wb.get_display(ish, CellCoord.new(15u32, 2u32)) == "6"
+
+    // MAX_SPILL_CELLS 5000: SUM(SEQUENCE(5000)) and a 5000-cell spill
+    let bsh = wb.add_sheet("BuyukDizi")
+    wb.set_cell(bsh, CellCoord.new(0u32, 0u32), "=SUM(SEQUENCE(5000))")
+    assert wb.get_display(bsh, CellCoord.new(0u32, 0u32)) == "12502500"
+    wb.set_cell(bsh, CellCoord.new(0u32, 2u32), "=SEQUENCE(5000)")
+    assert wb.get_display(bsh, CellCoord.new(0u32, 2u32)) == "1"
+    assert wb.get_display(bsh, CellCoord.new(4999u32, 2u32)) == "5000"
+    assert wb.is_spilled_cell(bsh, CellCoord.new(4999u32, 2u32))
+}
+
+test "regression turkish lowercase formulas booleans ooxml export binom ttest and sort" {
+    let wb = Workbook.new()
+
+    // 1. Lowercase Turkish function names
+    wb.set_cell(0u64, CellCoord.new(0u32, 0u32), "Ankara")
+    wb.set_cell(0u64, CellCoord.new(0u32, 1u32), "100")
+    wb.set_cell(0u64, CellCoord.new(1u32, 0u32), "İzmir")
+    wb.set_cell(0u64, CellCoord.new(1u32, 1u32), "250")
+    wb.set_cell(0u64, CellCoord.new(2u32, 0u32), "Bursa")
+    wb.set_cell(0u64, CellCoord.new(2u32, 1u32), "420")
+
+    wb.set_cell(0u64, CellCoord.new(0u32, 3u32), "=eğer(1>0;10;20)")
+    wb.set_cell(0u64, CellCoord.new(1u32, 3u32), "=düşeyara(\"İzmir\";A1:B3;2;yanlış)")
+    wb.set_cell(0u64, CellCoord.new(2u32, 3u32), "=gün(tarih(2026;12;31))")
+    wb.set_cell(0u64, CellCoord.new(3u32, 3u32), "=büyükharf(\"istanbul\")")
+    assert wb.get_display(0u64, CellCoord.new(0u32, 3u32)) == "10"
+    assert wb.get_display(0u64, CellCoord.new(1u32, 3u32)) == "250"
+    assert wb.get_display(0u64, CellCoord.new(2u32, 3u32)) == "31"
+    assert wb.get_display(0u64, CellCoord.new(3u32, 3u32)) == "İSTANBUL"
+
+    // 2. Mixed-case Turkish boolean literals
+    wb.set_cell(0u64, CellCoord.new(4u32, 3u32), "=EĞER(Doğru; 7; 0)")
+    wb.set_cell(0u64, CellCoord.new(5u32, 3u32), "=EĞER(Yanlış; 0; 9)")
+    assert wb.get_display(0u64, CellCoord.new(4u32, 3u32)) == "7"
+    assert wb.get_display(0u64, CellCoord.new(5u32, 3u32)) == "9"
+
+    // 3. OOXML export Turkish -> English translation
+    assert export_fn_name_tr_to_en("DERECE") == "DEGREES"
+    assert export_fn_name_tr_to_en("RADYAN") == "RADIANS"
+    assert export_fn_name_tr_to_en("KARETOPLAM") == "SUMSQ"
+    assert export_fn_name_tr_to_en("NORM.S.DAĞ") == "NORM.S.DIST"
+    assert export_fn_name_tr_to_en("T.DAĞ.SAĞ") == "T.DIST.RT"
+    assert to_ooxml_formula("DERECE(3.14)") == "DEGREES(3.14)"
+    assert to_ooxml_formula("RADYAN(180)") == "RADIANS(180)"
+    assert to_ooxml_formula("KARETOPLAM(A1:A3)") == "SUMSQ(A1:A3)"
+    assert to_ooxml_formula("NORM.S.DAĞ(1.96;DOĞRU)") == "_xlfn.NORM.S.DIST(1.96,TRUE)"
+    assert to_ooxml_formula("T.DAĞ.SAĞ(2;10)") == "_xlfn.T.DIST.RT(2,10)"
+
+    // 4. O(1) BINOM.DIST(500000, 1000000, 0.5, TRUE) (~0.500399, fast and non-blocking)
+    wb.set_cell(0u64, CellCoord.new(6u32, 3u32), "=BINOM.DIST(500000, 1000000, 0.5, TRUE)")
+    let bd = spill_test_num(wb, 0u64, 6u32, 3u32)
+    assert std.f64.abs(bd - 0.50039894228) < 1e-6
+
+    // 5. T.TEST invalid tails=0 or type=-1 -> #NUM! (never #DIV/0! or overflow)
+    wb.set_cell(0u64, CellCoord.new(0u32, 5u32), "10")
+    wb.set_cell(0u64, CellCoord.new(1u32, 5u32), "12")
+    wb.set_cell(0u64, CellCoord.new(2u32, 5u32), "14")
+    wb.set_cell(0u64, CellCoord.new(0u32, 6u32), "11")
+    wb.set_cell(0u64, CellCoord.new(1u32, 6u32), "13")
+    wb.set_cell(0u64, CellCoord.new(2u32, 6u32), "15")
+    wb.set_cell(0u64, CellCoord.new(7u32, 3u32), "=T.TEST(F1:F3, G1:G3, 0, 2)")
+    wb.set_cell(0u64, CellCoord.new(8u32, 3u32), "=T.TEST(F1:F3, G1:G3, 2, -1)")
+    assert wb.get_value(0u64, CellCoord.new(7u32, 3u32)) == .Error { e: .Num }
+    assert wb.get_value(0u64, CellCoord.new(8u32, 3u32)) == .Error { e: .Num }
+
+    // 6. sort_f64_vec large array sorting accuracy
+    let xs: Vec<f64> = []
+    let seed: u64 = 123456789u64
+    let sum_before: f64 = 0.0
+    let idx: u64 = 0u64
+    while idx < 2000u64 {
+        seed = (seed * 1103515245u64 + 12345u64) & 0x7fff_ffffu64
+        let v = ((seed % 10000u64).to_f64() - 5000.0) * 0.25
+        xs.push(v)
+        sum_before += v
+        idx += 1u64
+    }
+    xs.push(-9999.5)
+    xs.push(9999.5)
+    xs.push(0.0)
+    sum_before += 0.0
+    sort_f64_vec(mut xs)
+    assert xs.len() == 2003u64
+    assert xs[0u64] == -9999.5
+    assert xs[2002u64] == 9999.5
+    let sum_after: f64 = 0.0
+    let i: u64 = 0u64
+    while i < xs.len() {
+        sum_after += xs[i]
+        if i > 0u64 {
+            assert xs[i - 1u64] <= xs[i]
+        }
+        i += 1u64
+    }
+    assert std.f64.abs(sum_after - sum_before) < 1e-6
+
+    // 7. Complex engineering 'j' suffix preserved across IM* arithmetic
+    wb.set_cell(0u64, CellCoord.new(9u32, 0u32), "=COMPLEX(30, 40, \"j\")")
+    wb.set_cell(0u64, CellCoord.new(9u32, 1u32), "=IMSUM(A10, COMPLEX(10, -15, \"j\"))")
+    wb.set_cell(0u64, CellCoord.new(9u32, 2u32), "=IMCONJUGATE(A10)")
+    assert wb.get_value(0u64, CellCoord.new(9u32, 0u32)) == .Text { s: "30+40j" }
+    assert wb.get_value(0u64, CellCoord.new(9u32, 1u32)) == .Text { s: "40+25j" }
+    assert wb.get_value(0u64, CellCoord.new(9u32, 2u32)) == .Text { s: "30-40j" }
+
+    // 8. Relative numeric comparison preserves tiny scientific p-values while keeping 0.1+0.2=0.3
+    wb.set_cell(0u64, CellCoord.new(10u32, 0u32), "=(0.1 + 0.2) = 0.3")
+    wb.set_cell(0u64, CellCoord.new(10u32, 1u32), "=ABS(NORM.INV(0.975, 0, 1) - 1.959963984540054) < 1e-12")
+    wb.set_cell(0u64, CellCoord.new(10u32, 2u32), "=4.7e-18 > 0")
+    assert wb.get_value(0u64, CellCoord.new(10u32, 0u32)) == .Bool { b: true }
+    assert wb.get_value(0u64, CellCoord.new(10u32, 1u32)) == .Bool { b: true }
+    assert wb.get_value(0u64, CellCoord.new(10u32, 2u32)) == .Bool { b: true }
+}

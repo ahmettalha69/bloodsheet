@@ -342,8 +342,3 @@ pub fn format_excel_date_iso_ex(serial: f64, date1904: bool) -> str {
         .Err(_) => format_number(serial),
     }
 }
-
-/// Formats an Excel serial date (1900 system) as `YYYY-MM-DD`.
-pub fn format_excel_date_iso(serial: f64) -> str {
-    format_excel_date_iso_ex(serial, false)
-}

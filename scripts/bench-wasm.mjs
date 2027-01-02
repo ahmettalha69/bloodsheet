@@ -1,38 +1,8 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import assert from 'node:assert/strict'
+import { loadBloodSheetWasm } from './lib/wasm.mjs'
 
-const wasmPath = resolve('dist/surface.wasm')
-const wasmBytes = readFileSync(wasmPath)
-const { module, instance } = await WebAssembly.instantiate(wasmBytes, {})
-assert.equal(WebAssembly.Module.imports(module).length, 0, 'Wasm module must have zero imports')
-const e = instance.exports
-const encoder = new TextEncoder()
-
-function alloc(n) {
-  const ptr = e.blood_alloc(Math.max(1, n), 16) >>> 0
-  assert(ptr > 0, `blood_alloc(${n}) failed`)
-  return ptr
-}
-
-if (typeof e.__wasm_call_ctors === 'function') e.__wasm_call_ctors()
-
-function openSurface() {
-  const handle = e.open_surface(1280, 800, 1)
-  assert(handle !== 0n, 'open_surface failed')
-  return handle
-}
-
-function withU8(u8, fn) {
-  const ptr = alloc(u8.length)
-  try {
-    new Uint8Array(e.memory.buffer, ptr, u8.length).set(u8)
-    return fn(ptr, u8.length)
-  } finally {
-    e.blood_free(ptr, u8.length)
-  }
-}
+const { exports: e, encoder, openSurface, withBytes: withU8 } = await loadBloodSheetWasm()
 
 function makeCsv(rows) {
   const cats = ['A', 'B', 'C', 'D']

@@ -5,7 +5,6 @@ const PRECACHE_URLS = [
   './app_host.js',
   './abi.js',
   './trap.js',
-  './window.js',
   './render.js',
   './editor.js',
   './ui.wgsl',

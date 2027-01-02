@@ -8,15 +8,6 @@ pub struct GoalSeekResult {
     pub achieved_output: f64 = 0.0
 }
 
-priv fn trim_undo_to(mut wb: Workbook, target_len: u64) {
-    while wb.undo_stack.len() > target_len {
-        match try wb.undo_stack.pop() {
-            .Ok(_) => (),
-            .Err(_) => break,
-        }
-    }
-}
-
 /// Returns true when a cell label is an unambiguous table summary/total label
 /// (`TOPLAM`, `Genel Toplam`, `ÖZET`, `TOTAL`, `TOPLAM/ORT`, `TOPLAM:`, ...).
 /// Long real category names like `Toplam Kalite Ekibi` are deliberately NOT matched.
@@ -194,14 +185,14 @@ pub fn Workbook.goal_seek_sheets(
     let f0_opt = goal_seek_eval(mut wb, changing_sheet, changing_coord, target_sheet, target_coord, x0)
     let .Some(f0) = f0_opt else {
         wb.set_cell(changing_sheet, changing_coord, orig_raw)
-        trim_undo_to(mut wb, undo_len_before)
+        wb.trim_undo_to(undo_len_before)
         return GoalSeekResult {}
     }
     let scale_ref = if std.f64.abs(target_val) > std.f64.abs(f0) { std.f64.abs(target_val) } else { std.f64.abs(f0) }
     let tol: f64 = if scale_ref > 100.0 { scale_ref * 1e-7 } else { 1e-5 }
     if std.f64.abs(f0 - target_val) <= tol {
         wb.set_cell(changing_sheet, changing_coord, orig_raw)
-        trim_undo_to(mut wb, undo_len_before)
+        wb.trim_undo_to(undo_len_before)
         if changing_num is .None {
             // A blank/non-numeric input genuinely hit the target at x0 = 1.0: commit it as one clean Undo entry.
             wb.set_cell(changing_sheet, changing_coord, format_number(x0))
@@ -229,7 +220,7 @@ pub fn Workbook.goal_seek_sheets(
     }
     let .Some(f_cur0) = y_cur_opt else {
         wb.set_cell(changing_sheet, changing_coord, orig_raw)
-        trim_undo_to(mut wb, undo_len_before)
+        wb.trim_undo_to(undo_len_before)
         return GoalSeekResult {}
     }
     let y_cur = f_cur0 - target_val
@@ -293,12 +284,12 @@ pub fn Workbook.goal_seek_sheets(
     }
 
     // Restore original cell silently, then commit final solution ONLY if truly converged
-    trim_undo_to(mut wb, undo_len_before)
+    wb.trim_undo_to(undo_len_before)
     if converged {
         let near_int = std.f64.round(best_x)
         let clean_x = if std.f64.abs(best_x - near_int) < 1e-9 { near_int } else { best_x }
         wb.set_cell(changing_sheet, changing_coord, orig_raw)
-        trim_undo_to(mut wb, undo_len_before)
+        wb.trim_undo_to(undo_len_before)
         wb.set_cell(changing_sheet, changing_coord, format_number(clean_x))
         let final_out = match wb.get_value(target_sheet, target_coord) {
             .Number { v } => v,
@@ -307,7 +298,7 @@ pub fn Workbook.goal_seek_sheets(
         GoalSeekResult { converged: true, iterations: iters, found_input: clean_x, achieved_output: final_out }
     } else {
         wb.set_cell(changing_sheet, changing_coord, orig_raw)
-        trim_undo_to(mut wb, undo_len_before)
+        wb.trim_undo_to(undo_len_before)
         GoalSeekResult { converged: false, iterations: iters, found_input: x0, achieved_output: f0 }
     }
 }

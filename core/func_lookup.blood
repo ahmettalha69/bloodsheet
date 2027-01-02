@@ -1,0 +1,341 @@
+namespace core
+
+/// Evaluates lookup, logic, reference, and info functions
+/// (`IFNA`, `IFS`, `SWITCH`, `CHOOSE`, `INDEX`, `MATCH`, `HLOOKUP`, `IS*`, `ROW`/`COLUMN`/`ROWS`/`COLUMNS`, `LET`, `INDIRECT`, `OFFSET`).
+fn eval_lookup_ext(
+    wb: Workbook,
+    sheet_idx: u64,
+    eval_coord: CellCoord,
+    ast: FormulaAst,
+    fn_name: str,
+    args: [u32],
+    depth: u32,
+) -> Option<CellValue> {
+    if fn_name == "IFNA" {
+        if args.len() != 2u64 { return .Some(.Error { e: .Value }) }
+        let first = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if first is .Error { e: .Na } {
+            return .Some(eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32))
+        }
+        return .Some(first)
+    }
+    if fn_name == "IFS" {
+        if args.len() < 2u64 || (args.len() % 2u64) != 0u64 { return .Some(.Error { e: .Value }) }
+        let i: u64 = 0u64
+        while i < args.len() {
+            let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[i], depth + 1u32)
+            let b = try { cv.to_bool()? } catch { e => return .Some(.Error { e }) }
+            if b {
+                return .Some(eval_node(wb, sheet_idx, eval_coord, ast, args[i + 1u64], depth + 1u32))
+            }
+            i += 2u64
+        }
+        return .Some(.Error { e: .Na })
+    }
+    if fn_name == "SWITCH" {
+        if args.len() < 3u64 { return .Some(.Error { e: .Value }) }
+        let expr_v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if expr_v is .Error { e } { return .Some(.Error { e }) }
+        let i: u64 = 1u64
+        while i + 1u64 < args.len() {
+            let case_v = eval_node(wb, sheet_idx, eval_coord, ast, args[i], depth + 1u32)
+            if values_equal(expr_v, case_v) {
+                return .Some(eval_node(wb, sheet_idx, eval_coord, ast, args[i + 1u64], depth + 1u32))
+            }
+            i += 2u64
+        }
+        if i < args.len() {
+            return .Some(eval_node(wb, sheet_idx, eval_coord, ast, args[i], depth + 1u32))
+        }
+        return .Some(.Error { e: .Na })
+    }
+    if fn_name == "CHOOSE" {
+        if args.len() < 2u64 { return .Some(.Error { e: .Value }) }
+        let iv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        let idx_i = try { std.f64.trunc(iv.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+        if idx_i < 1i64 || idx_i.to_u64() >= args.len() {
+            return .Some(.Error { e: .Value })
+        }
+        return .Some(eval_node(wb, sheet_idx, eval_coord, ast, args[idx_i.to_u64()], depth + 1u32))
+    }
+    if fn_name == "INDEX" {
+        if args.len() < 2u64 || args.len() > 3u64 { return .Some(.Error { e: .Value }) }
+        if resolve_range_arg(wb, sheet_idx, ast, args[0u64]) is .Some(ref_pair) {
+            let r_sh = ref_pair.0
+            let rng = ref_pair.1
+            let rv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+            let r_i = try { std.f64.trunc(rv.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+            let rows_n = (rng.end.row - rng.start.row).to_i64() + 1i64
+            let cols_n = (rng.end.col - rng.start.col).to_i64() + 1i64
+            let c_i: i64 = if args.len() == 3u64 {
+                let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+                try { std.f64.trunc(cv.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+            } else {
+                if rows_n == 1i64 && cols_n > 1i64 {
+                    // 1D horizontal vector: INDEX(A1:E1, 3) indexes column 3
+                    let tmp = r_i
+                    r_i = 1i64
+                    tmp
+                } else {
+                    1i64
+                }
+            }
+            if r_i < 1i64 || r_i > rows_n || c_i < 1i64 || c_i > cols_n {
+                return .Some(.Error { e: .Ref })
+            }
+            let target_coord = CellCoord {
+                row: rng.start.row + (r_i - 1i64).to_u32(),
+                col: rng.start.col + (c_i - 1i64).to_u32(),
+            }
+            return .Some(wb.get_value(r_sh, target_coord))
+        }
+        if is_matrix_expr_node(ast, args[0u64]) {
+            let mat = match try eval_matrix_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32) {
+                .Ok(m) => move m,
+                .Err(e) => return .Some(.Error { e }),
+            }
+            let rows_n = mat.len().to_i64()
+            if rows_n == 0i64 { return .Some(.Error { e: .Value }) }
+            let cols_n = mat[0u64].len().to_i64()
+            if cols_n == 0i64 { return .Some(.Error { e: .Value }) }
+            let rv = eval_node(wb, sheet_idx, eval_coord, ast, args[1u64], depth + 1u32)
+            let r_i = try { std.f64.trunc(rv.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+            let c_i: i64 = if args.len() == 3u64 {
+                let cv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+                try { std.f64.trunc(cv.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+            } else {
+                if rows_n == 1i64 && cols_n > 1i64 {
+                    let tmp = r_i
+                    r_i = 1i64
+                    tmp
+                } else {
+                    1i64
+                }
+            }
+            if r_i < 0i64 || r_i > rows_n || c_i < 0i64 || c_i > cols_n {
+                return .Some(.Error { e: .Ref })
+            }
+            if r_i == 0i64 && c_i == 0i64 {
+                return .Some(mat[0u64][0u64].clone_val())
+            }
+            if r_i == 0i64 {
+                return .Some(mat[0u64][(c_i - 1i64).to_u64()].clone_val())
+            }
+            if c_i == 0i64 {
+                return .Some(mat[(r_i - 1i64).to_u64()][0u64].clone_val())
+            }
+            return .Some(mat[(r_i - 1i64).to_u64()][(c_i - 1i64).to_u64()].clone_val())
+        }
+        return .Some(.Error { e: .Value })
+    }
+    if fn_name == "MATCH" {
+        if args.len() < 2u64 || args.len() > 3u64 { return .Some(.Error { e: .Value }) }
+        let needle = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if needle is .Error { e } { return .Some(.Error { e }) }
+        let .Some((l_sh, l_rng)) = resolve_range_arg(wb, sheet_idx, ast, args[1u64]) else { return .Some(.Error { e: .Value }) }
+        let match_type: i64 = if args.len() == 3u64 {
+            let mv = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+            try { std.f64.trunc(mv.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+        } else {
+            1i64
+        }
+        // Sparse O(populated) exact MATCH for large/full-column/full-row 1D vectors (e.g. MATCH(x, A:A, 0) at 100k rows)
+        let norm_m = l_rng.normalized()
+        let is_1d_col = norm_m.start.col == norm_m.end.col
+        let is_1d_row = norm_m.start.row == norm_m.end.row
+        if match_type == 0i64 && norm_m.cell_count() > 4096u64 && (is_1d_col || is_1d_row) && !values_equal(.Empty, needle) {
+            if l_sh >= wb.sheets.len() { return .Some(.Error { e: .Ref }) }
+            let best_off: Option<u64> = .None
+            let ckeys = wb.sheets[l_sh].cells.keys_view()
+            for pk in ckeys {
+                let co = CellCoord.unpack(pk)
+                if norm_m.contains(co) {
+                    let off: u64 = if is_1d_col {
+                        (co.row - norm_m.start.row).to_u64() + 1u64
+                    } else {
+                        (co.col - norm_m.start.col).to_u64() + 1u64
+                    }
+                    let earlier = match best_off {
+                        .None => true,
+                        .Some(bo) => off < bo,
+                    }
+                    if earlier {
+                        let v = wb.get_value(l_sh, co)
+                        let matched = match needle {
+                            .Text { s } => if has_wildcard(s) { matches_criteria_eq(v, s) } else { values_equal(v, needle) },
+                            _ => values_equal(v, needle),
+                        }
+                        if matched {
+                            best_off = .Some(off)
+                        }
+                    }
+                }
+            }
+            let skeys = wb.sheets[l_sh].spill_cells.keys_view()
+            for pk in skeys {
+                if wb.sheets[l_sh].cells.contains(pk) { continue }
+                let co = CellCoord.unpack(pk)
+                if norm_m.contains(co) {
+                    let off: u64 = if is_1d_col {
+                        (co.row - norm_m.start.row).to_u64() + 1u64
+                    } else {
+                        (co.col - norm_m.start.col).to_u64() + 1u64
+                    }
+                    let earlier = match best_off {
+                        .None => true,
+                        .Some(bo) => off < bo,
+                    }
+                    if earlier {
+                        let v = wb.get_value(l_sh, co)
+                        let matched = match needle {
+                            .Text { s } => if has_wildcard(s) { matches_criteria_eq(v, s) } else { values_equal(v, needle) },
+                            _ => values_equal(v, needle),
+                        }
+                        if matched {
+                            best_off = .Some(off)
+                        }
+                    }
+                }
+            }
+            if best_off is .Some(bo) {
+                return .Some(.Number { v: bo.to_f64() })
+            }
+            return .Some(.Error { e: .Na })
+        }
+        let vals = try { eval_range_coords(wb, l_sh, l_rng)? } catch { e => return .Some(.Error { e }) }
+        if match_type == 0i64 {
+            let i: u64 = 0u64
+            while i < vals.len() {
+                let matched = match needle {
+                    .Text { s } => if has_wildcard(s) { matches_criteria_eq(vals[i], s) } else { values_equal(vals[i], needle) },
+                    _ => values_equal(vals[i], needle),
+                }
+                if matched {
+                    return .Some(.Number { v: (i + 1u64).to_f64() })
+                }
+                i += 1u64
+            }
+            return .Some(.Error { e: .Na })
+        }
+        if match_type > 0i64 {
+            let best: Option<u64> = .None
+            let i: u64 = 0u64
+            while i < vals.len() {
+                if compare_values(vals[i], needle) <= 0i32 {
+                    best = .Some(i + 1u64)
+                }
+                i += 1u64
+            }
+            return .Some(if best is .Some(b) { .Number { v: b.to_f64() } } else { .Error { e: .Na } })
+        }
+        // match_type < 0 (descending: smallest value >= needle)
+        let best_d: Option<u64> = .None
+        let i: u64 = 0u64
+        while i < vals.len() {
+            if compare_values(vals[i], needle) >= 0i32 {
+                best_d = .Some(i + 1u64)
+            }
+            i += 1u64
+        }
+        return .Some(if best_d is .Some(b) { .Number { v: b.to_f64() } } else { .Error { e: .Na } })
+    }
+    if fn_name == "HLOOKUP" {
+        if args.len() < 3u64 || args.len() > 4u64 { return .Some(.Error { e: .Value }) }
+        let needle = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if needle is .Error { e } { return .Some(.Error { e }) }
+        let .Some((sh_idx, norm)) = resolve_range_arg(wb, sheet_idx, ast, args[1u64]) else { return .Some(.Error { e: .Value }) }
+        let row_idx_v = eval_node(wb, sheet_idx, eval_coord, ast, args[2u64], depth + 1u32)
+        let row_idx_i = try { std.f64.floor(row_idx_v.to_number()?).to_i64() } catch { e => return .Some(.Error { e }) }
+        let height_rows = (norm.end.row - norm.start.row).to_i64() + 1i64
+        if row_idx_i < 1i64 || row_idx_i > height_rows {
+            return .Some(.Error { e: .Ref })
+        }
+        let approx = if args.len() == 4u64 {
+            let av = eval_node(wb, sheet_idx, eval_coord, ast, args[3u64], depth + 1u32)
+            try { av.to_bool()? } catch { e => return .Some(.Error { e }) }
+        } else {
+            true
+        }
+        let ret_row = norm.start.row + (row_idx_i - 1i64).to_u32()
+        let best_col: Option<u32> = .None
+        let c = norm.start.col
+        while c <= norm.end.col {
+            let k = wb.get_value(sh_idx, CellCoord { row: norm.start.row, col: c })
+            if values_equal(k, needle) {
+                return .Some(wb.get_value(sh_idx, CellCoord { row: ret_row, col: c }))
+            }
+            if approx && compare_values(k, needle) <= 0i32 {
+                best_col = .Some(c)
+            }
+            c += 1u32
+        }
+        if approx {
+            if best_col is .Some(bc) {
+                return .Some(wb.get_value(sh_idx, CellCoord { row: ret_row, col: bc }))
+            }
+        }
+        return .Some(.Error { e: .Na })
+    }
+    if fn_name == "ISBLANK" {
+        if args.len() != 1u64 { return .Some(.Error { e: .Value }) }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        return .Some(.Bool { b: v is .Empty })
+    }
+    if fn_name == "ISERROR" {
+        if args.len() != 1u64 { return .Some(.Error { e: .Value }) }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        return .Some(.Bool { b: v is .Error { .. } })
+    }
+    if fn_name == "ISNUMBER" {
+        if args.len() != 1u64 { return .Some(.Error { e: .Value }) }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        return .Some(.Bool { b: v is .Number { .. } })
+    }
+    if fn_name == "ISTEXT" {
+        if args.len() != 1u64 { return .Some(.Error { e: .Value }) }
+        let v = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        return .Some(.Bool { b: v is .Text { .. } })
+    }
+    if fn_name == "ROW" {
+        if args.len() == 0u64 {
+            return .Some(.Number { v: (eval_coord.row + 1u32).to_f64() })
+        }
+        if args.len() != 1u64 { return .Some(.Error { e: .Value }) }
+        let .Some((_, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Some(.Error { e: .Value }) }
+        return .Some(.Number { v: (rng.start.row + 1u32).to_f64() })
+    }
+    if fn_name == "COLUMN" {
+        if args.len() == 0u64 {
+            return .Some(.Number { v: (eval_coord.col + 1u32).to_f64() })
+        }
+        if args.len() != 1u64 { return .Some(.Error { e: .Value }) }
+        let .Some((_, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Some(.Error { e: .Value }) }
+        return .Some(.Number { v: (rng.start.col + 1u32).to_f64() })
+    }
+    if fn_name == "ROWS" {
+        if args.len() != 1u64 { return .Some(.Error { e: .Value }) }
+        let .Some((_, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Some(.Error { e: .Value }) }
+        return .Some(.Number { v: ((rng.end.row - rng.start.row) + 1u32).to_f64() })
+    }
+    if fn_name == "COLUMNS" {
+        if args.len() != 1u64 { return .Some(.Error { e: .Value }) }
+        let .Some((_, rng)) = resolve_range_arg(wb, sheet_idx, ast, args[0u64]) else { return .Some(.Error { e: .Value }) }
+        return .Some(.Number { v: ((rng.end.col - rng.start.col) + 1u32).to_f64() })
+    }
+    if fn_name == "LET" {
+        return .Some(eval_let_call(wb, sheet_idx, eval_coord, ast, args, depth))
+    }
+    if fn_name == "INDIRECT" {
+        if args.len() < 1u64 || args.len() > 2u64 { return .Some(.Error { e: .Value }) }
+        let sv = eval_node(wb, sheet_idx, eval_coord, ast, args[0u64], depth + 1u32)
+        if sv is .Error { e } { return .Some(.Error { e }) }
+        let .Some((sh, rng)) = parse_indirect_target(wb, sheet_idx, sv.to_text()) else { return .Some(.Error { e: .Ref }) }
+        return .Some(wb.get_value(sh, rng.start))
+    }
+    if fn_name == "OFFSET" {
+        let .Some((sh, rng)) = resolve_offset_target(wb, sheet_idx, eval_coord, ast, args, depth) else { return .Some(.Error { e: .Ref }) }
+        return .Some(wb.get_value(sh, rng.start))
+    }
+
+    .None
+}

@@ -184,12 +184,6 @@ pub fn Workbook.toggle_row_group_at(mut wb: Workbook, sheet_idx: u64, row: u32) 
     .Some(next_c)
 }
 
-pub fn Workbook.clear_row_groups(mut wb: Workbook, sheet_idx: u64) {
-    if sheet_idx >= wb.sheets.len() { return }
-    wb.sheets[sheet_idx].row_groups.clear()
-    wb.edit_rev += 1u64
-}
-
 /// Sheet protection & cell unlock helpers (Excel model: cells locked by default when sheet is protected).
 pub fn Workbook.is_sheet_protected(wb: Workbook, sheet_idx: u64) -> bool {
     sheet_idx < wb.sheets.len() && wb.sheets[sheet_idx].protected

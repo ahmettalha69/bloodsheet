@@ -670,14 +670,15 @@ priv fn parse_primary(mut p: Parser, depth: u32) -> u32 fails { CellError } {
                     fail .Parse
                 }
                 p.bump()
-                return p.emit(.Call { name: strip_fn_prefixes(ascii_upper(ident)), args })?
+                return p.emit(.Call { name: strip_fn_prefixes(fold_fn_name(ident)), args })?
             }
             p.bump()
-            let up = ascii_upper(ident)
-            if up == "TRUE" || ident == "DOĞRU" || ident == "doğru" {
+            let up_ascii = ascii_upper(ident)
+            let up_tr = to_upper_tr(ident)
+            if up_ascii == "TRUE" || up_tr == "DOĞRU" {
                 return p.emit(.Bool { b: true })?
             }
-            if up == "FALSE" || ident == "YANLIŞ" || ident == "yanlış" {
+            if up_ascii == "FALSE" || up_tr == "YANLIŞ" {
                 return p.emit(.Bool { b: false })?
             }
             parse_ref_or_range(mut p, .None, ident)?
@@ -1333,146 +1334,6 @@ pub fn shift_formula_structural(raw: str, same_sheet: bool, target_sheet_name: s
     out.to_str() ?? raw.clone()
 }
 
-/// Translates Turkish spreadsheet function names to canonical Excel OOXML English names
-/// without rewriting distinct Excel functions (e.g., keeping `CEILING`, `CONCATENATE`, `TDIST` intact).
-pub fn export_fn_name_tr_to_en(upper_clean: str) -> str {
-    if upper_clean == "TOPLA" { return "SUM" }
-    if upper_clean == "AVG" || upper_clean == "ORTALAMA" { return "AVERAGE" }
-    if upper_clean == "MAK" { return "MAX" }
-    if upper_clean == "SAY" { return "COUNT" }
-    if upper_clean == "BAĞ_DEĞ_DOLU_SAY" || upper_clean == "BAG_DEG_DOLU_SAY" { return "COUNTA" }
-    if upper_clean == "BOŞLUKSAY" || upper_clean == "BOSLUKSAY" { return "COUNTBLANK" }
-    if upper_clean == "EĞER" || upper_clean == "EGER" { return "IF" }
-    if upper_clean == "VE" { return "AND" }
-    if upper_clean == "VEYA" { return "OR" }
-    if upper_clean == "DEĞİL" || upper_clean == "DEGIL" { return "NOT" }
-    if upper_clean == "EĞERHATA" || upper_clean == "EGERHATA" { return "IFERROR" }
-    if upper_clean == "EĞERYOKSA" || upper_clean == "EGERYOKSA" { return "IFNA" }
-    if upper_clean == "ÇOKEĞER" || upper_clean == "COKEGER" { return "IFS" }
-    if upper_clean == "YUVARLA" { return "ROUND" }
-    if upper_clean == "MUTLAK" { return "ABS" }
-    if upper_clean == "TABANAYUVARLA" { return "FLOOR" }
-    if upper_clean == "TAVANAYUVARLA" { return "CEILING" }
-    if upper_clean == "KAREKÖK" || upper_clean == "KAREKOK" { return "SQRT" }
-    if upper_clean == "KUVVET" { return "POWER" }
-    if upper_clean == "UZUNLUK" { return "LEN" }
-    if upper_clean == "BİRLEŞTİR" || upper_clean == "BIRLESTIR" { return "CONCAT" }
-    if upper_clean == "BÜYÜKHARF" || upper_clean == "BUYUKHARF" { return "UPPER" }
-    if upper_clean == "KÜÇÜKHARF" || upper_clean == "KUCUKHARF" { return "LOWER" }
-    if upper_clean == "KIRP" { return "TRIM" }
-    if upper_clean == "DÜŞEYARA" || upper_clean == "DUSEYARA" { return "VLOOKUP" }
-    if upper_clean == "YATAYARA" { return "HLOOKUP" }
-    if upper_clean == "ÇAPRAZARA" || upper_clean == "CAPRAZARA" { return "XLOOKUP" }
-    if upper_clean == "İNDİS" || upper_clean == "INDIS" { return "INDEX" }
-    if upper_clean == "KAÇINCI" || upper_clean == "KACINCI" { return "MATCH" }
-    if upper_clean == "ELEMAN" { return "CHOOSE" }
-    if upper_clean == "ETOPLA" { return "SUMIF" }
-    if upper_clean == "ÇOKETOPLA" || upper_clean == "COKETOPLA" { return "SUMIFS" }
-    if upper_clean == "EĞERSAY" || upper_clean == "EGERSAY" { return "COUNTIF" }
-    if upper_clean == "ÇOKEĞERSAY" || upper_clean == "COKEGERSAY" { return "COUNTIFS" }
-    if upper_clean == "EĞERORTALAMA" || upper_clean == "EGERORTALAMA" { return "AVERAGEIF" }
-    if upper_clean == "ÇOKEĞERORTALAMA" || upper_clean == "COKEGERORTALAMA" { return "AVERAGEIFS" }
-    if upper_clean == "ÇOKMAK" || upper_clean == "COKMAK" { return "MAXIFS" }
-    if upper_clean == "ÇOKMİN" || upper_clean == "COKMIN" { return "MINIFS" }
-    if upper_clean == "TARİH" || upper_clean == "TARIH" { return "DATE" }
-    if upper_clean == "ZAMAN" { return "TIME" }
-    if upper_clean == "BUGÜN" || upper_clean == "BUGUN" { return "TODAY" }
-    if upper_clean == "ŞİMDİ" || upper_clean == "SIMDI" { return "NOW" }
-    if upper_clean == "YIL" { return "YEAR" }
-    if upper_clean == "AY" { return "MONTH" }
-    if upper_clean == "GÜN" || upper_clean == "GUN" { return "DAY" }
-    if upper_clean == "HAFTANINGÜNÜ" || upper_clean == "HAFTANINGUNU" { return "WEEKDAY" }
-    if upper_clean == "SERİTARİH" || upper_clean == "SERITARIH" { return "EDATE" }
-    if upper_clean == "SERİAY" || upper_clean == "SERIAY" { return "EOMONTH" }
-    if upper_clean == "TAMİŞGÜNÜ" || upper_clean == "TAMISGUNU" { return "NETWORKDAYS" }
-    if upper_clean == "TARİHSAYISI" || upper_clean == "TARIHSAYISI" { return "DATEVALUE" }
-    if upper_clean == "EBOŞSA" || upper_clean == "EBOSSA" { return "ISBLANK" }
-    if upper_clean == "EHATALIYSA" { return "ISERROR" }
-    if upper_clean == "ESAYIYSA" { return "ISNUMBER" }
-    if upper_clean == "EMETİNSE" || upper_clean == "EMETINSE" { return "ISTEXT" }
-    if upper_clean == "SATIR" { return "ROW" }
-    if upper_clean == "SÜTUN" || upper_clean == "SUTUN" { return "COLUMN" }
-    if upper_clean == "SATIRSAY" { return "ROWS" }
-    if upper_clean == "SÜTUNSAY" || upper_clean == "SUTUNSAY" { return "COLUMNS" }
-    if upper_clean == "SOLDAN" { return "LEFT" }
-    if upper_clean == "SAĞDAN" || upper_clean == "SAGDAN" { return "RIGHT" }
-    if upper_clean == "PARÇAAL" || upper_clean == "PARCAAL" { return "MID" }
-    if upper_clean == "BUL" { return "FIND" }
-    if upper_clean == "MBUL" { return "SEARCH" }
-    if upper_clean == "YERİNEKOY" || upper_clean == "YERINEKOY" { return "SUBSTITUTE" }
-    if upper_clean == "DEĞİŞTİR" || upper_clean == "DEGISTIR" { return "REPLACE" }
-    if upper_clean == "METİNBİRLEŞTİR" || upper_clean == "METINBIRLESTIR" { return "TEXTJOIN" }
-    if upper_clean == "SAYIYAÇEVİR" || upper_clean == "SAYIYACEVIR" { return "VALUE" }
-    if upper_clean == "METNEÇEVİR" || upper_clean == "METNECEVIR" { return "TEXT" }
-    if upper_clean == "YİNELE" || upper_clean == "YINELE" { return "REPT" }
-    if upper_clean == "YAZIM.DÜZENİ" || upper_clean == "YAZIM.DUZENI" { return "PROPER" }
-    if upper_clean == "ORTANCA" { return "MEDIAN" }
-    if upper_clean == "ENÇOK_OLAN" { return "MODE.SNGL" }
-    if upper_clean == "STDSAPMA" { return "STDEV.S" }
-    if upper_clean == "TOPLA.ÇARPIM" || upper_clean == "TOPLA.CARPIM" { return "SUMPRODUCT" }
-    if upper_clean == "ALTTOPLAM" { return "SUBTOTAL" }
-    if upper_clean == "TAMSAYI" { return "INT" }
-    if upper_clean == "İŞARET" || upper_clean == "ISARET" { return "SIGN" }
-    if upper_clean == "DEVRESEL_ÖDEME" || upper_clean == "DEVRESEL_ODEME" { return "PMT" }
-    if upper_clean == "GD" { return "FV" }
-    if upper_clean == "BD" { return "PV" }
-    if upper_clean == "NBD" { return "NPV" }
-    if upper_clean == "İÇ_VERİM_ORANI" || upper_clean == "IC_VERIM_ORANI" { return "IRR" }
-    if upper_clean == "FAİZORANI" || upper_clean == "FAIZORANI" { return "RATE" }
-    if upper_clean == "DÖNEM_SAYISI" || upper_clean == "DONEM_SAYISI" || upper_clean == "TAKSİTSAYISI" || upper_clean == "TAKSITSAYISI" { return "NPER" }
-    if upper_clean == "FAİZTUTARI" || upper_clean == "FAIZTUTARI" { return "IPMT" }
-    if upper_clean == "ANA_PARA_ÖDEMESİ" || upper_clean == "ANAPARAODEMESI" { return "PPMT" }
-    if upper_clean == "TOPFAİZÖDEME" || upper_clean == "TOPFAIZODEME" { return "CUMIPMT" }
-    if upper_clean == "TOPANAPARA" { return "CUMPRINC" }
-    if upper_clean == "ETKİN" || upper_clean == "ETKIN" { return "EFFECT" }
-    if upper_clean == "NOMİNAL" { return "NOMINAL" }
-    if upper_clean == "D_İÇ_VERİM_ORANI" || upper_clean == "DICVERIMORANI" { return "MIRR" }
-    if upper_clean == "DA" { return "SLN" }
-    if upper_clean == "AZALANBAKİYE" || upper_clean == "AZALANBAKIYE" { return "DB" }
-    if upper_clean == "ÇİFTAZALANBAKİYE" || upper_clean == "CIFTAZALANBAKIYE" { return "DDB" }
-    if upper_clean == "YILORAN" { return "YEARFRAC" }
-    if upper_clean == "GÜN360" || upper_clean == "GUN360" { return "DAYS360" }
-    if upper_clean == "FİLTRE" || upper_clean == "FILTRE" { return "FILTER" }
-    if upper_clean == "BENZERSİZ" || upper_clean == "BENZERSIZ" { return "UNIQUE" }
-    if upper_clean == "SIRALA" { return "SORT" }
-    if upper_clean == "SIRA" { return "SEQUENCE" }
-    if upper_clean == "MİNİGRAFİK" || upper_clean == "MINIGRAFIK" { return "SPARKLINE" }
-    if upper_clean == "NORM.DAĞ" || upper_clean == "NORM.DAG" || upper_clean == "NORMDAĞ" { return "NORM.DIST" }
-    if upper_clean == "NORM.TERS" || upper_clean == "NORMTERS" { return "NORM.INV" }
-    if upper_clean == "TAHMİN" || upper_clean == "TAHMIN" { return "FORECAST.LINEAR" }
-    if upper_clean == "KORELASYON" { return "CORREL" }
-    if upper_clean == "EĞİM" || upper_clean == "EGIM" { return "SLOPE" }
-    if upper_clean == "KESME" { return "INTERCEPT" }
-    if upper_clean == "RKARE" { return "RSQ" }
-    if upper_clean == "DETERMİNANT" || upper_clean == "DETERMINANT" { return "MDETERM" }
-    if upper_clean == "DİZİ_TERS" || upper_clean == "DIZI_TERS" { return "MINVERSE" }
-    if upper_clean == "DÇARP" || upper_clean == "DCARP" { return "MMULT" }
-    if upper_clean == "DEVRİK_DÖNÜŞÜM" || upper_clean == "DEVRIK_DONUSUM" { return "TRANSPOSE" }
-    if upper_clean == "BÜYÜK" || upper_clean == "BUYUK" { return "LARGE" }
-    if upper_clean == "KÜÇÜK" || upper_clean == "KUCUK" { return "SMALL" }
-    if upper_clean == "DÖRTTEBİR" || upper_clean == "DORTTEBIR" { return "QUARTILE.INC" }
-    if upper_clean == "DOLAYLI" { return "INDIRECT" }
-    if upper_clean == "KAYDIR" { return "OFFSET" }
-    if upper_clean == "DÜŞEYYIĞ" || upper_clean == "DUSEYYIG" { return "VSTACK" }
-    if upper_clean == "YATAYYIĞ" || upper_clean == "YATAYYIG" { return "HSTACK" }
-    if upper_clean == "SÜTUNA" || upper_clean == "SUTUNA" { return "TOCOL" }
-    if upper_clean == "SATIRA" { return "TOROW" }
-    if upper_clean == "AL" { return "TAKE" }
-    if upper_clean == "BIRAK" { return "DROP" }
-    if upper_clean == "SÜTUNSEÇ" || upper_clean == "SUTUNSEC" { return "CHOOSECOLS" }
-    if upper_clean == "SATIRSEÇ" || upper_clean == "SATIRSEC" { return "CHOOSEROWS" }
-    if upper_clean == "T.TESTİ" { return "T.TEST" }
-    if upper_clean == "GÜVENİLİRLİK.NORM" || upper_clean == "GUVENILIRLIK.NORM" { return "CONFIDENCE.NORM" }
-    if upper_clean == "GÜVENİLİRLİK.T" || upper_clean == "GUVENILIRLIK.T" { return "CONFIDENCE.T" }
-    if upper_clean == "ÇARPIKLIK" || upper_clean == "CARPIKLIK" { return "SKEW" }
-    if upper_clean == "BASIKLIK" { return "KURT" }
-    if upper_clean == "KOVARYANS.P" { return "COVARIANCE.P" }
-    if upper_clean == "KOVARYANS.S" { return "COVARIANCE.S" }
-    if upper_clean == "STHYX" { return "STEYX" }
-    if upper_clean == "KARMAŞIK" || upper_clean == "KARMASIK" { return "COMPLEX" }
-    upper_clean.clone()
-}
-
 priv fn ooxml_fn_prefix(en_upper: str) -> str {
     if en_upper == "FILTER" || en_upper == "SORT" {
         return "_xlfn._xlws."
@@ -1766,9 +1627,7 @@ pub fn to_ooxml_formula(expr: str) -> str {
                 j += 1u64
             }
             if j < n && expr.byte(j) == 40u8 {
-                let up = ascii_upper(tok)
-                let stripped = strip_fn_prefixes(up)
-                let en = export_fn_name_tr_to_en(stripped)
+                let en = export_fn_name_tr_to_en(tok)
                 let pfx = ooxml_fn_prefix(en)
                 out.push_str(pfx)
                 out.push_str(en)
@@ -1776,11 +1635,12 @@ pub fn to_ooxml_formula(expr: str) -> str {
                 i = j
                 continue
             }
-            if tok == "DOĞRU" || tok == "doğru" {
+            let up_tr = to_upper_tr(tok)
+            if up_tr == "DOĞRU" {
                 out.push_str("TRUE")
                 continue
             }
-            if tok == "YANLIŞ" || tok == "yanlış" {
+            if up_tr == "YANLIŞ" {
                 out.push_str("FALSE")
                 continue
             }

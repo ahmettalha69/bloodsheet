@@ -39,20 +39,22 @@ try {
         }
     }
 
-    $vendorFiles = @("abi.js", "trap.js", "window.js", "render.js", "editor.js", "ui.wgsl")
+    $vendorFiles = @("abi.js", "trap.js", "render.js", "editor.js", "ui.wgsl")
     foreach ($f in $vendorFiles) {
         $src = Join-Path $root "host\vendor\$f"
-        if (Test-Path $src) {
-            Copy-Item -Force $src (Join-Path $dist $f)
+        if (-not (Test-Path $src)) {
+            throw "Missing vendor asset: $src"
         }
+        Copy-Item -Force $src (Join-Path $dist $f)
     }
 
     $hostFiles = @("index.html", "app_host.js", "manifest.webmanifest", "icon.svg")
     foreach ($f in $hostFiles) {
         $src = Join-Path $root "host\$f"
-        if (Test-Path $src) {
-            Copy-Item -Force $src (Join-Path $dist $f)
+        if (-not (Test-Path $src)) {
+            throw "Missing host asset: $src"
         }
+        Copy-Item -Force $src (Join-Path $dist $f)
     }
 
     # Compute deterministic SHA-256 content hash over all precached dist/ assets
@@ -90,6 +92,9 @@ try {
         throw "host/sw.js is missing __BUILD_HASH__ placeholder"
     }
     $swStamped = $swText.Replace('__BUILD_HASH__', $buildHash)
+    if ($swStamped -match '__BUILD_HASH__' -or $swStamped -notmatch "CACHE_NAME\s*=\s*'bloodsheet-[0-9a-f]{12}'") {
+        throw "Failed to stamp valid CACHE_NAME into dist/sw.js"
+    }
     [System.IO.File]::WriteAllText($swDst, $swStamped, (New-Object System.Text.UTF8Encoding($false)))
 
     $wasmFile = Get-Item (Join-Path $dist "surface.wasm") -ErrorAction SilentlyContinue

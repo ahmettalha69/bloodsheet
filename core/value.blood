@@ -62,6 +62,51 @@ pub fn ascii_upper(s: str) -> str {
     out.to_str() ?? s.clone()
 }
 
+/// Encodes a single Unicode scalar codepoint into a UTF-8 `Bytes` buffer.
+pub fn push_utf8_codepoint(mut out: std.bytes.Bytes, ch: u32) {
+    if ch < 0x80u32 {
+        out.push_byte(ch.to_u8())
+    } else if ch < 0x800u32 {
+        out.push_byte((0xc0u32 | (ch >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+    } else if ch < 0x10000u32 {
+        out.push_byte((0xe0u32 | (ch >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
+        out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+    } else {
+        out.push_byte((0xf0u32 | (ch >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((ch >> 12u32) & 0x3fu32)).to_u8())
+        out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
+        out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+    }
+}
+
+/// Folds ASCII letters and Turkish diacritics (`ğ/Ğ, ü/Ü, ş/Ş, ö/Ö, ç/Ç, ı/İ`) to uppercase ASCII
+/// for case- and diacritic-insensitive spreadsheet function name dispatch.
+pub fn fold_fn_name(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for ch: u32 in s.chars() {
+        if ch >= 97u32 && ch <= 122u32 {
+            out.push_byte((ch - 32u32).to_u8())
+        } else if ch == 0x0130u32 || ch == 0x0131u32 {
+            out.push_byte(73u8) // İ / ı -> I
+        } else if ch == 0x011eu32 || ch == 0x011fu32 {
+            out.push_byte(71u8) // Ğ / ğ -> G
+        } else if ch == 0x00dcu32 || ch == 0x00fcu32 {
+            out.push_byte(85u8) // Ü / ü -> U
+        } else if ch == 0x015eu32 || ch == 0x015fu32 {
+            out.push_byte(83u8) // Ş / ş -> S
+        } else if ch == 0x00d6u32 || ch == 0x00f6u32 {
+            out.push_byte(79u8) // Ö / ö -> O
+        } else if ch == 0x00c7u32 || ch == 0x00e7u32 {
+            out.push_byte(67u8) // Ç / ç -> C
+        } else {
+            push_utf8_codepoint(mut out, ch)
+        }
+    }
+    out.to_str() ?? ascii_upper(s)
+}
+
 pub fn to_upper_tr(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
     for ch in s.chars() {
@@ -90,20 +135,8 @@ pub fn to_upper_tr(s: str) -> str {
         } else if ch == 0x00e7u32 {
             // ç -> Ç
             out.push_str("Ç")
-        } else if ch < 128u32 {
-            out.push_byte(ch.to_u8())
-        } else if ch < 0x800u32 {
-            out.push_byte((0xc0u32 | (ch >> 6u32)).to_u8())
-            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
-        } else if ch < 0x10000u32 {
-            out.push_byte((0xe0u32 | (ch >> 12u32)).to_u8())
-            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
-            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
         } else {
-            out.push_byte((0xf0u32 | (ch >> 18u32)).to_u8())
-            out.push_byte((0x80u32 | ((ch >> 12u32) & 0x3fu32)).to_u8())
-            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
-            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+            push_utf8_codepoint(mut out, ch)
         }
     }
     out.to_str() ?? s.clone()
@@ -137,20 +170,8 @@ pub fn to_lower_tr(s: str) -> str {
         } else if ch == 0x00c7u32 {
             // Ç -> ç
             out.push_str("ç")
-        } else if ch < 128u32 {
-            out.push_byte(ch.to_u8())
-        } else if ch < 0x800u32 {
-            out.push_byte((0xc0u32 | (ch >> 6u32)).to_u8())
-            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
-        } else if ch < 0x10000u32 {
-            out.push_byte((0xe0u32 | (ch >> 12u32)).to_u8())
-            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
-            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
         } else {
-            out.push_byte((0xf0u32 | (ch >> 18u32)).to_u8())
-            out.push_byte((0x80u32 | ((ch >> 12u32) & 0x3fu32)).to_u8())
-            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
-            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+            push_utf8_codepoint(mut out, ch)
         }
     }
     out.to_str() ?? s.clone()
@@ -201,20 +222,8 @@ pub fn fold_lower_tr(s: str) -> str {
         } else if ch == 0x00dcu32 {
             // Ü -> ü
             out.push_str("ü")
-        } else if ch < 128u32 {
-            out.push_byte(ch.to_u8())
-        } else if ch < 0x800u32 {
-            out.push_byte((0xc0u32 | (ch >> 6u32)).to_u8())
-            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
-        } else if ch < 0x10000u32 {
-            out.push_byte((0xe0u32 | (ch >> 12u32)).to_u8())
-            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
-            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
         } else {
-            out.push_byte((0xf0u32 | (ch >> 18u32)).to_u8())
-            out.push_byte((0x80u32 | ((ch >> 12u32) & 0x3fu32)).to_u8())
-            out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3fu32)).to_u8())
-            out.push_byte((0x80u32 | (ch & 0x3fu32)).to_u8())
+            push_utf8_codepoint(mut out, ch)
         }
     }
     out.to_str() ?? ascii_lower(s)
@@ -428,14 +437,22 @@ pub fn parse_literal(raw: str) -> CellValue {
     .Text { s: raw.clone() }
 }
 
+priv fn nums_near_equal(x: f64, y: f64) -> bool {
+    if x == y { return true }
+    let ax = std.f64.abs(x)
+    let ay = std.f64.abs(y)
+    let scale = if ax > ay { ax } else { ay }
+    std.f64.abs(x - y) <= 1e-13 * scale
+}
+
 pub fn values_equal(a: CellValue, b: CellValue) -> bool {
     match (a, b) {
         (.Empty, .Empty) => true,
-        (.Number { v: x }, .Number { v: y }) => std.f64.abs(x - y) < 1e-12,
+        (.Number { v: x }, .Number { v: y }) => nums_near_equal(x, y),
         (.Bool { b: x }, .Bool { b: y }) => x == y,
         (.Text { s: x }, .Text { s: y }) => ascii_lower(x) == ascii_lower(y),
-        (.Empty, .Number { v }) => std.f64.abs(v) < 1e-12,
-        (.Number { v }, .Empty) => std.f64.abs(v) < 1e-12,
+        (.Empty, .Number { v }) => v == 0.0,
+        (.Number { v }, .Empty) => v == 0.0,
         (.Empty, .Text { s }) => s.is_empty(),
         (.Text { s }, .Empty) => s.is_empty(),
         (.Empty, .Bool { b: flag }) => !flag,
@@ -447,7 +464,7 @@ pub fn values_equal(a: CellValue, b: CellValue) -> bool {
 pub fn compare_values(a: CellValue, b: CellValue) -> i32 {
     match (a, b) {
         (.Number { v: x }, .Number { v: y }) => {
-            if std.f64.abs(x - y) < 1e-12 { 0i32 } else if x < y { -1i32 } else { 1i32 }
+            if nums_near_equal(x, y) { 0i32 } else if x < y { -1i32 } else { 1i32 }
         }
         (.Text { s: x }, .Text { s: y }) => {
             let lx = ascii_lower(x)
@@ -475,10 +492,10 @@ pub fn compare_formula_values(a: CellValue, b: CellValue) -> i32 {
     match (a, b) {
         (.Empty, .Empty) => 0i32,
         (.Empty, .Number { v }) => {
-            if std.f64.abs(v) < 1e-12 { 0i32 } else if 0.0 < v { -1i32 } else { 1i32 }
+            if v == 0.0 { 0i32 } else if 0.0 < v { -1i32 } else { 1i32 }
         }
         (.Number { v }, .Empty) => {
-            if std.f64.abs(v) < 1e-12 { 0i32 } else if v < 0.0 { -1i32 } else { 1i32 }
+            if v == 0.0 { 0i32 } else if v < 0.0 { -1i32 } else { 1i32 }
         }
         (.Empty, .Text { s }) => if s.is_empty() { 0i32 } else { -1i32 },
         (.Text { s }, .Empty) => if s.is_empty() { 0i32 } else { 1i32 },

@@ -1,14 +1,13 @@
 // Live human-like browser UI test for BloodSheet using the Industrial Engineering workbook.
 // Uses only Node built-ins + headless Edge/Chrome CDP against dist/.
-// Screenshots are saved strictly outside the repo in the requested scratch directory.
 // Run from repository root:
 //   node scripts/human-test-ie.mjs
 
-import http from 'node:http'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
+import { sleep, locateBrowser, startDistServer, waitForDevToolsEndpoint, resolvePageWebSocketUrl, createCdpSession, terminateBrowserProcess } from './lib/cdp.mjs'
 import assert from 'node:assert/strict'
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..')
@@ -16,228 +15,6 @@ const DIST_DIR = path.join(ROOT_DIR, 'dist')
 const XLSX_PATH = path.join(ROOT_DIR, 'examples', 'endustri_muhendisi_uretim_hatti.xlsx')
 const SHOTS_DIR = process.env.BLOODSHEET_SHOTS_DIR || path.join(os.tmpdir(), 'bloodsheet-ie-shots')
 
-const MIME_TYPES = Object.freeze({
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.wgsl': 'text/plain; charset=utf-8',
-  '.webmanifest': 'application/manifest+json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.json': 'application/json; charset=utf-8',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-  '.csv': 'text/csv; charset=utf-8',
-})
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-function locateBrowser() {
-  const candidates = []
-  if (process.env.BROWSER_BIN) candidates.push(process.env.BROWSER_BIN)
-  const pf = process.env.ProgramFiles || 'C:\\Program Files'
-  const pfx86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
-  const localApp = process.env.LOCALAPPDATA || ''
-  candidates.push(
-    path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    path.join(pfx86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    ...(localApp ? [path.join(localApp, 'Microsoft', 'Edge', 'Application', 'msedge.exe')] : []),
-    path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    path.join(pfx86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    ...(localApp ? [path.join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe')] : []),
-  )
-  for (const bin of candidates) {
-    if (bin && fs.existsSync(bin)) return bin
-  }
-  throw new Error(`No Edge/Chrome binary found. Checked: ${candidates.join(', ')}`)
-}
-
-function httpJsonRequest(port, reqPath, method = 'GET') {
-  return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, path: reqPath, method, timeout: 3000 }, (res) => {
-      const chunks = []
-      res.on('data', (c) => chunks.push(c))
-      res.on('end', () => {
-        try {
-          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-        } catch (err) {
-          reject(err)
-        }
-      })
-    })
-    req.on('timeout', () => req.destroy(new Error(`Timeout ${method} ${reqPath}`)))
-    req.on('error', reject)
-    req.end()
-  })
-}
-
-async function startDistServer(distDir) {
-  const distResolved = path.resolve(distDir)
-  const sockets = new Set()
-  const server = http.createServer((req, res) => {
-    let urlObj
-    try {
-      urlObj = new URL(req.url || '/', 'http://127.0.0.1')
-    } catch {
-      res.writeHead(400)
-      res.end('Bad Request')
-      return
-    }
-    const reqPathname = decodeURIComponent(urlObj.pathname === '/' ? '/index.html' : urlObj.pathname)
-    const rel = reqPathname.replace(/^[/\\]+/, '')
-    const fullPath = path.resolve(distResolved, rel)
-    const inside = fullPath === distResolved || fullPath.startsWith(distResolved + path.sep)
-    if (!inside || !fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
-      res.writeHead(404)
-      res.end('Not Found')
-      return
-    }
-    const ext = path.extname(fullPath).toLowerCase()
-    const body = fs.readFileSync(fullPath)
-    res.writeHead(200, {
-      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-      'Content-Length': body.length,
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'no-referrer',
-    })
-    if (req.method === 'HEAD') res.end()
-    else res.end(body)
-  })
-  server.on('connection', (sock) => {
-    sockets.add(sock)
-    sock.on('close', () => sockets.delete(sock))
-  })
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolve)
-  })
-  const port = server.address().port
-  return {
-    port,
-    origin: `http://127.0.0.1:${port}`,
-    async close() {
-      for (const s of sockets) {
-        try { s.destroy() } catch {}
-      }
-      sockets.clear()
-      await new Promise((resolve) => server.close(() => resolve()))
-    },
-  }
-}
-
-function waitForDevToolsEndpoint(child, timeoutMs = 15000) {
-  return new Promise((resolve, reject) => {
-    let stderrText = ''
-    let settled = false
-    const timer = setTimeout(() => {
-      if (settled) return
-      settled = true
-      reject(new Error(`Timed out waiting for DevTools URL:\n${stderrText}`))
-    }, timeoutMs)
-    const onData = (chunk) => {
-      stderrText += chunk.toString('utf8')
-      const m = stderrText.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/[^\s\r\n]+)/)
-      if (m && !settled) {
-        settled = true
-        clearTimeout(timer)
-        child.stderr.off('data', onData)
-        resolve({ debugPort: Number(m[2]) })
-      }
-    }
-    child.stderr.on('data', onData)
-    child.once('exit', (code) => {
-      if (!settled) {
-        settled = true
-        clearTimeout(timer)
-        reject(new Error(`Browser exited early (${code}):\n${stderrText}`))
-      }
-    })
-  })
-}
-
-async function resolvePageWebSocketUrl(debugPort, timeoutMs = 8000) {
-  const deadline = performance.now() + timeoutMs
-  while (performance.now() < deadline) {
-    try {
-      const targets = await httpJsonRequest(debugPort, '/json/list', 'GET')
-      if (Array.isArray(targets)) {
-        const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
-        if (page) return page.webSocketDebuggerUrl
-      }
-    } catch {}
-    await sleep(60)
-  }
-  throw new Error(`No CDP page target found on port ${debugPort}`)
-}
-
-async function createCdpSession(wsUrl) {
-  const ws = new WebSocket(wsUrl)
-  await new Promise((resolve, reject) => {
-    ws.addEventListener('open', () => resolve(), { once: true })
-    ws.addEventListener('error', (ev) => reject(ev?.error || new Error('CDP WS error')), { once: true })
-  })
-  let seq = 0
-  const pending = new Map()
-  const listeners = new Map()
-  ws.addEventListener('message', (ev) => {
-    const msg = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString('utf8'))
-    if (msg.id !== undefined) {
-      const entry = pending.get(msg.id)
-      if (!entry) return
-      pending.delete(msg.id)
-      clearTimeout(entry.timer)
-      if (msg.error) entry.reject(new Error(`CDP ${entry.method}: ${msg.error.message}`))
-      else entry.resolve(msg.result)
-      return
-    }
-    if (msg.method && listeners.has(msg.method)) {
-      for (const fn of listeners.get(msg.method)) fn(msg.params || {})
-    }
-  })
-  return {
-    on(method, fn) {
-      if (!listeners.has(method)) listeners.set(method, [])
-      listeners.get(method).push(fn)
-    },
-    send(method, params = {}, timeoutMs = 15000) {
-      const id = ++seq
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          pending.delete(id)
-          reject(new Error(`CDP timeout: ${method}`))
-        }, timeoutMs)
-        pending.set(id, { method, resolve, reject, timer })
-        ws.send(JSON.stringify({ id, method, params }))
-      })
-    },
-    async evaluate(expression, awaitPromise = true) {
-      const res = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise })
-      if (res.exceptionDetails) {
-        throw new Error(`Eval threw: ${res.exceptionDetails.exception?.description || res.exceptionDetails.text}`)
-      }
-      return res.result?.value
-    },
-    close() {
-      try { ws.close() } catch {}
-    },
-  }
-}
-
-async function terminateBrowserProcess(child) {
-  if (!child || child.exitCode !== null) return
-  try { child.kill() } catch {}
-  const exited = await Promise.race([
-    new Promise((resolve) => child.once('exit', () => resolve(true))),
-    sleep(1200).then(() => false),
-  ])
-  if (!exited && child.pid && process.platform === 'win32') {
-    try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }) } catch {}
-  }
-}
 
 async function saveScreenshot(cdp, filename) {
   const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' })
@@ -731,21 +508,15 @@ async function main() {
       await sleep(150)
       const shotDrag = await saveScreenshot(cdp, '02a_ie_after_drag.png')
 
-      console.log('  [step3] reading access + formula after drag')
       const accessAfterDrag = await getAccessSnapshot(cdp)
       const statusBtn = accessAfterDrag.find((x) => /Seçim:|Adet:|A2:C4/.test(x.label))
       const formulaAfterDrag = await getFormulaValue(cdp)
-      const activeTag = await cdp.evaluate(`document.activeElement?.id || document.activeElement?.tagName`)
-      console.log('  [step3] after drag formula=', formulaAfterDrag, 'active=', activeTag, 'status=', statusBtn?.label)
 
-      // Copy with Ctrl+C (real ControlLeft down -> C -> up)
-      console.log('  [step3] dispatching Ctrl+C')
+      // Copy selected 3x3 range with Ctrl+C
       await pressCtrlKey(cdp, 'c', 'KeyC', 67)
       await sleep(150)
       const copyMode = 'ctrl-c-ok'
-      console.log('  [step3] Ctrl+C done, checking clipboard')
 
-      // Read selection via navigator.clipboard if permitted, or check destination cell after paste
       let clipText = null
       try {
         clipText = await cdp.evaluate(`navigator.clipboard.readText().catch(e => 'ERR:' + e.message)`)
@@ -753,34 +524,17 @@ async function main() {
         clipText = 'ERR:' + err.message
       }
 
-      // Click empty/safe cell on screen: wait - I2 has formula Sapma_mm! Let's check K2 (spacer) or scroll right?
-      // Better: let's click right of J, i.e., K2 is narrow spacer (30px). Let's actually use row 2 of K? No, L:M is KPI summary.
-      // Let's paste into I2 as prompt suggested (or check first!) — wait, prompt said "click an empty cell (e.g. I2 or scroll/click free area)".
-      // On SPC_Kalite row 2, A..J are populated and L..M are KPIs. Below row 61 or scrolling down would be empty, OR K2 is empty!
-      // Wait: if we paste 3x3 at K2, it would overwrite L2:M4 (KPI limits!). So let's scroll down to row 62 OR use K2? Let's scroll down slightly or click K62?
-      // Actually even smarter: let's check if SPC_Kalite is 1280px wide — A..J=980, K=30, L=225 -> M is partially visible.
-      // Let's click on `K2`? No, never smash KPIs silently — let's check what happens if we scroll down to row 64 (actually let's check first how BloodSheet scrolls down, or click I2 vs scroll).
-      // Let's click `K2`? Wait, let's check `I2` hash before paste, and paste into an empty area: let's click `A1`->no, wheel-scroll down 4 rows? Actually we can scroll right? No, let's scroll down to row 62 using mouse wheel, paste 3x3 at A63? No, prompt wants to SEE it next to data in `02_ie_drag_copy_paste.png`!
-      // Let's scroll right by 2 clicks? Wait — `J` is 105px ending at x=1032, `K` is 30px (1032..1062), `L` starts at 1062.
-      // If we click `sc-rt` or horizontal scrollbar later, right now let's just scroll down 1px? No, let's wheel-scroll to bottom (row 50..68) OR check `I2`!
-      // Actually let's scroll down to row 56 so rows 56..68 are visible (62..68 are empty!), OR paste into empty `K2` -> wait no, let's paste into `A63` after scrolling down? Wait, if we paste at `A63`, the screenshot shows both the last rows of SPC_Kalite AND the pasted 3x3 block! Better yet, let's paste at `I2` vs `A63` — wait, let's scroll right to columns `N..P` (empty!) or click `H63`! No, scroll down `deltaY: 1300` so rows 55..72 are visible, click `A63`, press `Ctrl+V`!
-      // Wait: first test `I2`? No, overwriting `Sapma_mm` destroys live SPC sheet data. Pasting into truly empty cells `B63:D65` preserves the whole workbook AND visibly proves 3x3 copy/paste!
-      console.log('  [step3] clipText=', JSON.stringify(clipText))
-      console.log('  [step3] scrolling down for empty cells')
+      // Scroll below row 61 so pasting the 3x3 block lands in empty cells without overwriting live KPIs.
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 500, y: 400, deltaX: 0, deltaY: 1300 })
       await sleep(250)
-      // Also capture canvas hash before paste on empty lower area (rows ~62..67)
       const beforePasteHash = await getCanvasHashInRect(cdp, 60, 260, 320, 120)
-      // Click in the empty lower area below row 61 (around x=180, y=380 -> let's aim at col B, middle-lower visible row)
       const pasteX = colCenter(1), pasteY = 480
       await mouseClick(cdp, pasteX, pasteY, 'left')
       await sleep(80)
       const destBefore = await getFormulaValue(cdp)
-      console.log('  [step3] dispatching Ctrl+V at', [pasteX, pasteY], 'destBefore=', destBefore)
       await pressKey(cdp, 'v', 'KeyV', 86, 2)
       await sleep(250)
       const destAfter = await getFormulaValue(cdp)
-      console.log('  [step3] destAfter=', destAfter)
       const afterPasteHash = await getCanvasHashInRect(cdp, 60, 260, 320, 400)
       const shot = await saveScreenshot(cdp, '02_ie_drag_copy_paste.png')
 

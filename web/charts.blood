@@ -671,7 +671,7 @@ pub fn draw_chart_panel(s: AppModel, pal: Palette, mut v: ui.View<Msg>) {
             let supports_trend = s.chart_kind is .Bar || s.chart_kind is .Line || s.chart_kind is .Area || s.chart_kind is .Scatter
             // Draggable header row (drag title bar to move on both Desktop & Web; click SVG / × on right)
             v.row("ch-hdr", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
-                v.row("ch-drag", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                v.row("ch-drag", ui.Box { w: .Fill, h: .Fixed(24.0), gap: 5.0, align: .Center }) { mut v =>
                     v.on_drag(|ev| match ev.kind {
                         .Start => .Some(.DragFloatingPanel { is_chart: true, card_w: CHART_CARD_W, dx: 0.0, dy: 0.0, phase: 0u8 }),
                         .Move => .Some(.DragFloatingPanel { is_chart: true, card_w: CHART_CARD_W, dx: ev.dx, dy: ev.dy, phase: 1u8 }),
